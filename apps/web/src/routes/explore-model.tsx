@@ -84,7 +84,7 @@ export function ModelExplorerPage() {
         tab={search.section ?? unlisted ?? "summary"}
         onTab={(t) => {
           setUnlisted(t === "plots" ? t : null);
-          void navigate({ search: (prev) => ({ ...prev, section: t as typeof prev.section }), replace: true });
+          void navigate({ search: (prev) => ({ ...prev, section: t }), replace: true });
         }}
         runId={search.run ?? null}
         onRun={(run) => void navigate({ search: (prev) => ({ ...prev, run }) })}
