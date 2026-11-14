@@ -61,11 +61,19 @@ fit the model. A saved Plotly plot always has a working export.
 - Make your own, models: a model on one time series failed the spec check ("dim 'obs': the
   model needs kind 'integer'").
 
+- Dashboards, Try a case: a case showed one small number tile for each row and no chart,
+  and the periods of one forecast showed as "Case 1", "Case 2". The tab now draws the
+  panels of the Overview for the case under the numbers, puts the observed numbers of the
+  Overview in the same time chart, shows the periods of one forecast as one case, and
+  gives each tile the room it needs. Share links and client portals read nothing new.
+
 #### Known limits
 - The chart type `ml.misclassified` keeps its pictures inside the chart, not in a table. A
   template cannot start from it as drawn; the builder starts from a chart of its data.
 - Only a dimension of kind `time` counts as time for the **Time** and **Last period's
   outcome** drivers. Scoring a model with a lagged outcome needs the outcome in the data.
+- Dashboards, Try a case: a forecast with no posterior draws (for example a statsmodels
+  forecast) has no observed numbers in its results, so its case shows no history yet.
 
 ### One look, and a search that finds your work (v0.21)
 
