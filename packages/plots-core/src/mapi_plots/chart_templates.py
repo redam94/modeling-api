@@ -1,13 +1,20 @@
-"""Chart templates (v0.18, D5): an analyst's Vega-Lite restyle of a platform plot.
+"""Chart templates (v0.18, D5): an analyst's restyle of a platform plot.
 
 A :class:`~mapi_spec.library.ChartTemplateDoc` names a source recipe (``core.fit_vs_actual@^1``)
-and holds a Vega-Lite spec that reads only that recipe's named datasets. Applying it swaps
-the spec of a stored plot of the recipe and keeps the plot's datasets untouched (opaque
-``data_ref`` or ``inline_arrow`` envelopes, never decoded), fills role/dim bindings against
-the model's schema when there are any, and runs the full plot sanitizer. The result is a
-PlotSpec with ``provenance.author`` (``lib_<id>-r<n>``), which
-:func:`mapi_spec.sharing.embeddable` refuses: share links, client portals and dashboard
-pictures never show authored charts.
+and holds a spec that reads only that recipe's named datasets: a Vega-Lite spec
+(``data: {"name": ...}``) or, with ``plot_kind: plotly`` (v0.22), a Plotly figure whose data
+arrays are dataset references (``{"$ref": "<dataset>.<column>"}``, the form the platform's
+own Plotly recipes use). Applying it swaps the spec of a stored plot of the recipe and keeps
+the plot's datasets untouched (opaque ``data_ref`` or ``inline_arrow`` envelopes, never
+decoded), fills role/dim bindings against the model's schema when there are any, and runs the
+full plot sanitizer. The result is a PlotSpec of the template's kind with
+``provenance.author`` (``lib_<id>-r<n>``), which :func:`mapi_spec.sharing.embeddable`
+refuses: share links, client portals and dashboard pictures never show authored charts.
+
+The same rules hold for the two kinds: a template carries no data (no inline values, no
+literal or typed data array in a trace, no embedded picture), reads datasets only by the
+source plot's names, and must pass the sanitizer. So a recipe's own spec is a template of it
+(the chart builder starts from it), unless the recipe keeps its data in the spec.
 
 The same function previews a template on the recipe's inline catalog example. Column names
 come from :data:`mapi_plots.templates.STARTERS` (the example carries them only inside Arrow).
@@ -28,7 +35,14 @@ from mapi_spec.refs import Version
 from mapi_spec.schema import DataSchema
 from pydantic import ValidationError
 
-from mapi_plots.sanitize import SanitizeError, sanitize_plot
+from mapi_plots.sanitize import (
+    PLOTLY_JS_VERSION,
+    SanitizeError,
+    is_plotly_ref,
+    parse_plotly_ref,
+    sanitize_plot,
+)
+from mapi_plots.sanitize.plotly import plotly_structure
 from mapi_plots.templates import STARTERS, TemplateError, apply_template
 
 __all__ = [
@@ -60,6 +74,11 @@ _ALL_CHANNELS: Final = frozenset(
     }
 )
 _FOLD_DEFAULTS: Final = ("key", "value")
+_CARRIES_DATA: Final = (
+    "A chart template cannot carry its own data. It reads the datasets of the source plot."
+)
+_VEGA_LITE_VERSION: Final = "v5"
+"""``schema_version`` of a Vega-Lite template drawn over a Plotly plot (as since v0.18)."""
 
 
 def chart_id(doc: ChartTemplateDoc) -> str:
@@ -136,6 +155,112 @@ def _derived(plot: Mapping[str, Any]) -> set[str]:
     return out
 
 
+def _trace_data(value: Any, node: Mapping[str, Any], ptr: str) -> Iterator[tuple[str, Any]]:
+    """Yield ``(pointer, value)`` for every attribute of a Plotly trace that may hold one
+    value per data point (a ``data_array``, or an ``arrayOk`` attribute such as
+    ``marker.color``), following the vendored plotly.js attribute tree. Attributes the tree
+    does not know are left to the sanitizer."""
+    if "t" in node:
+        if node["t"] == "data_array" or node.get("a"):
+            yield ptr, value
+    elif "arr" in node:
+        for i, item in enumerate(value if isinstance(value, list) else ()):
+            yield from _trace_data(item, {"k": node["k"]}, ptr + json_pointer(i))
+    elif isinstance(value, Mapping):
+        structure = plotly_structure()
+        for key, child in value.items():
+            sub = node.get("k", {}).get(key)
+            if sub is not None:
+                yield from _trace_data(child, structure.deref(sub), ptr + json_pointer(str(key)))
+
+
+def _plotly_traces(plot: Mapping[str, Any]) -> Iterator[tuple[str, Mapping[str, Any], Any]]:
+    """``(pointer, trace, trace type)`` of the figure's traces and of its frames' traces (a
+    frame's trace has the type of the trace it animates)."""
+    data = plot.get("data")
+    traces = data if isinstance(data, list) else []
+    kinds = [t.get("type", "scatter") if isinstance(t, Mapping) else None for t in traces]
+    for i, trace in enumerate(traces):
+        if isinstance(trace, Mapping):
+            yield f"/plot/data/{i}", trace, kinds[i]
+    frames = plot.get("frames")
+    for f, frame in enumerate(frames if isinstance(frames, list) else ()):
+        if not isinstance(frame, Mapping) or not isinstance(frame.get("data"), list):
+            continue
+        targets = frame.get("traces")
+        for i, trace in enumerate(frame["data"]):
+            if not isinstance(trace, Mapping):
+                continue
+            at = targets[i] if isinstance(targets, list) and i < len(targets) else i
+            base = kinds[at] if isinstance(at, int) and 0 <= at < len(kinds) else None
+            yield f"/plot/frames/{f}/data/{i}", trace, trace.get("type", base or "scatter")
+
+
+def _plotly_issues(
+    doc: ChartTemplateDoc, datasets: Mapping[str, Any], columns: Mapping[str, list[str]] | None
+) -> list[Issue]:
+    """The same rules for a Plotly figure: every per-point attribute of a trace is a dataset
+    reference into the source plot's datasets (never a literal or typed array), and no
+    trace embeds a picture."""
+    issues: list[Issue] = []
+    if doc.bindings is not None:
+        issues.append(
+            _issue(
+                "/bindings",
+                "Role bindings fill Vega-Lite fields. A Plotly chart template cannot use them.",
+                action="Remove the bindings.",
+            )
+        )
+    used: set[str] = set()
+    structure = plotly_structure()
+    for ptr, trace, kind in _plotly_traces(doc.plot):
+        if isinstance(trace.get("source"), str):
+            issues.append(_issue(ptr + "/source", _CARRIES_DATA, action="Remove the picture."))
+        node = structure.trace(kind) if isinstance(kind, str) else None
+        if node is None:
+            continue  # an unknown trace type: the sanitizer says so
+        for where, value in _trace_data(trace, node, ptr):
+            if is_plotly_ref(value):
+                name, column = parse_plotly_ref(value)
+                used.add(name)
+                known = None if columns is None else columns.get(name, [])
+                if name not in datasets:
+                    issues.append(
+                        _issue(
+                            where + "/$ref",
+                            f"The source plot has no dataset {name!r}.",
+                            action="Use one of: " + ", ".join(sorted(datasets)) + ".",
+                        )
+                    )
+                elif known is not None and column not in known:
+                    issues.append(
+                        _issue(
+                            where + "/$ref",
+                            f"The dataset {name} has no column {column!r}.",
+                            action=("Use one of: " + ", ".join(sorted(known)) + ".")
+                            if known
+                            else None,
+                        )
+                    )
+            elif isinstance(value, list) or (isinstance(value, Mapping) and "$ref" not in value):
+                issues.append(
+                    _issue(
+                        where,
+                        _CARRIES_DATA,
+                        action='Read a column instead: {"$ref": "<dataset>.<column>"}.',
+                    )
+                )
+    if not used:
+        issues.append(
+            _issue(
+                "/plot/data",
+                "The chart reads no dataset.",
+                action='Give a trace a column: {"$ref": "<dataset>.<column>"}.',
+            )
+        )
+    return issues
+
+
 def _structure_issues(
     doc: ChartTemplateDoc, datasets: Mapping[str, Any], columns: Mapping[str, list[str]] | None
 ) -> list[Issue]:
@@ -143,13 +268,9 @@ def _structure_issues(
     issues: list[Issue] = []
     plot = doc.plot
     if "datasets" in plot:
-        issues.append(
-            _issue(
-                "/plot/datasets",
-                "A chart template cannot carry its own data. "
-                "It reads the datasets of the source plot.",
-            )
-        )
+        issues.append(_issue("/plot/datasets", _CARRIES_DATA))
+    if doc.plot_kind == "plotly":
+        return issues + _plotly_issues(doc, datasets, columns)
     used: set[str] = set()
     for key, value, ptr, _ in _walk(plot, "/plot", None):
         if key == "usermeta":
@@ -259,11 +380,13 @@ def _render(
     envelope: dict[str, Any] = {
         "id": chart_id(doc),
         "title": doc.metadata.title,
-        "kind": "vega-lite",
+        "kind": doc.plot_kind,
         "spec": doc.plot,
         "datasets": {k: v.model_dump(mode="json") for k, v in base.datasets.items()},
         "bindings": None if doc.bindings is None else doc.bindings.model_dump(mode="json"),
-        "schema_version": base.schema_version if base.kind == "vega-lite" else "v5",
+        "schema_version": base.schema_version
+        if base.kind == doc.plot_kind
+        else (PLOTLY_JS_VERSION if doc.plot_kind == "plotly" else _VEGA_LITE_VERSION),
         "persona": "both",
         "caption_plain": doc.caption_plain or None,
         "provenance": {"author": author, "generated_at": base.provenance.generated_at},
@@ -316,7 +439,8 @@ def _render(
 def check_chart_template(doc: ChartTemplateDoc, example: PlotSpec) -> list[Issue]:
     """Check a template against its source recipe's catalog example: data read by name from
     the example's datasets only, known columns only, and a clean sanitizer pass. Issues
-    point into the template document (``/plot/layer/0/encoding/x/field``)."""
+    point into the template document (``/plot/layer/0/encoding/x/field``,
+    ``/plot/data/0/x/$ref``)."""
     issues = _source_issues(doc, example)
     issues += _structure_issues(doc, example.datasets, known_columns(doc.source_recipe.id))
     if known_columns(doc.source_recipe.id) is None:
@@ -342,10 +466,11 @@ def apply_chart_template(
 ) -> tuple[PlotSpec | None, list[Issue]]:
     """Restyle ``base`` (a stored plot, or the catalog example for a preview) with ``doc``.
 
-    The spec is swapped, ``base.datasets`` are kept byte-identical, bindings are filled
-    against ``schema`` (without one they are left empty, with an info issue), the result is
-    sanitized and carries ``provenance.author = author`` (``lib_<id>-r<n>``) and the id
-    ``lib.<name>``. Returns ``(None, issues)`` when the template is refused.
+    The spec is swapped (the result has the template's ``plot_kind``, whatever the kind of
+    ``base``), ``base.datasets`` are kept byte-identical, bindings are filled against
+    ``schema`` (without one they are left empty, with an info issue), the result is sanitized
+    and carries ``provenance.author = author`` (``lib_<id>-r<n>``) and the id ``lib.<name>``.
+    Returns ``(None, issues)`` when the template is refused.
     """
     issues = _source_issues(doc, base)
     issues += _structure_issues(doc, base.datasets, known_columns(doc.source_recipe.id))

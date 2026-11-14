@@ -265,9 +265,13 @@ export interface PrepPresetDoc extends DocBase<"PrepPreset"> {
   steps: StepCallDoc[];
 }
 
+/** What a chart template's `plot` is (the server's `plot_kind`; left out, it is Vega-Lite). */
+export type ChartPlotKind = "vega-lite" | "plotly";
+
 export interface ChartTemplateDoc extends DocBase<"ChartTemplate"> {
   source_recipe: string;
   plot: JsonObject;
+  plot_kind?: ChartPlotKind;
   bindings?: JsonObject | null;
   caption_plain?: string;
 }
@@ -365,6 +369,11 @@ export function splitUseRef(ref: string): [string, string | null] {
 /** A chart template the server can preview: it names a chart type and has a spec. */
 export function chartPreviewable(doc: { source_recipe: string; plot?: object | null }): boolean {
   return Boolean(splitUseRef(doc.source_recipe)[0]) && Object.keys(doc.plot ?? {}).length > 0;
+}
+
+/** The kind of a chart template's spec: Vega-Lite unless the document says Plotly. */
+export function chartPlotKind(doc: { plot_kind?: string | null }): ChartPlotKind {
+  return doc.plot_kind === "plotly" ? "plotly" : "vega-lite";
 }
 
 /** The dataset names a Vega-Lite spec reads (`data: {name}` at any depth). */

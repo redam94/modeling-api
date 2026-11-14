@@ -111,10 +111,12 @@ The fit in step 1 draws `core.fit_vs_actual`: one line for the prediction and do
 actual values. Let's give its data a new look, with one small panel for each region.
 
 1. Open **Catalog › Plots**, find **Predicted vs actual** and pick **Make a chart template**.
-2. Pick the starter **Predicted against actual, one panel per group**. The preview draws it on
-   example data.
+   The preview starts as that chart, exactly as the platform draws it on example data.
+2. Under **Pick a starting point**, pick **Small multiples**: another kind of chart from the
+   same data, with one small chart for each group. To keep the platform's chart and only
+   restyle it, stay on **As the platform draws it** and use **Change how it looks**.
 3. Give it a title and a caption that a reader understands, such as "Dots near the diagonal
-   are good predictions."
+   are good predictions." They show with the preview.
 4. **Save.**
 
 Now open the run of your fit from step 1. Your chart is under **Your charts**, drawn on the

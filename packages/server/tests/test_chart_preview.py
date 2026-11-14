@@ -54,8 +54,8 @@ def _checkout_catalog() -> str:
 
 
 @functools.cache
-def _example() -> PlotSpec:
-    spec: PlotSpec = get_recipe(SOURCE).example_spec()
+def _example(source: str = SOURCE) -> PlotSpec:
+    spec: PlotSpec = get_recipe(source).example_spec()
     return spec
 
 
@@ -66,9 +66,9 @@ def settings(settings: Settings, tmp_path: Path) -> Settings:
     return settings.model_copy(update={"profile": Profile.MULTI_TENANT, "catalog_path": path})
 
 
-async def _with_examples(ctx: ServerContext) -> None:
+async def _with_examples(ctx: ServerContext, source: str = SOURCE) -> None:
     """Store the source recipe's example with the catalog (as a describe run does)."""
-    example = _example()
+    example = _example(source)
     assert example.provenance.recipe is not None
     examples = PlotExamples(plots={example.provenance.recipe: example})
     async with ctx.db.session() as s:
@@ -252,3 +252,131 @@ async def test_apply_restyles_a_stored_plot(ctx: ServerContext, client: httpx.As
     assert r.status_code == 201
     r = await ed.post(f"{URL}/{r.json()['id']}:use", json=body)
     assert r.status_code == 422 and r.json()["errors"][0]["pointer"] == "/source_recipe"
+
+
+# ------------------------------------------------------------ v0.22: Plotly chart templates
+
+VECTOR = "sci.vector_field"
+
+
+def _own_picture(source: str = VECTOR) -> dict[str, Any]:
+    """A template that is the chart type's own picture (what the builder starts from)."""
+    example = _example(source)
+    return {
+        "apiVersion": "mapi/v1",
+        "kind": "ChartTemplate",
+        "metadata": {"name": "my-field", "title": "My field"},
+        "source_recipe": f"{source}@^1",
+        "plot": copy.deepcopy(example.spec),
+        "plot_kind": example.kind,
+    }
+
+
+async def test_preview_draws_a_plotly_charts_own_picture(
+    ctx: ServerContext, client: httpx.AsyncClient
+) -> None:
+    ed = await _editor(ctx, client)
+    await _with_examples(ctx, VECTOR)
+    example = _example(VECTOR)
+    out = await _preview(ed, _own_picture())
+    assert out.plot is not None, out.issues
+    plot = out.plot
+    assert (plot.id, plot.title, plot.kind) == ("lib.my-field", "My field", "plotly")
+    assert plot.schema_version == example.schema_version
+    assert plot.spec["data"] == example.spec["data"]  # the picture the platform draws
+    assert plot.provenance.author == "library-preview" and plot.provenance.recipe is None
+    assert not embeddable("model_plot", plot.provenance.source, plot.provenance.recipe or "")
+    assert {k: v.model_dump() for k, v in plot.datasets.items()} == {
+        k: v.model_dump() for k, v in example.datasets.items()
+    }
+    assert out.issues == []  # nothing the reader has to act on
+
+    # a change modifies that picture
+    restyled = _own_picture()
+    restyled["plot"]["layout"].setdefault("yaxis", {})["title"] = {"text": "North"}
+    out = await _preview(ed, restyled)
+    assert out.plot is not None, out.issues
+    assert out.plot.spec["layout"]["yaxis"]["title"] == {"text": "North"}  # type: ignore[index,call-overload]
+    assert out.plot.spec["data"] == example.spec["data"]
+
+    # data carried in the template, or a dataset the chart type does not have: issues, no plot
+    carried = _own_picture()
+    carried["plot"]["data"][0]["x"] = [1, 2, 3]
+    out = await _preview(ed, carried)
+    assert out.plot is None
+    assert [(i.pointer, i.severity) for i in out.issues] == [("/plot/data/0/x", "error")]
+    unknown = _own_picture()
+    unknown["plot"]["data"][0]["x"] = {"$ref": "secrets.x"}
+    out = await _preview(ed, unknown)
+    assert out.plot is None and out.issues[0].pointer == "/plot/data/0/x/$ref"
+
+    # another kind of chart from the same data is a Vega-Lite template of the Plotly chart
+    histogram = {
+        **_own_picture(),
+        "plot_kind": "vega-lite",
+        "plot": {
+            "data": {"name": "cells"},
+            "mark": {"type": "bar"},
+            "encoding": {
+                "x": {"field": "mean__0", "type": "quantitative", "bin": {"maxbins": 30}},
+                "y": {"aggregate": "count", "type": "quantitative"},
+            },
+        },
+    }
+    out = await _preview(ed, histogram)
+    assert out.plot is not None, out.issues
+    assert out.plot.kind == "vega-lite" and out.plot.datasets.keys() == example.datasets.keys()
+
+
+async def test_apply_draws_a_plotly_template_on_a_stored_plot(
+    ctx: ServerContext, client: httpx.AsyncClient
+) -> None:
+    ed = await _editor(ctx, client)
+    await _with_examples(ctx, VECTOR)
+    model = await model_with_plots(ctx)
+    stored = _example(VECTOR).model_dump(mode="json", by_alias=True)
+    stored["datasets"] = {
+        name: {"kind": "data_ref", "path": f"ui/plotdata/{name}.arrow"}
+        for name in stored["datasets"]
+    }
+    sc = ctx.scope
+    async with ctx.db.session() as s:
+        s.add(
+            m.Plot(
+                model_version_id=model["mv_id"], plot_id=VECTOR, tenant_id=sc.tenant_id,
+                project_id=sc.project_id, title="Field", kind="plotly", persona="both",
+                recipe=f"{VECTOR}@1.0.0", caption_plain=None, spec=stored,
+            )
+        )  # fmt: skip
+
+    doc = _own_picture()
+    doc["plot"]["data"][0]["colorscale"] = "Viridis"
+    r = await ed.post(URL, json={"document": doc})
+    assert r.status_code == 201, r.text
+    item = LibraryItem.model_validate(r.json())
+    revision = (await ed.get(f"{URL}/{item.id}/revisions/1")).json()
+    assert revision["valid"] is True and revision["document"]["plot_kind"] == "plotly"
+    body = {"model_id": model["model_id"], "model_version": model["version"]}
+    r = await ed.post(f"{URL}/{item.id}:use", json=body)
+    assert r.status_code == 200, r.text
+    plot = LibraryUseResult.model_validate(r.json()).plot
+    assert plot is not None
+    assert (plot.id, plot.kind) == ("lib.my-field", "plotly")
+    assert plot.spec["data"][0]["colorscale"] == "Viridis"  # type: ignore[index,call-overload]
+    assert plot.provenance.author == f"{item.id}-r1" and plot.provenance.recipe is None
+    assert not embeddable("model_plot", plot.provenance.source, "")
+    # the stored plot's data_ref datasets are kept as they are
+    assert {k: v.model_dump(mode="json") for k, v in plot.datasets.items()} == {
+        k: v.model_dump(mode="json") for k, v in PlotSpec.model_validate(stored).datasets.items()
+    }
+
+    # a revision that carries its own data is saved as not valid and refused when used
+    carried = copy.deepcopy(doc)
+    carried["plot"]["data"][0]["z"] = [[1, 2], [3, 4]]
+    r = await ed.post(
+        f"{URL}/{item.id}/revisions", json={"document": carried}, headers={"If-Match": item.etag}
+    )
+    assert r.status_code == 201 and r.json()["valid"] is False
+    r = await ed.post(f"{URL}/{item.id}:use", json=body)
+    assert r.status_code == 422 and r.json()["code"] == "LIBRARY_INVALID"
+    assert r.json()["errors"][0]["pointer"] == "/plot/data/0/z"

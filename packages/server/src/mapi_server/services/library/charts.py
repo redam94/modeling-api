@@ -3,9 +3,10 @@
 Applying a chart template restyles a stored plot of a model version: the version's ``plots``
 row made by the template's source recipe gives the datasets (``data_ref`` paths into the
 version's bundle, passed through untouched: the web reads them with the version's artifact
-links), the template gives the Vega-Lite spec, and :func:`mapi_plots.chart_templates
-.apply_chart_template` swaps the spec, fills role bindings against the model stage's schema
-and runs the plot sanitizer. The result carries ``provenance.author = lib_<id>-r<n>``, which
+links), the template gives the spec (Vega-Lite, or a Plotly figure with ``plot_kind:
+plotly``), and :func:`mapi_plots.chart_templates.apply_chart_template` swaps the spec, fills
+role bindings against the model stage's schema and runs the plot sanitizer. The result has
+the template's kind and carries ``provenance.author = lib_<id>-r<n>``, which
 :func:`mapi_spec.sharing.embeddable` refuses: authored charts never reach share links,
 client portals or dashboard pictures.
 

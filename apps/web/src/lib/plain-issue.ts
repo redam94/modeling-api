@@ -86,6 +86,22 @@ export function plainIssueMessage(message: string): string {
   return message;
 }
 
+/** Notes a checker makes for its own records: nothing changed that the reader wrote, nothing to do. */
+const BOOKKEEPING_RULES: ReadonlySet<string> = new Set(["schema_url"]);
+
+/**
+ * Whether a check's finding tells the reader something to act on. An error or a warning always
+ * does. An informational note does when it says what the check changed or left out ("removed
+ * HTML outside the allowed tags", "Role bindings apply on a real model"), and does not when it
+ * is the plot sanitizer's bookkeeping (`context.rule: schema_url`: "added $schema"), which
+ * read as a problem under a chart that had none.
+ */
+export function actionableIssue(issue: Pick<Issue, "severity" | "context">): boolean {
+  if ((issue.severity ?? "error") !== "info") return true;
+  const rule = issue.context?.rule;
+  return !(typeof rule === "string" && BOOKKEEPING_RULES.has(rule));
+}
+
 /** `issue.message` in plain words. */
 export function plainIssue(issue: Pick<Issue, "message">): string {
   return plainIssueMessage(issue.message);

@@ -9,6 +9,7 @@ import {
   POSITIVE_DISTS,
   SLOT_PREFIX,
   slotName,
+  type ChartPlotKind,
   type ChartTemplateDoc,
   type DeclarativeModel,
   type GlmFamily,
@@ -176,6 +177,15 @@ export function newPrepPreset(title = ""): PrepPresetDoc {
 
 export function newChartTemplate(sourceRecipe: string, plot: JsonObject, title = ""): ChartTemplateDoc {
   return { apiVersion: API_VERSION, kind: "ChartTemplate", metadata: { name: slugify(title, "my-chart"), title, summary: "", tags: [] }, source_recipe: sourceRecipe, plot, caption_plain: "" };
+}
+
+/**
+ * `doc` with the spec `plot` of `kind`. `plot_kind` is written only for a Plotly figure:
+ * Vega-Lite is the default, and a template saved before v0.22 has no such key.
+ */
+export function withChartPlot(doc: ChartTemplateDoc, kind: ChartPlotKind, plot: JsonObject): ChartTemplateDoc {
+  const { plot_kind: _kind, ...rest } = doc;
+  return kind === "plotly" ? { ...rest, plot, plot_kind: "plotly" } : { ...rest, plot };
 }
 
 export function newWorkflowTemplate(document: JsonObject, title = ""): WorkflowTemplateDoc {

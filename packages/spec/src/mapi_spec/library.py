@@ -359,6 +359,9 @@ class ChartTemplateDoc(StrictModel):
     metadata: LibraryMetadata
     source_recipe: UseRef
     plot: dict[str, JsonValue]
+    plot_kind: Literal["vega-lite", "plotly"] = "vega-lite"
+    """What ``plot`` is: a Vega-Lite spec (``data: {name: ...}``), or a Plotly figure whose
+    data arrays are dataset references (``{"$ref": "<dataset>.<column>"}``)."""
     bindings: PlotBindings | None = None
     caption_plain: str = Field("", max_length=300)
 

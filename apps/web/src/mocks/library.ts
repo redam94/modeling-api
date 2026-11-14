@@ -29,6 +29,7 @@ import type { CatalogResponse, Issue, PlotSpec, Problem, StepCatalogEntry } from
 import { env } from "@/env";
 import type { CatalogDiagnostic } from "@/features/extend/api";
 import {
+  chartPlotKind,
   datasetNamesOf,
   DECLARATIVE_MODEL_ID,
   GLM_FAMILIES,
@@ -60,6 +61,7 @@ import {
   type PriorSpec,
   type WorkflowTemplateDoc,
 } from "@/features/library/types";
+import { plotlyDatasetNames } from "@/features/library/chart-plotly";
 import { applyInstantSettings, serverSettingsKey, splitSettings, type RecipePreviewResult } from "@/features/plots/preview-api";
 
 import editorGen from "./editor.gen.json";
@@ -390,7 +392,8 @@ async function chartIssues(doc: Record<string, unknown>): Promise<Issue[]> {
   const ex = id && PLOTS.has(id) ? await exampleOf(ref) : null;
   if (ex) {
     const have = new Set(Object.keys(ex.datasets ?? {}));
-    for (const name of datasetNamesOf(doc.plot)) {
+    // a Plotly figure reads its data by `{"$ref": "dataset.column"}` (v0.22)
+    for (const name of chartPlotKind(doc) === "plotly" ? plotlyDatasetNames(doc.plot) : datasetNamesOf(doc.plot)) {
       if (!have.has(name)) out.push(issue("/plot", `The chart reads the dataset "${name}", but ${id} has only: ${[...have].join(", ") || "none"}.`));
     }
   }
@@ -521,9 +524,12 @@ async function drawChart(doc: ChartTemplateDoc, author: string): Promise<{ plot:
   if (hasErrors(issues)) return { plot: null, issues };
   const ex = await exampleOf(doc.source_recipe);
   if (!ex) return { plot: null, issues: [...issues, issue("/source_recipe", "This chart type has no example to draw on.", "MODE_NOT_SUPPORTED")] };
-  const schema = typeof (ex.spec as Record<string, unknown>).$schema === "string" ? { $schema: (ex.spec as Record<string, unknown>).$schema as string } : {};
+  const kind = chartPlotKind(doc);
+  // the chart has the template's kind, whatever its source chart is drawn with (v0.22)
+  const schema = kind === "vega-lite" && typeof (ex.spec as Record<string, unknown>).$schema === "string" ? { $schema: (ex.spec as Record<string, unknown>).$schema as string } : {};
   const plot: PlotSpec = {
     ...ex,
+    kind,
     id: `lib.${doc.metadata.name}`,
     title: doc.metadata.title,
     caption_plain: doc.caption_plain || ex.caption_plain || null,

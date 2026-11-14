@@ -131,10 +131,18 @@ test("a chart template draws a live preview from the chart type's example", asyn
   const preview = page.getByTestId("chart-preview");
   await expect(preview.locator("iframe")).toBeVisible({ timeout: 10_000 });
   await expect.poll(() => previews.length).toBeGreaterThan(0);
-  const before = previews.length;
+  // v0.22: the preview starts as the chart the platform draws (its layers), not a generic chart
+  const starting = page.getByRole("group", { name: "Starting points" });
+  await expect(starting.getByRole("button", { name: /As the platform draws it/ })).toHaveAttribute("aria-pressed", "true");
+  expect(JSON.parse(previews.at(-1)!)).toMatchObject({ document: { kind: "ChartTemplate", plot: { layer: expect.any(Array) } } });
+  // another kind of chart from the same data is a starting point of its own, with its pickers
+  let before = previews.length;
+  await starting.getByRole("button", { name: /^Lines over time/ }).click();
+  await expect.poll(() => previews.length).toBeGreaterThan(before);
+  before = previews.length;
   await page.getByRole("group", { name: "Mark" }).getByRole("button", { name: "Dots" }).click();
   await expect.poll(() => previews.length).toBeGreaterThan(before);
-  expect(JSON.parse(previews.at(-1)!)).toMatchObject({ document: { kind: "ChartTemplate", source_recipe: expect.stringContaining("core.fit_vs_actual") } });
+  expect(JSON.parse(previews.at(-1)!)).toMatchObject({ document: { kind: "ChartTemplate", source_recipe: expect.stringContaining("core.fit_vs_actual"), plot: { data: { name: "points" } } } });
   await expect(preview.locator("iframe")).toBeVisible();
 });
 
