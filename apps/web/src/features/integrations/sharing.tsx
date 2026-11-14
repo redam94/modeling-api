@@ -2,20 +2,26 @@
  * Saved plots, static renders and embed links. A saved plot keeps a model version's plot (or
  * one you wrote) under a name; it can be downloaded as PNG, SVG or PDF (rendered in the
  * sandbox) and - for platform recipes only - shared by a tokenised, expiring, read-only link.
+ * A Plotly plot on a server that does not render Plotly is exported in the browser instead
+ * (PNG and SVG, from the plot sandbox on the card).
  */
 import { BarChart3, Download, ExternalLink, Link2, Plus, Share2, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useRef, useState, type FormEvent } from "react";
 
 import { can } from "@/api/access";
 import { ApiError, errorMessage, newIdempotencyKey } from "@/api/client";
-import { getPlotRender, startPlotRender, useCreateEmbed, useCreateSavedPlot, useDeleteSavedPlot, usePlotEmbeds, useRevokeEmbed, useSavedPlots } from "@/api/integrations";
-import { useModels, useModelVersions, usePlots, useProjectScope } from "@/api/queries";
+import { getPlotRender, startPlotRender, useCreateEmbed, useCreateSavedPlot, useDeleteSavedPlot, usePlotEmbeds, useRevokeEmbed, useSavedPlot, useSavedPlots } from "@/api/integrations";
+import { modelArtifactLink, useModels, useModelVersions, usePlots, useProjectScope } from "@/api/queries";
 import type { PlotEmbed, PlotEmbedCreated, PlotRender, SavedPlot } from "@/api/types";
 import { EmptyState, ErrorNotice, Mono, QueryView, Spinner } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/overlays";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Field, Input, NativeSelect, TBody, TD, TH, THead, TR, Table, Textarea } from "@/components/ui/primitives";
 import { useWorkspace } from "@/features/auth/workspace";
+import { resolvePlotDatasets } from "@/features/plots/plot-data";
+import { PlotFrame, type ExportFormat } from "@/features/plots/plot-frame";
 import { fetchArtifactBytes } from "@/lib/artifacts";
 import { saveBytes } from "@/lib/download";
 import { absoluteTime, relativeTime } from "@/lib/format";
@@ -51,10 +57,57 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 // ----------------------------------------------------------------------- render
 
 /**
+ * A saved plot drawn in the plot sandbox on its card, for the export the browser can do
+ * itself. The list leaves the spec out, so this reads the saved plot again; the data of a
+ * plot saved from a model comes from that model version, as on its Plots tab.
+ */
+function BrowserExport({ plot, onRendered }: { plot: SavedPlot; onRendered: (exportAs: (format: ExportFormat) => void) => void }) {
+  const saved = useSavedPlot(plot.id);
+  const spec = saved.data?.spec ?? null;
+  const source = plot.source ?? null;
+  const data = useQuery({
+    queryKey: ["saved-plot-data", plot.id, plot.updated_at],
+    enabled: Boolean(spec),
+    staleTime: 10 * 60_000,
+    queryFn: ({ signal }) =>
+      resolvePlotDatasets(
+        spec!,
+        (path) => (source ? modelArtifactLink(source.model_id, source.version, path) : Promise.reject(new Error("This plot has no model version to read its data from."))),
+        signal,
+      ),
+  });
+  if (saved.isError) return <ErrorNotice error={saved.error} title="The app could not load the plot" />;
+  if (data.isError) return <ErrorNotice error={data.error} title="The app could not load the plot data" />;
+  if (saved.data && !spec) return <ErrorNotice error={new Error("The server returned this saved plot without its spec.")} title="The app could not load the plot" />;
+  if (!spec || !data.data) {
+    return (
+      <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Spinner className="size-3" /> Drawing the plot to export it…
+      </p>
+    );
+  }
+  return (
+    <PlotFrame
+      kind={spec.kind}
+      spec={spec.spec as Parameters<typeof PlotFrame>[0]["spec"]}
+      datasets={data.data}
+      title={plot.title}
+      height={280}
+      exportName={fileStem(plot.title)}
+      toolbar="always"
+      onRendered={onRendered}
+    />
+  );
+}
+
+/**
  * Download buttons for PNG, SVG and PDF. A render that takes longer than the wait comes back
  * `done: false` and is polled; the file is checked against its CRC32C before it is saved.
- * When the server refuses Plotly (`MODE_NOT_SUPPORTED`), Plotly downloads are disabled with
- * the reason.
+ *
+ * When the server refuses Plotly (`MODE_NOT_SUPPORTED`), PNG and SVG are exported in the
+ * browser instead: the plot is drawn in the sandbox on the card and the sandbox makes the
+ * file, so the click that was refused still ends in a download. Only PDF is turned off (the
+ * sandbox makes no PDF). A person who cannot start runs gets the browser export at once.
  */
 export function RenderButtons({ plot, plotlyRefusal, onPlotlyRefused }: { plot: SavedPlot; plotlyRefusal: string | null; onPlotlyRefused: (reason: string) => void }) {
   const scope = useProjectScope();
@@ -63,8 +116,33 @@ export function RenderButtons({ plot, plotlyRefusal, onPlotlyRefused }: { plot: 
   const [busy, setBusy] = useState<Format | null>(null);
   const [error, setError] = useState<unknown>(null);
   const refused = plot.kind === "plotly" ? plotlyRefusal : null;
+  const inBrowser = plot.kind === "plotly" && (refused !== null || !canRender);
+  // The browser export: `drawn` is the sandbox's export function once the plot is on the card;
+  // `wanted` is the format asked for before that, exported as soon as the plot is drawn.
+  const [frame, setFrame] = useState(false);
+  const drawn = useRef<((format: ExportFormat) => void) | null>(null);
+  const wanted = useRef<ExportFormat | null>(null);
+
+  const exportInBrowser = (format: ExportFormat) => {
+    if (drawn.current) {
+      drawn.current(format);
+      return;
+    }
+    wanted.current = format;
+    setFrame(true);
+  };
+  const onRendered = (exportAs: (format: ExportFormat) => void) => {
+    drawn.current = exportAs;
+    const format = wanted.current;
+    wanted.current = null;
+    if (format) exportAs(format);
+  };
 
   const download = async (format: Format) => {
+    if (inBrowser && format !== "pdf") {
+      exportInBrowser(format);
+      return;
+    }
     setBusy(format);
     setError(null);
     try {
@@ -87,6 +165,8 @@ export function RenderButtons({ plot, plotlyRefusal, onPlotlyRefused }: { plot: 
     } catch (e) {
       if (e instanceof ApiError && e.code === "MODE_NOT_SUPPORTED" && plot.kind === "plotly") {
         onPlotlyRefused(e.problem?.detail ?? "This server does not render Plotly figures.");
+        // The click still ends in a file when the browser can make it.
+        if (format !== "pdf") exportInBrowser(format);
       } else {
         setError(e);
       }
@@ -95,28 +175,41 @@ export function RenderButtons({ plot, plotlyRefusal, onPlotlyRefused }: { plot: 
     }
   };
 
+  const disabled = (f: Format): boolean => {
+    if (busy !== null) return true;
+    if (inBrowser) return f === "pdf";
+    return !canRender;
+  };
+  const why = (f: Format): string | undefined => {
+    if (inBrowser) return f === "pdf" ? (refused ?? "A PDF needs a render run. You need the runner role.") : "Exported in your browser";
+    return canRender ? undefined : "A render starts a run. You need the runner role.";
+  };
+
   return (
     <div className="grid gap-2">
-      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`Download ${plot.title}`}>
-        {FORMATS.map((f) => (
-          <Button
-            key={f}
-            size="sm"
-            variant="outline"
-            disabled={!canRender || busy !== null || refused !== null}
-            onClick={() => void download(f)}
-            aria-label={`Download ${f.toUpperCase()}`}
-            title={!canRender ? "A render starts a run. You need the runner role." : (refused ?? undefined)}
-          >
-            {busy === f ? <Spinner /> : <Download />} {f.toUpperCase()}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`Download ${plot.title}`}>
+          {FORMATS.map((f) => (
+            <Button key={f} size="sm" variant="outline" disabled={disabled(f)} onClick={() => void download(f)} aria-label={`Download ${f.toUpperCase()}`} title={why(f)}>
+              {busy === f ? <Spinner /> : <Download />} {f.toUpperCase()}
+            </Button>
+          ))}
+        </div>
+        {plot.source ? (
+          <Button size="sm" variant="ghost" asChild>
+            <Link to="/models/$modelId/versions/$version" params={{ modelId: plot.source.model_id, version: String(plot.source.version) }} search={{ tab: "plots" }}>
+              <ExternalLink /> Open on the model's Plots tab
+            </Link>
           </Button>
-        ))}
+        ) : null}
       </div>
       {refused ? (
-        <p className="text-xs text-muted-foreground" data-testid="plotly-refused">
-          This server does not do static Plotly downloads: {refused} Open the plot and use the PNG export of the sandbox.
-        </p>
+        <div className="grid gap-0.5 text-xs text-muted-foreground" data-testid="plotly-refused">
+          <p>PNG and SVG are exported here, in your browser, from the plot below. This server does not make static files of Plotly plots, so PDF is not available.</p>
+          <p>The server's message: {refused}</p>
+        </div>
       ) : null}
+      {frame ? <BrowserExport plot={plot} onRendered={onRendered} /> : null}
       {error ? <ErrorNotice error={error} title="The app could not render the plot" /> : null}
     </div>
   );
