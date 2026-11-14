@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { BarChart3, Share2 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 
 import { usePlot, usePlots } from "@/api/queries";
 import type { PlotListItem } from "@/api/types";
@@ -56,38 +56,70 @@ function PlotPanel({ modelId, version, item }: { modelId: string; version: numbe
   );
 }
 
-/** Plots of a model version: a list to pick from and the selected plot rendered in the sandbox. */
-export function PlotGallery({ modelId, version }: { modelId: string; version: number }) {
+/** A heading and the plots under it, for a grouped list. */
+export interface PlotGalleryGroup {
+  title: string;
+  items: PlotListItem[];
+}
+
+export interface PlotGalleryProps {
+  modelId: string;
+  version: number;
+  /** Keep only the plots this accepts (default: every plot of the version). */
+  filter?: (item: PlotListItem) => boolean;
+  /** Put the list under headings, in the order returned (default: one flat list). */
+  groups?: (items: PlotListItem[]) => PlotGalleryGroup[];
+  /** Shown when no plot is left (default: the "no plots" notice of the Plots tab). */
+  empty?: ReactNode;
+  /** The accessible name of the list. */
+  label?: string;
+}
+
+/**
+ * Plots of a model version: a list to pick from and the selected plot rendered in the sandbox.
+ * The Plots tab shows every plot in one list; the Model Explorer asks for the plots of one
+ * section (`filter`) and for headings (`groups`).
+ */
+export function PlotGallery({ modelId, version, filter, groups, empty, label = "Plots" }: PlotGalleryProps) {
   const plots = usePlots(modelId, version);
   const [selected, setSelected] = useState<string | null>(null);
   return (
     <QueryView query={plots}>
       {(page) => {
-        if (!page.items.length) {
+        const kept = filter ? page.items.filter(filter) : page.items;
+        if (!kept.length) {
+          if (empty !== undefined) return <>{empty}</>;
           return (
             <EmptyState icon={<BarChart3 />} title="This version has no plots">
               The fit run makes the plots from the recipes in the outputs of the spec.
             </EmptyState>
           );
         }
-        const current = page.items.find((p) => p.id === selected) ?? page.items[0];
+        const sections: { title: string | null; items: PlotListItem[] }[] = groups ? groups(kept) : [{ title: null, items: kept }];
+        const listed = sections.flatMap((g) => g.items);
+        const current = listed.find((p) => p.id === selected) ?? listed[0];
         return (
           <div className="grid gap-5 lg:grid-cols-[14rem_1fr]">
-            <nav aria-label="Plots" className="grid content-start gap-0.5">
-              {page.items.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setSelected(p.id)}
-                  aria-current={current?.id === p.id ? "true" : undefined}
-                  className={cn(
-                    "rounded-md px-3 py-2 text-left text-sm hover:bg-accent",
-                    current?.id === p.id && "bg-accent font-medium text-accent-foreground",
-                  )}
-                >
-                  {p.title}
-                  <span className="block font-mono text-xs text-muted-foreground">{p.id}</span>
-                </button>
+            <nav aria-label={label} className="grid content-start gap-0.5">
+              {sections.map((g) => (
+                <Fragment key={g.title ?? ""}>
+                  {g.title ? <h3 className="px-3 pt-2 pb-1 kicker first:pt-0">{g.title}</h3> : null}
+                  {g.items.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelected(p.id)}
+                      aria-current={current?.id === p.id ? "true" : undefined}
+                      className={cn(
+                        "rounded-md px-3 py-2 text-left text-sm hover:bg-accent",
+                        current?.id === p.id && "bg-accent font-medium text-accent-foreground",
+                      )}
+                    >
+                      {p.title}
+                      <span className="block font-mono text-xs text-muted-foreground">{p.id}</span>
+                    </button>
+                  ))}
+                </Fragment>
               ))}
             </nav>
             {current ? <PlotPanel key={current.id} modelId={modelId} version={version} item={current} /> : null}

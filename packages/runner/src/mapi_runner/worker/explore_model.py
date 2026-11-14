@@ -5,15 +5,21 @@ the sandbox from a fitted bundle and the data it was fitted on, for every plugin
 section              source
 ==================== ========================================================================
 ``params``           :func:`~mapi_runner.worker.modelview.param_rows` (posterior, ``params``/
-                     ``coefficients`` group or ``learned["params"]``)
+                     ``coefficients`` group or ``learned["params"]``), else the
+                     ``feature_importance`` group; an ``impact`` group adds the effect of the
+                     intervention
 ``diagnostics``      convergence (R-hat, ESS, divergences, optimiser status), information
-                     criteria, holdout metrics and the plugin's diagnostics
+                     criteria, holdout metrics and the plugin's diagnostics, plus what the
+                     fit recorded: its training history, hidden states and classes
 ``fit``              in-sample predictions through the score path, with a 90% band and the
-                     split line at the first held-out period
+                     split line at the first held-out period (without a time dim: along the
+                     one dim of a target with one value per row)
 ``residuals``        actual - fitted over time, their ACF, Ljung-Box, Jarque-Bera,
-                     Breusch-Pagan and ARCH-LM tests, histogram and normal QQ points
+                     Breusch-Pagan and ARCH-LM tests, histogram and normal QQ points (rows
+                     without a time dim: no ACF, Ljung-Box or ARCH-LM)
 ``decomposition``    the model's ``component`` output (contributions) summed over panel dims
-                     (the primary ``outcome`` of a multi-outcome model)
+                     (the primary ``outcome`` of a multi-outcome model), else the ``impact``
+                     group of an intervention model (without the intervention + its effect)
 ``response_curves``  the fit's ``response_curves`` grid (mean and 90% band per channel)
 ``irf`` / ``fevd``   a plugin's ``irf``/``fevd`` group or derived quantity (VAR/VECM)
 ``fields``           the outputs that declare a ``grid`` (in-sample expected values, one
@@ -27,6 +33,29 @@ section              source
 plugin that computes its own views (``explorer_views(fitted)`` on the model class, such as
 the statsmodels plugin) supplies the sections of :data:`PLUGIN_SECTIONS` it returns; the
 generic implementation is the fallback.
+
+**What each kind of fit provides (v0.22).** The generic sections read a bundle by what it
+holds, not by the family that wrote it, so a model shows the views that are relevant to it:
+
+=========================== ================================================================
+the bundle has              the Explorer shows
+=========================== ================================================================
+``feature_importance``      ``params``: one ``importance`` row per feature (tree models, which
+                            keep no coefficients)
+``impact`` (``effect``,     ``params``: the average and total effect after the intervention;
+``counterfactual``,         ``decomposition``: the result without the intervention and the
+``post`` over ``time``)     effect (causal impact, synthetic control, difference-in-differences)
+``metrics_history`` /       ``diagnostics``: first, last and best value of every loss or
+``fit_history`` curves      accuracy curve, and a warning when a validation loss rose again
+``hidden_states``           ``diagnostics``: the share of periods in each state and how sure
+                            the model is of the state (hidden Markov, regime switching)
+``learned["class_labels"]`` ``diagnostics``: the number of classes, and a warning when the
+and accuracy metrics        held-out accuracy does not beat the most common class
+no time dim, a target with  ``fit`` and ``residuals`` along that dim (areas, species, table
+one value per row           rows), without the parts that need an order
+=========================== ================================================================
+
+A bundle with none of them (a marketing mix model, a regression) gets the views it had.
 """
 
 from __future__ import annotations
@@ -34,6 +63,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import re
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -67,6 +97,7 @@ from mapi_spec.views import (
     LagProfile,
     ModelDiagnosticsView,
     ModelForecastView,
+    ParamRow,
     ParamTableView,
     QQPoints,
     ResidualDiagnosticsView,
@@ -151,6 +182,8 @@ class ModelContext:
     _scored: xr.Dataset | None = None
     _plugin: dict[str, BaseModel] | None = None
     plugin_error: str | None = None
+    _rows: str | SectionSkipped | None = None
+    """Without a time dim: the row dim of the fit and residual views, or why there is none."""
 
     def plugin_views(self) -> dict[str, BaseModel]:
         """The plugin's own Model Explorer sections (``explorer_views(fitted)`` on the model
@@ -227,6 +260,39 @@ def _need_time(c: ModelContext) -> str:
     return t
 
 
+def _row_dim(c: ModelContext) -> tuple[str, bool]:
+    """``(dim, ordered)`` that the fit and residual views run along: the time dim, else the
+    one dim of a target that has one value per row (areas, species, plain table rows). Such
+    rows have no order, so the views over them leave out what needs one (the split line, the
+    autocorrelation). A target over more than one dim without time (an image, a matrix of
+    pairs) has no such view: the ``fields`` view shows those."""
+    t = c.time_dim
+    if t is not None:
+        return t, True
+    if c._rows is None:
+        c._rows = _rows_without_time(c)
+    if isinstance(c._rows, SectionSkipped):
+        raise c._rows
+    return c._rows, False
+
+
+def _rows_without_time(c: ModelContext) -> str | SectionSkipped:
+    skip = SectionSkipped("this view needs a time dimension, or a target with one value per row")
+    # cheap first: text labels (classes) and targets on a grid never have this view, so a fit
+    # does not score in-sample for them
+    targets = [c.data[v] for v in target_vars(c.bundle) if v in c.data]
+    if not any(da.ndim == 1 and np.issubdtype(da.dtype, np.number) for da in targets):
+        return skip
+    try:
+        preds = c.predictions()
+    except Exception:  # no time and no score of the rows: the view does not apply
+        return skip
+    dims = {tuple(map(str, p.observed.dims)) for p in preds}
+    if len(dims) != 1 or len(next(iter(dims))) != 1:
+        return skip
+    return next(iter(dims))[0]
+
+
 def _series(da: xr.DataArray, t: str) -> list[tuple[dict[str, Any], np.ndarray]]:
     others = [str(d) for d in da.dims if d != t]
     arr = np.asarray(da.transpose(t, *others).values, dtype=float)
@@ -263,22 +329,248 @@ def _coords(da: xr.DataArray, t: str) -> list[Any]:
 # --------------------------------------------------------------------------- sections
 
 
+EFFECT_ROW: Final = "intervention effect"
+"""The name of the parameter rows that hold the effect of an intervention model."""
+
+
+def _importance_rows(c: ModelContext) -> list[ParamRow]:
+    """One ``importance`` row per feature of the ``feature_importance`` group (tree models),
+    the most used feature first."""
+    grp = c.bundle.model.groups.get("feature_importance")
+    if grp is None or "importance" not in grp:
+        return []
+    da = grp["importance"]
+    if da.ndim != 1 or not np.issubdtype(da.dtype, np.number):
+        return []
+    dim = str(da.dims[0])
+    labels = np.asarray(da[dim].values) if dim in da.coords else np.arange(da.sizes[dim])
+    cells = [(jsonable(k), _fv(v)) for k, v in zip(labels, np.asarray(da.values), strict=True)]
+    found = sorted(((k, v) for k, v in cells if v is not None), key=lambda kv: -kv[1])
+    return [ParamRow(name="importance", coords={dim[:64]: str(k)[:256]}, mean=v) for k, v in found]
+
+
+def _impact(c: ModelContext) -> xr.Dataset | None:
+    """The ``impact`` group of an intervention model: ``effect`` and ``counterfactual`` draws
+    (``sample``) and the ``post`` mask over ``time`` (and the treated units)."""
+    grp = c.bundle.model.groups.get("impact")
+    if grp is None or not {"effect", "counterfactual", "post"} <= set(map(str, grp.data_vars)):
+        return None
+    eff = grp["effect"]
+    if "sample" not in eff.dims or "time" not in eff.dims or "time" not in grp["post"].dims:
+        return None
+    return grp
+
+
+def _effect_rows(c: ModelContext, interval: str) -> list[ParamRow]:
+    """The effect of the intervention over the periods after it started: the average per
+    period (and treated unit) and the total, with a quantile interval over the draws."""
+    grp = _impact(c)
+    if grp is None or not bool(np.asarray(grp["post"].values).any()):
+        return []
+    after = grp["effect"].where(grp["post"])
+    other = [d for d in after.dims if d != "sample"]
+    tail = 0.025 if interval.endswith("95") else 0.05
+    rows: list[ParamRow] = []
+    for name, draws in (
+        ("average per period", after.mean(other, skipna=True)),
+        ("total", after.sum(other, skipna=True, min_count=1)),
+    ):
+        x = stats.finite(np.asarray(draws.values, dtype=float))
+        if x.size == 0:
+            continue
+        lo, hi = np.quantile(x, [tail, 1 - tail]) if x.size > 1 else (None, None)
+        rows.append(
+            ParamRow(
+                name=EFFECT_ROW,
+                coords={"summary": name},
+                mean=_fv(x.mean()),
+                sd=_fv(x.std()) if x.size > 1 else None,
+                lower=_fv(lo),
+                upper=_fv(hi),
+            )
+        )
+    return rows
+
+
 def params(c: ModelContext) -> ParamTableView:
     rows, omitted, label = param_rows(
         c.bundle, interval=c.req.interval, max_params=c.req.max_params
     )
-    if not rows:
-        raise SectionSkipped(
-            "this model keeps no parameter estimates (machine-learning models "
-            "have no parameters that you can interpret)"
-        )
     kind = bundle_kind(c.bundle)
     cap = {
         "bayesian": "Shows the posterior mean of each estimate with its highest-density interval.",
         "frequentist": "Shows each estimate with its confidence interval and p-value.",
         "ml": "Shows the fitted coefficients or importances (no uncertainty).",
     }[kind]
+    if not rows:
+        # a tree model keeps no coefficients: its feature importances are what it learned
+        found = _importance_rows(c)
+        rows, omitted = found[: c.req.max_params], max(0, len(found) - c.req.max_params)
+        if rows:
+            cap = (
+                "Shows how much the model uses each feature (its importance). A larger "
+                "number means that the model uses the feature more. It does not show the "
+                "direction of the effect."
+            )
+    effect = _effect_rows(c, label)
+    if effect:
+        # the answer an intervention model is fitted for comes before its parameters
+        keep = max(0, c.req.max_params - len(effect))
+        omitted += max(0, len(rows) - keep)
+        rows = [*effect, *rows[:keep]]
+        level = "95%" if label.endswith("95") else "90%"
+        cap += (
+            " The effect rows show the effect of the intervention on the periods after it "
+            f"started, with the range that holds {level} of the draws."
+        )
+    if not rows:
+        raise SectionSkipped(
+            "this model keeps no parameter estimates (machine-learning models "
+            "have no parameters that you can interpret)"
+        )
     return ParamTableView(interval=label, rows=rows, omitted=omitted, caption_plain=cap)
+
+
+# ------------------------------------------------------------- what else the fit recorded
+
+_HISTORY_GROUPS: Final = ("fit_history", "metrics_history")
+_CURVE_WORDS: Final = frozenset({"loss", "elbo", "accuracy", "acc", "auc", "f1", "perplexity"})
+"""A history variable is a training curve when its name has one of these words (``loss``,
+``val_loss``, ``train/accuracy``). A sampler's own statistics (``step_size``, ``tree_depth``,
+``divergences``), which every MCMC fit logs, are not."""
+_HIGHER_IS_BETTER: Final = frozenset({"elbo", "accuracy", "acc", "auc", "f1"})
+_VALIDATION_WORDS: Final = frozenset({"val", "valid", "validation", "test", "holdout", "eval"})
+_MAX_CURVES: Final = 24
+_SAMPLE_DIMS: Final = ("chain", "draw", "sample")
+
+
+def _words(name: str) -> set[str]:
+    return {w for w in re.split(r"[^a-z0-9]+", name.lower()) if w}
+
+
+def _summary_row(table: str, title: str, label: str, values: dict[str, Any]) -> dict[str, Any]:
+    """One row of a titled summary table of the diagnostics view (``items``)."""
+    return {
+        "kind": "summary_row",
+        "table": table,
+        "title_plain": title,
+        "label": label[:256],
+        "values": {k: (v if isinstance(v, int) else _fv(v)) for k, v in values.items()},
+    }
+
+
+def _training_history(c: ModelContext) -> tuple[list[dict[str, Any]], list[str]]:
+    """First, last and best value of every training curve the fit logged, and a warning for
+    a validation loss that rose again after its best step."""
+    items: list[dict[str, Any]] = []
+    warn: list[str] = []
+    for group in _HISTORY_GROUPS:
+        ds = c.bundle.model.groups.get(group)
+        if ds is None or "step" not in ds.dims:
+            continue
+        steps = np.asarray(ds["step"].values) if "step" in ds.coords else None
+        if steps is None or not np.issubdtype(steps.dtype, np.number):
+            steps = np.arange(1, ds.sizes["step"] + 1)  # steps without numbers: their position
+        for var in sorted(map(str, ds.data_vars)):
+            words = _words(var)
+            da = ds[var]
+            if not words & _CURVE_WORDS or "step" not in da.dims:
+                continue
+            if not np.issubdtype(da.dtype, np.number):
+                continue
+            higher = bool(words & _HIGHER_IS_BETTER)
+            for facet, values in _series(da, "step"):
+                if len(items) >= _MAX_CURVES:
+                    break
+                ok = np.isfinite(values)
+                if not ok.any():
+                    continue
+                y, x = values[ok], steps[ok]
+                k = int(np.argmax(y) if higher else np.argmin(y))
+                tag = ", ".join(f"{d}={v}" for d, v in facet.items())
+                label = f"{var} ({tag})" if tag else var
+                items.append(
+                    _summary_row(
+                        "training",
+                        "Training history",
+                        label,
+                        {
+                            "steps": int(y.size),
+                            "first": y[0],
+                            "last": y[-1],
+                            "best": y[k],
+                            "best_step": int(x[k]),
+                        },
+                    )
+                )
+                held_out = bool((words | _words(tag)) & _VALIDATION_WORDS)
+                rose = y[-1] - y[k] > 0.1 * max(abs(float(y[k])), 1e-12)
+                if held_out and not higher and rose and k < 0.8 * (y.size - 1):
+                    warn.append(
+                        f"The validation loss ({label}) was lowest at step {int(x[k])} and "
+                        "increased after that. More training did not help on new data."
+                    )
+    return items, warn[:5]
+
+
+def _hidden_states(
+    c: ModelContext,
+) -> tuple[list[dict[str, Any]], dict[str, float | None], list[str]]:
+    """The share of periods in each hidden state (the most probable state of a period) and
+    how sure the model is of the state, from ``hidden_states/state_prob``."""
+    grp = c.bundle.model.groups.get("hidden_states")
+    if grp is None or "state_prob" not in grp or "state" not in grp["state_prob"].dims:
+        return [], {}, []
+    prob = grp["state_prob"]
+    over = [d for d in prob.dims if d in _SAMPLE_DIMS]
+    prob = (prob.mean(over) if over else prob).transpose(..., "state")
+    p = np.asarray(prob.values, dtype=float).reshape(-1, prob.sizes["state"])
+    p = p[np.isfinite(p).all(axis=1)]
+    if p.size == 0:
+        return [], {}, []
+    names = (
+        [str(jsonable(v)) for v in np.asarray(prob["state"].values)]
+        if "state" in prob.coords
+        else [str(i) for i in range(p.shape[1])]
+    )
+    most = p.argmax(axis=1)
+    items = []
+    warn = []
+    for k, name in enumerate(names[:64]):
+        share = float(np.mean(most == k))
+        items.append(
+            _summary_row(
+                "states",
+                "Time in each hidden state",
+                name,
+                {"share": share, "mean_probability": p[:, k].mean()},
+            )
+        )
+        if share == 0.0:
+            warn.append(
+                f"The state {name} is never the most probable state. The model possibly has "
+                "more states than the data needs."
+            )
+    return items, {"state_certainty_mean": _fv(p.max(axis=1).mean())}, warn[:5]
+
+
+def _classifier(c: ModelContext) -> tuple[dict[str, float | None], list[str]]:
+    """The number of classes a classifier learned, and a warning when its held-out accuracy
+    does not beat the rule 'always the most common class'."""
+    out: dict[str, float | None] = {}
+    warn: list[str] = []
+    learned = c.bundle.model.learned
+    labels = learned.get("class_labels") or learned.get("classes")
+    if isinstance(labels, list) and len(labels) >= 2:
+        out["n_classes"] = float(len(labels))
+    values = c.bundle.metrics.values
+    acc, naive = _fv(values.get("accuracy")), _fv(values.get("accuracy_naive"))
+    if acc is not None and naive is not None and acc <= naive:
+        warn.append(
+            f"On held-out data, the model is correct {acc:.0%} of the time. A rule that always "
+            f"chooses the most common class is correct {naive:.0%} of the time."
+        )
+    return out, warn
 
 
 def diagnostics(c: ModelContext) -> ModelDiagnosticsView:
@@ -299,6 +591,14 @@ def diagnostics(c: ModelContext) -> ModelDiagnosticsView:
         warn.append(f"{int(div)} divergent transitions. The estimates can possibly have bias.")
     if stats_.get("converged") == 0.0:
         warn.append("The optimiser did not converge. The estimates are not reliable.")
+    # what this kind of fit recorded besides convergence (nothing for most models)
+    curves, curve_warn = _training_history(c)
+    states, state_stats, state_warn = _hidden_states(c)
+    class_stats, class_warn = _classifier(c)
+    stats_.update(state_stats)
+    stats_.update(class_stats)
+    items = [*items, *curves, *states][:200]
+    warn = [*warn, *class_warn, *curve_warn, *state_warn]
     return ModelDiagnosticsView(
         inference=b.model.manifest.capabilities.inference,
         stats=stats_,
@@ -309,7 +609,7 @@ def diagnostics(c: ModelContext) -> ModelDiagnosticsView:
 
 
 def fit(c: ModelContext) -> FitVsActualView:
-    t = _need_time(c)
+    t, ordered = _row_dim(c)
     mask = holdout_mask(c.bundle, c.data, c.evaluation)
     split_at = None
     if mask is not None:
@@ -358,14 +658,28 @@ def fit(c: ModelContext) -> FitVsActualView:
         facets=facets,
         caption_plain="Shows the actual values against the fit of the model. The model expects "
         "90% of the values in the shaded band. The fit did not use the periods at the right of "
-        "the line.",
+        "the line."
+        if ordered
+        else f"Shows the actual value and the fit of the model for each {t}. The model expects "
+        "90% of the values in the shaded band. The rows have no order: the line only joins "
+        "the fitted values.",
     )
 
 
 def residual_tests(
-    resid: np.ndarray, fitted: np.ndarray, var: str, *, lags: int = 10, model_df: int = 0
+    resid: np.ndarray,
+    fitted: np.ndarray,
+    var: str,
+    *,
+    lags: int = 10,
+    model_df: int = 0,
+    serial: bool = True,
 ) -> list[StatTestResult]:
+    """The residual tests of one series. ``serial=False`` (rows without an order) leaves out
+    the tests of a pattern over time (Ljung-Box, ARCH-LM)."""
     r = np.asarray(resid, dtype=float)
+    if not serial:
+        return [stats.jarque_bera_test(r, var=var), stats.breusch_pagan_test(r, fitted, var=var)]
     out = [
         stats.ljung_box_test(r, lags=lags, model_df=model_df, var=var),
         stats.jarque_bera_test(r, var=var),
@@ -376,7 +690,7 @@ def residual_tests(
 
 
 def residuals(c: ModelContext) -> ResidualDiagnosticsView:
-    t = _need_time(c)
+    t, ordered = _row_dim(c)
     series: list[SeriesView] = []
     acfs: list[LagProfile] = []
     tests: list[StatTestResult] = []
@@ -398,20 +712,21 @@ def residuals(c: ModelContext) -> ResidualDiagnosticsView:
                     values=[_fv(r[i]) for i in idx],
                 )
             )
-            prof = stats.acf_profile(stats.finite(r), min(c.req.horizon or 24, 40))
-            acfs.append(
-                LagProfile(
-                    var=p.target,
-                    facet=facet,
-                    lags=prof.lags,
-                    values=prof.values,
-                    bound=prof.bound,
-                    peak_lag=prof.peak_lag,
-                    significant_lags=prof.significant,
+            if ordered:
+                prof = stats.acf_profile(stats.finite(r), min(c.req.horizon or 24, 40))
+                acfs.append(
+                    LagProfile(
+                        var=p.target,
+                        facet=facet,
+                        lags=prof.lags,
+                        values=prof.values,
+                        bound=prof.bound,
+                        peak_lag=prof.peak_lag,
+                        significant_lags=prof.significant,
+                    )
                 )
-            )
             if len(tests) < 40:
-                tests.extend(residual_tests(r, f, label[:256]))
+                tests.extend(residual_tests(r, f, label[:256], serial=ordered))
             pooled.append(stats.finite(r))
     allr = np.concatenate(pooled) if pooled else np.array([])
     hist = None
@@ -432,7 +747,11 @@ def residuals(c: ModelContext) -> ResidualDiagnosticsView:
         qq=QQPoints(theoretical=theo, sample=samp) if theo else None,
         warnings_plain=warn,
         caption_plain="Shows the errors of the model over time. Good residuals look like noise. "
-        "They have no pattern, and their spread does not increase.",
+        "They have no pattern, and their spread does not increase."
+        if ordered
+        else f"Shows the error of the model for each {t}. Good residuals look like noise. "
+        "Their spread does not increase with the fitted value. The rows have no order, thus "
+        "the view has no autocorrelation.",
     )
 
 
@@ -452,6 +771,9 @@ def decomposition(c: ModelContext) -> DecompositionView:
     preds = c.predictions()
     p = next((x for x in preds if x.contributions is not None), None)
     if p is None or p.contributions is None:
+        view = _impact_decomposition(c, t)
+        if view is not None:
+            return view
         raise SectionSkipped("this model does not divide its predictions into parts")
     da = p.contributions
     if "component" not in da.dims or t not in da.dims:
@@ -491,6 +813,37 @@ def decomposition(c: ModelContext) -> DecompositionView:
         shares=shares,
         scale="multiplicative" if scale == "multiplicative" else "additive",
         caption_plain=caption,
+    )
+
+
+def _impact_decomposition(c: ModelContext, t: str) -> DecompositionView | None:
+    """The result of an intervention model in two parts: what the model expects without the
+    intervention (the counterfactual) and the effect on the periods after it started, summed
+    over the treated units."""
+    grp = _impact(c)
+    if grp is None:
+        return None
+    base = grp["counterfactual"].mean("sample")
+    effect = grp["effect"].where(grp["post"], 0.0).mean("sample")
+    parts = {"without the intervention": base, "effect of the intervention": effect}
+    coords = _coords(base, "time")
+    idx = _down(coords, len(coords))
+    comps: dict[str, list[float | None]] = {}
+    totals: dict[str, float] = {}
+    for name, da in parts.items():
+        other = [d for d in da.dims if d != "time"]
+        vals = np.asarray((da.sum(other) if other else da).transpose("time").values, dtype=float)
+        comps[name] = [_fv(vals[j]) for j in idx]
+        totals[name] = float(np.nansum(vals))
+    grand = sum(abs(v) for v in totals.values())
+    return DecompositionView(
+        dim=t,
+        coords=[coords[j] for j in idx],
+        components=comps,
+        shares={k: _fv(v / grand) if grand > 0 else None for k, v in totals.items()},
+        scale="additive",
+        caption_plain="Shows the result that the model expects without the intervention, and "
+        "the effect of the intervention on the periods after it started.",
     )
 
 
