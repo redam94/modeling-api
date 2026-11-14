@@ -798,3 +798,348 @@ def test_declarative_default_plots_and_chart_sources(catalog: Catalog) -> None:
         catalog,
     )
     assert preset.outputs.plots == []
+
+
+# ---------------------------------------------------- drivers that are not columns (v0.22)
+
+SERIES = DataSchema.model_validate(
+    {
+        "dims": {"week": {"kind": "time", "policy": "extend"}},
+        "vars": {v: {"dims": ["week"], "dtype": "float64"} for v in ("sales", "price")},
+    }
+)
+"""One time series: a single time dim and no group."""
+
+TIME = {"var": "time_trend", "source": "time", "prior": {}}
+INDEX = {"var": "row_index", "source": "index", "prior": {}}
+LAGGED = {"var": "lagged_outcome", "source": "lagged_outcome", "prior": {}}
+PRICE = {"var": "price", "prior": {}}
+
+
+def _drivers(*terms: dict[str, Any], groups: bool = True) -> dict[str, Any]:
+    raw = _mutated(terms=list(terms), groups=[{"dim": "store"}] if groups else [])
+    raw["declarative"]["outcome"] = {"var": "sales"}
+    return raw
+
+
+def _valid_against(c: CompiledModel, catalog: Catalog, schema: DataSchema) -> list[Any]:
+    """What the spec validator says about the compiled spec on ``schema`` beyond what it
+    says about a model with one column driver on the same data (these schemas declare no
+    roles and the spec no split: two notes that are not about the drivers)."""
+    plain = compile_model_recipe(
+        _doc(_drivers(PRICE, groups="store" in schema.dims)), catalog, schema=schema
+    )
+    assert plain.ok, _errors(plain)
+
+    def notes(compiled: CompiledModel) -> list[Any]:
+        found = validate_spec(_spec(compiled), catalog, schema).issues
+        return [(i.severity, i.pointer, i.message) for i in found]
+
+    base = notes(plain)
+    assert not [n for n in base if n[0] is Severity.ERROR], base
+    return [n for n in notes(c) if n not in base]
+
+
+def test_time_driver_is_made_on_the_grid_before_the_flattening(catalog: Catalog) -> None:
+    c = compile_model_recipe(_doc(_drivers(PRICE, TIME)), catalog, schema=PANEL)
+    assert c.issues == []
+    frag = _frag(c)
+    assert frag["pipeline"] == [
+        {
+            "id": "d0_formula",
+            "use": "core.formula@^1",
+            "with": {"out": "time_trend", "expr": "week", "dims": ["week", "store"]},
+        },
+        {
+            "id": "d1_standardize",
+            "use": "core.standardize@^1",
+            "with": {"vars": ["time_trend"], "over": ["week", "store"]},
+        },
+        {
+            "id": "shape_long",
+            "use": "core.to_long@^1",
+            "with": {
+                "group_dim": "store",
+                "within_dim": "week",
+                "row_dim": "obs",
+                "vars": ["y", "price", "promo", "footfall", "time_trend"],
+            },
+        },
+    ]
+    settings = frag["model"]["settings"]
+    assert settings["covariates"] == ["price", "time_trend"]
+    assert settings["terms"]["time_trend"] == {**N, "sigma": 1.0, "sign": "any"}
+    assert _valid_against(c, catalog, PANEL) == []
+
+
+def test_lagged_outcome_is_lagged_along_time_and_filled_with_zero(catalog: Catalog) -> None:
+    lagged = {**LAGGED, "transform": [{"use": "standardize"}], "varies_by": "store"}
+    c = compile_model_recipe(_doc(_drivers(lagged)), catalog, schema=PANEL)
+    assert c.issues == []
+    frag = _frag(c)
+    assert frag["pipeline"] == [
+        {
+            "id": "d0_lag",
+            "use": "core.lag@^1",
+            "with": {"vars": ["y"], "along": "week", "lags": [1], "fill": 0.0},
+        },
+        {
+            "id": "d1_formula",
+            "use": "core.formula@^1",
+            "with": {
+                "out": "lagged_outcome",
+                "expr": "sum(y_lagged, 'lag')",
+                "dims": ["week", "store"],
+            },
+        },
+        {
+            "id": "shape_long",
+            "use": "core.to_long@^1",
+            "with": {
+                "group_dim": "store",
+                "within_dim": "week",
+                "row_dim": "obs",
+                "vars": ["y", "price", "promo", "footfall", "y_lagged", "lagged_outcome"],
+            },
+        },
+        # the term's own transforms still run after the flattening, on the new variable
+        {
+            "id": "t0_standardize",
+            "use": "core.standardize@^1",
+            "with": {"vars": ["lagged_outcome"], "over": ["obs"]},
+        },
+    ]
+    settings = frag["model"]["settings"]
+    assert settings["covariates"] == ["lagged_outcome"]
+    assert settings["terms"]["lagged_outcome"]["varies_by"] == "store"
+    assert _valid_against(c, catalog, PANEL) == []
+
+
+def test_index_driver_is_the_row_number_after_the_shape_steps(catalog: Catalog) -> None:
+    step = {
+        "id": "d0_formula",
+        "use": "core.formula@^1",
+        "with": {"out": "row_index", "expr": "obs", "dims": ["obs"]},
+    }
+    long = compile_model_recipe(_doc(_drivers(INDEX, PRICE)), catalog, schema=LONG)
+    assert long.issues == []
+    assert long.bind.model_dump() == {"dims": {"obs": "row"}, "vars": {"y": "sales"}}
+    assert _frag(long)["pipeline"] == [step]
+    assert _frag(long)["model"]["settings"]["covariates"] == ["row_index", "price"]
+    assert _valid_against(long, catalog, LONG) == []
+    panel = compile_model_recipe(_doc(_drivers(INDEX)), catalog, schema=PANEL)
+    assert panel.issues == []
+    assert [s["id"] for s in _frag(panel)["pipeline"]] == ["shape_long", "d0_formula"]
+    assert _frag(panel)["pipeline"][1] == step
+    assert _valid_against(panel, catalog, PANEL) == []
+
+
+def test_a_model_with_no_drivers_compiles_to_a_baseline(catalog: Catalog) -> None:
+    c = compile_model_recipe(_doc(_drivers()), catalog, schema=PANEL)
+    assert c.issues == []
+    frag = _frag(c)
+    assert [s["id"] for s in frag["pipeline"]] == ["shape_long"]
+    settings = frag["model"]["settings"]
+    assert settings["covariates"] == [] and settings["terms"] == {}
+    assert settings["groups"] == ["store"] and settings["interactions"] == []
+    assert _valid_against(c, catalog, PANEL) == []
+    # no groups either: the intercept and the noise are the whole model
+    bare = compile_model_recipe(_doc(_drivers(groups=False)), catalog, schema=LONG)
+    assert bare.issues == [] and bare.pipeline == []
+    assert _valid_against(bare, catalog, LONG) == []
+    # the fallback model has no terms to take its one scale from
+    fb = compile_model_recipe(_doc(_drivers()), catalog, schema=PANEL, target="fallback")
+    assert _errors(fb) == []
+    assert _frag(fb)["model"]["settings"]["covariates"] == []
+
+
+def test_every_driver_kind_together_keeps_the_step_order(catalog: Catalog) -> None:
+    raw = _drivers({**PRICE, "transform": [{"use": "log1p"}]}, TIME, LAGGED, INDEX)
+    raw["declarative"]["interactions"] = [{"a": "time_trend", "b": "price"}]
+    c = compile_model_recipe(_doc(raw), catalog, schema=PANEL)
+    assert c.issues == []
+    assert [(s.id, s.use.id) for s in c.pipeline] == [
+        ("d0_formula", "core.formula"),
+        ("d1_standardize", "core.standardize"),
+        ("d2_lag", "core.lag"),
+        ("d3_formula", "core.formula"),
+        ("shape_long", "core.to_long"),
+        ("d4_formula", "core.formula"),
+        ("t0_log1p", "core.log1p"),
+    ]
+    assert c.pipeline[4].with_["vars"] == [
+        "y",
+        "price",
+        "promo",
+        "footfall",
+        "time_trend",
+        "y_lagged",
+        "lagged_outcome",
+    ]
+    assert _frag(c)["model"]["settings"]["covariates"] == [
+        "price",
+        "time_trend",
+        "lagged_outcome",
+        "row_index",
+    ]
+    assert _valid_against(c, catalog, PANEL) == []
+
+
+@pytest.mark.parametrize(
+    ("term", "schema", "message"),
+    [
+        (TIME, LONG, "Time needs a time dimension, and this dataset has none."),
+        (
+            LAGGED,
+            LONG,
+            "The lagged outcome needs a time dimension, and this dataset has none.",
+        ),
+        (
+            TIME,
+            SERIES,
+            "Time needs a table over time and one group. This dataset is one time series, "
+            "which this model cannot read.",
+        ),
+        (
+            LAGGED,
+            SERIES,
+            "The lagged outcome needs a table over time and one group. This dataset is one "
+            "time series, which this model cannot read.",
+        ),
+        (
+            INDEX,
+            SERIES,
+            "The row order needs numbered rows. The rows of this dataset are labelled by 'week'.",
+        ),
+    ],
+)
+def test_drivers_the_data_cannot_give_are_refused_in_plain_words(
+    catalog: Catalog, term: dict[str, Any], schema: DataSchema, message: str
+) -> None:
+    c = compile_model_recipe(_doc(_drivers(term, groups=False)), catalog, schema=schema)
+    assert [(i.pointer, i.message, i.code) for i in c.issues if i.is_error] == [
+        ("/declarative/terms/0/source", message, ErrorCode.LIBRARY_DATA_SHAPE)
+    ]
+    assert c.issues[0].suggested_action is not None
+
+
+def test_time_needs_a_time_dim_on_the_grid_too(catalog: Catalog) -> None:
+    grid = DataSchema.model_validate(
+        {
+            "dims": {"trip": {"kind": "integer"}, "store": {"kind": "categorical"}},
+            "vars": {"sales": {"dims": ["trip", "store"], "dtype": "float64"}},
+        }
+    )
+    c = compile_model_recipe(_doc(_drivers(LAGGED, TIME)), catalog, schema=grid)
+    assert _errors(c) == [
+        (
+            "/declarative/terms/0/source",
+            "The lagged outcome needs a time dimension, and this dataset has none.",
+        ),
+        ("/declarative/terms/1/source", "Time needs a time dimension, and this dataset has none."),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("terms", "pointer", "message"),
+    [
+        (
+            [TIME, {**TIME, "var": "time_again"}],
+            "/declarative/terms/1/source",
+            "Time is already a driver.",
+        ),
+        (
+            [LAGGED, {**LAGGED, "var": "y_lagged"}],
+            "/declarative/terms/1/source",
+            "The lagged outcome is already a driver.",
+        ),
+        (
+            [{**LAGGED, "var": "y_lagged"}],
+            "/declarative/terms/0/var",
+            "The name 'y_lagged' is kept for the model. Rename the driver.",
+        ),
+        (
+            [{**TIME, "var": "footfall"}],
+            "/declarative/terms/0/var",
+            "The dataset already has a column 'footfall'. Rename the driver.",
+        ),
+        (
+            [{**INDEX, "var": "week"}],
+            "/declarative/terms/0/var",
+            "The dataset already has a column 'week'. Rename the driver.",
+        ),
+        # the term checks that columns get apply to the other drivers too
+        (
+            [TIME, {**INDEX, "var": "time_trend"}],
+            "/declarative/terms/1/var",
+            "Variable 'time_trend' is in more than one term.",
+        ),
+        (
+            [{**LAGGED, "var": "sales"}],
+            "/declarative/terms/0/var",
+            "A term cannot use the outcome variable.",
+        ),
+        (
+            [{**INDEX, "var": "store"}],
+            "/declarative/terms/0/var",
+            "'store' is a group, not a term.",
+        ),
+        (
+            [{**TIME, "varies_by": "region"}],
+            "/declarative/terms/0/varies_by",
+            "varies_by 'region' is not one of the groups.",
+        ),
+    ],
+)
+def test_driver_refusals_point_at_the_term(
+    catalog: Catalog, terms: list[dict[str, Any]], pointer: str, message: str
+) -> None:
+    c = compile_model_recipe(_doc(_drivers(*terms)), catalog, schema=PANEL)
+    assert (pointer, message) in _errors(c), _errors(c)
+
+
+def test_the_lagged_outcome_refuses_a_dataset_that_has_its_names(catalog: Catalog) -> None:
+    taken = PANEL.model_copy(
+        update={
+            "vars": {
+                **PANEL.vars,
+                "y_lagged": PANEL.vars["price"],
+            }
+        }
+    )
+    c = compile_model_recipe(_doc(_drivers(LAGGED)), catalog, schema=taken)
+    assert _errors(c) == [
+        (
+            "/declarative/terms/0/source",
+            "The lagged outcome makes a column 'y_lagged', and the dataset already has one. "
+            "Rename that column.",
+        )
+    ]
+
+
+def test_drivers_without_a_dataset_wait_for_the_data(catalog: Catalog) -> None:
+    c = compile_model_recipe(_doc(_drivers(TIME, LAGGED, INDEX)), catalog)
+    assert [(i.code, i.severity) for i in c.issues] == [
+        (ErrorCode.LIBRARY_DATA_SHAPE, Severity.INFO)
+    ]
+    assert c.pipeline == []
+    assert _frag(c)["model"]["settings"]["covariates"] == [
+        "time_trend",
+        "lagged_outcome",
+        "row_index",
+    ]
+
+
+def test_column_drivers_compile_as_before(catalog: Catalog) -> None:
+    """``source: column`` is the default: spelling it out changes nothing, on any shape."""
+    spelt = copy.deepcopy(STORE_SALES)
+    for t in spelt["declarative"]["terms"]:
+        t["source"] = "column"
+    for schema in (None, PANEL, LONG):
+        a = compile_model_recipe(_doc(STORE_SALES), catalog, schema=schema, item_ref=f"{ITEM}-r1")
+        b = compile_model_recipe(_doc(spelt), catalog, schema=schema, item_ref=f"{ITEM}-r1")
+        assert _frag(a) == _frag(b)
+        assert a.issues == b.issues
+    panel = compile_model_recipe(_doc(STORE_SALES), catalog, schema=PANEL)
+    assert [s.id for s in panel.pipeline] == ["shape_long", "t0_log1p", "t1_standardize"]
+    assert panel.pipeline[0].with_["vars"] == ["y", "price", "promo", "footfall"]

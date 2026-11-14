@@ -143,6 +143,45 @@ def test_hash_ignores_key_order_and_spelt_out_defaults() -> None:
     assert library_doc_hash(parse_library_doc(changed)) != library_doc_hash(a)
 
 
+def test_drivers_that_are_not_columns_and_no_drivers_parse() -> None:
+    """v0.22: a term may be time, the row order or the lagged outcome, and a model may have
+    no terms. ``source: column`` is the default, so the documents saved before keep their
+    hash."""
+    doc = copy.deepcopy(RECIPE)
+    doc["declarative"]["terms"] = [
+        {"var": "time_trend", "source": "time", "prior": {}},
+        {"var": "row_index", "source": "index", "prior": {}},
+        {"var": "lagged_outcome", "source": "lagged_outcome", "prior": {}},
+    ]
+    parsed = parse_library_doc(doc)
+    assert isinstance(parsed, ModelRecipeDoc) and parsed.declarative is not None
+    assert [t.source for t in parsed.declarative.terms] == ["time", "index", "lagged_outcome"]
+    dumped = parsed.model_dump(mode="json", by_alias=True, exclude_defaults=True)
+    assert [t["source"] for t in dumped["declarative"]["terms"]] == [
+        "time",
+        "index",
+        "lagged_outcome",
+    ]
+    assert parse_library_doc(dumped) == parsed
+    empty = copy.deepcopy(RECIPE)
+    empty["declarative"]["terms"] = []
+    none = parse_library_doc(empty)
+    assert isinstance(none, ModelRecipeDoc) and none.declarative is not None
+    assert none.declarative.terms == []
+    before = parse_library_doc(RECIPE)
+    assert isinstance(before, ModelRecipeDoc) and before.declarative is not None
+    assert [t.source for t in before.declarative.terms] == ["column"] * len(
+        before.declarative.terms
+    )
+    spelt = copy.deepcopy(RECIPE)
+    for t in spelt["declarative"]["terms"]:
+        t["source"] = "column"
+    assert library_doc_hash(parse_library_doc(spelt)) == library_doc_hash(before)
+    assert "source" not in json.dumps(
+        before.model_dump(mode="json", by_alias=True, exclude_defaults=True)
+    )
+
+
 def test_preset_base_is_a_use_ref_and_declarative_the_default() -> None:
     preset = parse_library_doc(PRESET)
     assert isinstance(preset, ModelRecipeDoc)
@@ -190,7 +229,11 @@ def test_preset_base_is_a_use_ref_and_declarative_the_default() -> None:
             lambda d: d["declarative"]["terms"][0].update(formula="price**2"),
             "/declarative/terms/0/formula",
         ),
-        (lambda d: d["declarative"].update(terms=[]), "/declarative/terms"),
+        (lambda d: d["declarative"].pop("terms"), "/declarative/terms"),
+        (
+            lambda d: d["declarative"]["terms"][0].update(source="formula"),
+            "/declarative/terms/0/source",
+        ),
         (lambda d: d["metadata"].update(name="Has Spaces"), "/metadata/name"),
         (lambda d: d["metadata"].update(tags=["a", "a"]), "/metadata/tags"),
         (lambda d: d.update(prep={"item": "lib_nope"}), "/prep/item"),

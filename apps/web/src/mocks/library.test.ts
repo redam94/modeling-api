@@ -146,6 +146,38 @@ describe("library validate, use and chart preview (mock)", () => {
     expect(ok.data.compiled).toMatchObject({ pipeline: [{ id: "t0_log1p" }, { id: "t1_standardize" }] });
   });
 
+  it("accepts drivers that are not columns, and a model with no drivers (v0.22)", async () => {
+    const dataset = "dataset://default/eu_media_daily@v1";
+    const withTerms = (terms: unknown[], groups: unknown[] = [{ dim: "market" }]) => ({ ...structuredClone(FIXTURE_DOCS.model), declarative: { outcome: { var: "revenue_local" }, terms, groups } });
+    const check = async (document: unknown, on: string | null = dataset) => (await call<LibraryValidation>("ana", "POST", "/v1/library:validate", { document, ...(on ? { dataset: on } : {}) })).data;
+
+    const made = [
+      { var: "time_trend", source: "time", prior: { sigma: 1 } },
+      { var: "row_index", source: "index", prior: { sigma: 1 } },
+      { var: "lagged_outcome", source: "lagged_outcome", prior: { sigma: 1 }, transform: [{ use: "standardize" }] },
+    ];
+    const ok = await check(withTerms(made));
+    expect(ok.issues ?? []).toEqual([]);
+    expect(ok.valid).toBe(true);
+    // the new variables are the model's covariates; their own transforms still compile
+    expect(ok.compiled).toMatchObject({ model: { settings: { covariates: ["time_trend", "row_index", "lagged_outcome"] } }, pipeline: [{ id: "t0_standardize", with: { vars: ["lagged_outcome"] } }] });
+
+    const none = await check(withTerms([]));
+    expect(none.issues ?? []).toEqual([]);
+    expect(none.compiled).toMatchObject({ pipeline: [], model: { settings: { covariates: [], terms: {} } } });
+    expect((await check(withTerms([]), null)).valid).toBe(true);
+
+    const bad = await check(withTerms([made[0], { ...made[0], var: "again" }, { var: "spend_local", source: "index", prior: {} }, { var: "x", source: "formula", prior: {} }]));
+    expect((bad.issues ?? []).map((i) => [i.pointer, i.message])).toEqual([
+      ["/declarative/terms/1/source", "Time is already a driver."],
+      ["/declarative/terms/2/var", 'The dataset already has a column "spend_local". Rename the driver.'],
+      ["/declarative/terms/3/source", "Pick a column, time, the row order or the lagged outcome."],
+    ]);
+    // a column driver is still checked against the dataset
+    const column = await check(withTerms([{ var: "price", prior: {} }]));
+    expect((column.issues ?? []).map((i) => [i.pointer, i.code])).toEqual([["/declarative/terms/0/var", "LIBRARY_DATA_SHAPE"]]);
+  });
+
   it("uses each kind with lineage labels", async () => {
     const model = await byName("revenue-by-market");
     const m = await call<LibraryUseResult>("ana", "POST", `/v1/library/${model.id}:use`, {});

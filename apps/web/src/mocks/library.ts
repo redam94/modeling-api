@@ -43,6 +43,7 @@ import {
   SIGNS,
   slotName,
   splitUseRef,
+  TERM_SOURCES,
   TRANSFORM_USES,
   type ChartTemplateDoc,
   type DeclarativeModel,
@@ -53,6 +54,7 @@ import {
   type LibraryKind,
   type LibraryRevision,
   type LibraryUseResult,
+  type MadeSource,
   type ModelRecipeDoc,
   type PrepPresetDoc,
   type PriorSpec,
@@ -233,9 +235,18 @@ function datasetNames(dataset: string | null | undefined): Set<string> | null {
   return new Set([...Object.keys(schema?.vars ?? {}), ...Object.keys(schema?.dims ?? {})]);
 }
 
+/** The fixture dataset has a time dim (what time and the lagged outcome need). */
+function datasetHasTimeDim(): boolean {
+  const schema = fx.datasetVersion.data_schema as { dims?: Record<string, { kind?: string }> } | null | undefined;
+  return Object.values(schema?.dims ?? {}).some((d) => d.kind === "time");
+}
+
+/** `mapi_spec.model_recipes._SOURCE_WORDS`: a made driver in the words of the messages. */
+const MADE_SOURCE_WORDS: Record<MadeSource, string> = { time: "Time", index: "The row order", lagged_outcome: "The lagged outcome" };
+
 function declarativeIssues(m: unknown, names: Set<string> | null): Issue[] {
   const base = "/declarative";
-  if (!isObj(m)) return [issue(base, "A declarative model needs an outcome and at least one driver.")];
+  if (!isObj(m)) return [issue(base, "A declarative model needs an outcome.")];
   const out: Issue[] = [];
   const known = (v: unknown, ptr: string) => {
     if (typeof v !== "string" || !NAME_RE.test(v)) out.push(issue(ptr, "Pick a column."));
@@ -257,14 +268,26 @@ function declarativeIssues(m: unknown, names: Set<string> | null): Issue[] {
     if (typeof g.dim === "string") groupDims.add(g.dim);
     if (g.sigma_prior !== undefined) out.push(...priorIssues(g.sigma_prior, `${base}/groups/${i}/sigma_prior`));
   });
+  // v0.22: no drivers is a model too (a baseline), and a driver need not be a column
   const terms = Array.isArray(m.terms) ? m.terms : [];
-  if (!terms.length) out.push(issue(`${base}/terms`, "Add at least one driver."));
   if (terms.length > 64) out.push(issue(`${base}/terms`, "Use at most 64 drivers."));
   const termVars = new Set<string>();
+  const madeSources = new Set<string>();
   terms.forEach((t, i) => {
     const ptr = `${base}/terms/${i}`;
     if (!isObj(t)) return void out.push(issue(ptr, "A driver needs a column and a prior."));
-    known(t.var, `${ptr}/var`);
+    const source = t.source ?? "column";
+    if (!(TERM_SOURCES as readonly unknown[]).includes(source)) out.push(issue(`${ptr}/source`, "Pick a column, time, the row order or the lagged outcome."));
+    else if (source === "column") known(t.var, `${ptr}/var`);
+    else {
+      // the compiler makes this variable: its name must be free in the dataset
+      const words = MADE_SOURCE_WORDS[source as MadeSource];
+      if (madeSources.has(source as string)) out.push(issue(`${ptr}/source`, `${words} is already a driver.`));
+      madeSources.add(source as string);
+      if (typeof t.var !== "string" || !NAME_RE.test(t.var)) out.push(issue(`${ptr}/var`, "Give the driver a name (letters, digits, '_')."));
+      else if (names?.has(t.var)) out.push(issue(`${ptr}/var`, `The dataset already has a column "${t.var}". Rename the driver.`));
+      if (names && source !== "index" && !datasetHasTimeDim()) out.push(issue(`${ptr}/source`, `${words} needs a time dimension, and this dataset has none.`, "LIBRARY_DATA_SHAPE"));
+    }
     if (typeof t.var === "string") {
       if (termVars.has(t.var)) out.push(issue(`${ptr}/var`, `"${t.var}" is already a driver.`));
       termVars.add(t.var);

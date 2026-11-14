@@ -91,6 +91,7 @@ __all__ = [
     "PriorDist",
     "PriorSpec",
     "Slot",
+    "TermSource",
     "TermSpec",
     "TransformCall",
     "TransformUse",
@@ -233,6 +234,12 @@ TransformUse = Literal[
 ]
 """Built-in ``core.*`` steps a declarative term may apply to its variable."""
 
+TermSource = Literal["column", "time", "index", "lagged_outcome"]
+"""Where a declarative term's values come from (v0.22). ``column`` is a dataset variable;
+the compiler makes the other three: ``time`` (the time dim of the outcome as a
+standardised number), ``index`` (the row number) and ``lagged_outcome`` (the outcome one
+period earlier; a series' first period has no earlier value and gets 0)."""
+
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 
 
@@ -259,9 +266,15 @@ class TransformCall(StrictModel):
 
 
 class TermSpec(StrictModel):
-    """One driver of a declarative model: its variable, transforms, prior and sign."""
+    """One driver of a declarative model: its variable, transforms, prior and sign.
+
+    ``var`` names a dataset variable (``source: column``, the default) or the new variable
+    the compiler makes for the other sources; either way it is the name the model, the
+    interactions and the plots use.
+    """
 
     var: Name
+    source: TermSource = "column"
     label: str = Field("", max_length=64)
     transform: list[TransformCall] = Field(default_factory=list, max_length=3)
     prior: PriorSpec
@@ -294,11 +307,15 @@ class OutcomeSpec(StrictModel):
 
 
 class DeclarativeModel(StrictModel):
-    """A GLM described with closed choices only (D3): families, priors, signs, groups."""
+    """A GLM described with closed choices only (D3): families, priors, signs, groups.
+
+    ``terms`` may be empty (v0.22): the model then explains the outcome with its intercept
+    and its groups only.
+    """
 
     outcome: OutcomeSpec
     intercept: PriorSpec = PriorSpec(sigma=2.0)
-    terms: list[TermSpec] = Field(..., min_length=1, max_length=64)
+    terms: list[TermSpec] = Field(..., max_length=64)
     interactions: list[InteractionSpec] = Field(default_factory=list, max_length=16)
     groups: list[GroupSpec] = Field(default_factory=list, max_length=3)
     noise: PriorSpec = PriorSpec(dist="half_normal")

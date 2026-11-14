@@ -648,3 +648,136 @@ def test_group_labels_do_not_depend_on_the_column_dtype() -> None:
     assert _row_labels(flags, "store", "fit") == ["True", "False"]
     text = xr.Dataset({"store": (("obs",), np.array(["store_1", "1.0"]))})
     assert _row_labels(text, "store", "fit") == ["store_1", "1.0"]  # text stays text
+
+
+# ------------------------------------------------- drivers that are not columns (v0.22)
+
+DRIVER_FIT = {"seed": 5, "tune": 300, "draws": 150, "chains": 2, "engine": "pymc"}
+STORE_NAMES = ["north", "south", "east"]
+
+
+def _driver_recipe(terms: list[dict[str, Any]], *, groups: bool) -> ModelRecipeDoc:
+    doc = parse_library_doc(
+        {
+            **RECIPE,
+            "declarative": {
+                "outcome": {"var": "sales"},
+                "terms": terms,
+                "groups": [{"dim": "store"}] if groups else [],
+            },
+            "fit": DRIVER_FIT,
+        }
+    )
+    assert isinstance(doc, ModelRecipeDoc)
+    return doc
+
+
+def _fit_drivers(
+    registry: Registry, ds: xr.Dataset, terms: list[dict[str, Any]], *, groups: bool
+) -> Bundle:
+    """compile → spec → validate → local fit, as "Fit now" does in the builder."""
+    schema = infer_schema(ds, targets=["sales"], policies={"row": "extend"} if "row" in ds else {})
+    compiled = compile_model_recipe(
+        _driver_recipe(terms, groups=groups), registry.catalog(), schema=schema
+    )
+    assert compiled.issues == [], [(i.pointer, i.message) for i in compiled.issues]
+    return fit_spec(_spec(compiled.spec_fragment()), ds, registry=registry, raw_schema=schema)
+
+
+def _weekly_panel(sales: np.ndarray, **more: np.ndarray) -> xr.Dataset:
+    weeks = sales.shape[0]
+    start = np.datetime64("2025-01-06")
+    return xr.Dataset(
+        {n: (("week", "store"), v) for n, v in {"sales": sales, **more}.items()},
+        coords={"week": start + np.arange(weeks) * np.timedelta64(7, "D"), "store": STORE_NAMES},
+    )
+
+
+def _row_table(sales: np.ndarray) -> xr.Dataset:
+    return xr.Dataset(
+        {"sales": (("row",), sales)}, coords={"row": np.arange(sales.size, dtype=np.int64)}
+    )
+
+
+def _beta(b: Bundle, name: str) -> float:
+    return float(b.model.posterior["beta"].mean(("chain", "draw")).sel(covariate=name))
+
+
+@pytest.mark.slow
+def test_time_driver_fits_and_recovers_the_drift(registry: Registry) -> None:
+    """Sales drift up by 1.5 over 30 weeks in every store; time is standardised at fit, so
+    its effect is the drift times the spread of time on the unit scale."""
+    rng = np.random.default_rng(11)
+    weeks = 30
+    t = np.linspace(0.0, 1.0, weeks)[:, None]
+    price = rng.normal(3.0, 0.4, (weeks, 3))
+    sales = 2.0 + np.array([0.2, -0.2, 0.0]) + 1.5 * t - 0.8 * (price - 3.0)
+    sales = sales + 0.2 * rng.standard_normal((weeks, 3))
+    b = _fit_drivers(
+        registry,
+        _weekly_panel(sales, price=price),
+        [
+            {"var": "time_trend", "source": "time", "prior": {"sigma": 1.0}},
+            {"var": "price", "prior": {"sigma": 1.0}},
+        ],
+        groups=True,
+    )
+    assert [s.id for s in b.spec.pipeline] == ["d0_formula", "d1_standardize", "shape_long"]
+    assert _beta(b, "time_trend") == pytest.approx(1.5 * float(t.std()), abs=0.12)
+    assert _beta(b, "price") == pytest.approx(-0.8, abs=0.25)
+
+
+@pytest.mark.slow
+def test_lagged_outcome_fits_and_recovers_the_carry_over(registry: Registry) -> None:
+    """Each store's sales are 0.6 of last week's plus noise. The first week of a store has
+    no week before it: its lagged outcome is 0 and the row stays in the fit."""
+    rng = np.random.default_rng(12)
+    weeks = 60
+    sales = np.zeros((weeks, 3))
+    sales[0] = rng.normal(0.0, 0.5, 3)
+    for w in range(1, weeks):
+        sales[w] = 0.6 * sales[w - 1] + 0.3 * rng.standard_normal(3)
+    b = _fit_drivers(
+        registry,
+        _weekly_panel(sales),
+        [{"var": "lagged_outcome", "source": "lagged_outcome", "prior": {"sigma": 1.0}}],
+        groups=True,
+    )
+    assert [s.id for s in b.spec.pipeline] == ["d0_lag", "d1_formula", "shape_long"]
+    assert _beta(b, "lagged_outcome") == pytest.approx(0.6, abs=0.15)
+    assert b.model.posterior["mu"].sizes["obs"] == weeks * 3  # no row was dropped
+
+
+@pytest.mark.slow
+def test_index_driver_fits_and_recovers_the_slope_by_row(registry: Registry) -> None:
+    """A long table with numbered rows: sales rise by 0.01 a row."""
+    rng = np.random.default_rng(13)
+    rows = 200
+    sales = 1.0 + 0.01 * np.arange(rows) + 0.2 * rng.standard_normal(rows)
+    b = _fit_drivers(
+        registry,
+        _row_table(sales),
+        [
+            {
+                "var": "row_index",
+                "source": "index",
+                "transform": [{"use": "standardize"}],
+                "prior": {"sigma": 1.0},
+            }
+        ],
+        groups=False,
+    )
+    assert [s.id for s in b.spec.pipeline] == ["d0_formula", "t0_standardize"]
+    assert _beta(b, "row_index") == pytest.approx(0.01 * float(np.arange(rows).std()), abs=0.08)
+
+
+@pytest.mark.slow
+def test_a_model_with_no_drivers_fits_the_baseline(registry: Registry) -> None:
+    rng = np.random.default_rng(14)
+    sales = 1.7 + 0.3 * rng.standard_normal(120)
+    b = _fit_drivers(registry, _row_table(sales), [], groups=False)
+    assert b.spec.pipeline == []
+    post = b.model.posterior
+    assert "beta" not in post
+    assert float(post["intercept"].mean()) == pytest.approx(1.7, abs=0.1)
+    assert float(post["mu"].mean()) == pytest.approx(float(sales.mean()), abs=0.1)

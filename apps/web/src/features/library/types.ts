@@ -129,6 +129,15 @@ export type TransformUse = (typeof TRANSFORM_USES)[number];
 export const SIGNS = ["any", "positive", "negative"] as const;
 export type Sign = (typeof SIGNS)[number];
 
+/**
+ * Where a driver's values come from (`TermSpec.source`, v0.22): a dataset column (the default,
+ * left out of the document), or something the compiler makes on the dataset the model is used on.
+ */
+export const TERM_SOURCES = ["column", "time", "index", "lagged_outcome"] as const;
+export type TermSource = (typeof TERM_SOURCES)[number];
+/** A driver that is not a column: time, the row order or the outcome one period earlier. */
+export type MadeSource = Exclude<TermSource, "column">;
+
 export const SLOT_KINDS = ["var", "var_list", "dim"] as const;
 export type SlotKind = (typeof SLOT_KINDS)[number];
 
@@ -183,7 +192,9 @@ export interface TransformCall {
 }
 
 export interface TermSpec {
+  /** A dataset column, or the name of the new variable when `source` is not a column. */
   var: string;
+  source?: TermSource;
   label?: string;
   transform?: TransformCall[];
   prior: PriorSpec;

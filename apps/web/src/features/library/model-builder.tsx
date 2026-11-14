@@ -6,6 +6,8 @@
  *   and what kind of number it is, add the drivers (transform chips, a prior picker with a live
  *   density sparkline, the direction of the effect, whether it varies by a group), pick the
  *   groups, then review it in words or as YAML. It compiles to `tabular.declarative_glm`.
+ *   A driver is a column of the data, or (v0.22) time, the row order or last period's outcome,
+ *   which the compiler makes; a model may also have no drivers at all (a baseline).
  * - **Preset a catalog model** (`base: <id>@<range>`): pick a model, set it up with its own
  *   settings form (sanitized schema), and choose which settings people may change when they use it.
  *
@@ -35,7 +37,7 @@ import { useModelRecipeUse, useSaveDoc, type Saved } from "./actions";
 import { useModelCatalog } from "./catalog";
 import { docKey, isStaleRevision, useLibraryItem, useLibraryValidation } from "./api";
 import { DatasetPicker, isGroupLike, isNumeric, useDatasetColumns, type ColumnInfo } from "./data-source";
-import { FAMILY_OPTIONS, isDeclarativeDoc, moveItem, newTerm, SIGN_OPTIONS, summarizeModelRecipe, tidyDoc, TRANSFORM_OPTIONS } from "./doc";
+import { DRIVER_SOURCE_OPTIONS, FAMILY_OPTIONS, isDeclarativeDoc, madeSourceOf, moveItem, newMadeTerm, newTerm, SIGN_OPTIONS, summarizeModelRecipe, termSource, tidyDoc, TRANSFORM_OPTIONS } from "./doc";
 import { PriorPicker } from "./prior-picker";
 import { BuilderSection, Chip, focusPointer, IssueLines, issueText, MetadataFields, PILL, PILL_SM, ScopeChoice, ToggleChip } from "./ui";
 import { LazyYamlTab as YamlTab } from "./yaml-tab-lazy";
@@ -52,6 +54,7 @@ import {
   type JsonObject,
   type LibraryDoc,
   type LibraryScope,
+  type MadeSource,
   type ModelRecipeDoc,
   type Sign,
   type TermSpec,
@@ -60,6 +63,8 @@ import {
 
 const VALIDATE_DEBOUNCE_MS = 300;
 const P = "/declarative";
+/** The "Add a driver" value of a driver that is not a column (a column's value is its name). */
+const MADE_PREFIX = "source:";
 
 // ------------------------------------------------------------------------------ small helpers
 
@@ -115,7 +120,8 @@ function TermCard({
 }) {
   const id = useId();
   const ptr = `${P}/terms/${index}`;
-  const name = term.label?.trim() || term.var || `Driver ${index + 1}`;
+  const made = madeSourceOf(term);
+  const name = term.label?.trim() || made?.label || term.var || `Driver ${index + 1}`;
   const transforms = term.transform ?? [];
   const positivePrior = POSITIVE_DISTS.has(term.prior?.dist ?? "normal");
   const sign: Sign = term.sign ?? "any";
@@ -143,9 +149,21 @@ function TermCard({
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="grid content-start gap-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Column" htmlFor={`${id}-var`} error={issueText(issues, `${ptr}/var`)}>
-              <VarInput id={`${id}-var`} pointer={`${ptr}/var`} value={term.var} columns={columns} placeholder="Pick a column" filter={isNumeric} exclude={[...usedVars, outcome]} onChange={(v) => onChange({ ...term, var: v })} />
-            </Field>
+            {made ? (
+              <div className="grid content-start gap-1.5" data-pointer={`${ptr}/source`} tabIndex={-1}>
+                <span className="text-sm font-medium">Not a column: {made.label.toLowerCase()}</span>
+                <p className="text-sm text-muted-foreground">{made.hint}</p>
+                <p className="text-xs text-muted-foreground">
+                  The model calls it <span className="font-mono">{term.var}</span>.
+                </p>
+                <IssueLines issues={issues} pointer={`${ptr}/source`} />
+                <IssueLines issues={issues} pointer={`${ptr}/var`} />
+              </div>
+            ) : (
+              <Field label="Column" htmlFor={`${id}-var`} error={issueText(issues, `${ptr}/var`)}>
+                <VarInput id={`${id}-var`} pointer={`${ptr}/var`} value={term.var} columns={columns} placeholder="Pick a column" filter={isNumeric} exclude={[...usedVars, outcome]} onChange={(v) => onChange({ ...term, var: v })} />
+              </Field>
+            )}
             <Field label="Label (optional)" htmlFor={`${id}-label`} error={issueText(issues, `${ptr}/label`)}>
               <Input id={`${id}-label`} data-pointer={`${ptr}/label`} value={term.label ?? ""} maxLength={64} placeholder="Media spend" onChange={(e) => onChange({ ...term, label: e.target.value })} />
             </Field>
@@ -208,13 +226,17 @@ function DeclarativeSections({ model, onModel, issues, columns, datasetPicked }:
   const setTerms = (next: TermSpec[]) => onModel({ ...model, terms: next });
   const freeDrivers = columns.filter(isNumeric).filter((c) => c.name !== outcome && !usedVars.includes(c.name));
   const groupCandidates = columns.filter(isGroupLike).filter((c) => c.name !== outcome);
+  // one of each: time, the row order and last period's outcome
+  const freeSources = DRIVER_SOURCE_OPTIONS.filter((o) => !terms.some((t) => termSource(t) === o.value));
 
   const addTerm = () => {
     if (terms.length >= MAX_TERMS) return;
-    const variable = adding || freeDrivers[0]?.name || "";
-    setTerms([...terms, newTerm(variable)]);
+    const source = adding.startsWith(MADE_PREFIX) ? (adding.slice(MADE_PREFIX.length) as MadeSource) : null;
+    const term = source ? newMadeTerm(source, [...columns.map((c) => c.name), ...usedVars, outcome]) : newTerm(adding || freeDrivers[0]?.name || "");
+    setTerms([...terms, term]);
     setAdding("");
-    focusLater(`[data-term="${variable || `#${terms.length}`}"] select, [data-term="${variable || `#${terms.length}`}"] input`);
+    const key = term.var || `#${terms.length}`;
+    focusLater(`[data-term="${key}"] select, [data-term="${key}"] input`);
   };
   const move = (from: number, to: number) => {
     const key = terms[from]?.var || `#${to}`;
@@ -261,7 +283,12 @@ function DeclarativeSections({ model, onModel, issues, columns, datasetPicked }:
         </div>
       </BuilderSection>
 
-      <BuilderSection n={3} title="What drives it?" hint="Add the things you think move the outcome. For each one, say how sure you are about its effect before seeing the data." done={terms.length > 0}>
+      <BuilderSection
+        n={3}
+        title="What drives it?"
+        hint="Add the things you think move the outcome: columns of your data, time, the row order or last period's outcome. For each one, say how sure you are about its effect before seeing the data. You can also add none."
+        done={terms.length > 0 || Boolean(outcome)}
+      >
         {terms.length ? (
           <ol className="grid gap-3" aria-label="Drivers">
             {terms.map((t, i) => (
@@ -285,25 +312,38 @@ function DeclarativeSections({ model, onModel, issues, columns, datasetPicked }:
             ))}
           </ol>
         ) : (
-          <p className="rounded-xl border border-dashed border-border-strong p-4 text-muted-foreground">No drivers yet. Add your first one: price, promo, media spend, the weather…</p>
+          <p className="rounded-xl border border-dashed border-border-strong p-4 text-muted-foreground">
+            No drivers. The model then explains the outcome with a baseline only (and a starting level for each group you add). Add one when something moves it: price, promo, media spend, the weather, or time itself.
+          </p>
         )}
         <IssueLines issues={issues} pointer={`${P}/terms`} className="mt-2" />
         {/* v0.18 live: the tour's "prior" step points at the first driver's prior; a new
             recipe has no driver yet, so it points at adding one instead of "not on screen" */}
         <div className="mt-4 flex flex-wrap items-end gap-2" data-pointer={`${P}/terms`} data-tour={terms.length ? undefined : "library.prior"}>
-          {columns.length ? (
-            <Field label="Add a driver" htmlFor={`${id}-add`} className="min-w-48 flex-1 sm:max-w-xs">
-              <NativeSelect id={`${id}-add`} value={adding} onChange={(e) => setAdding(e.target.value)}>
-                <option value="">{freeDrivers.length ? "Pick a column" : "Every numeric column is in use"}</option>
-                {freeDrivers.map((c) => (
-                  <option key={c.name} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </NativeSelect>
-            </Field>
-          ) : null}
-          <Button id={columns.length ? undefined : `${id}-add`} variant="secondary" className={PILL} onClick={addTerm} disabled={terms.length >= MAX_TERMS || (columns.length > 0 && !adding && !freeDrivers.length)}>
+          <Field label="Add a driver" htmlFor={`${id}-add`} className="min-w-48 flex-1 sm:max-w-xs">
+            <NativeSelect id={`${id}-add`} value={adding} onChange={(e) => setAdding(e.target.value)}>
+              <option value="">{!columns.length ? "A column of your data" : freeDrivers.length ? "Pick a column" : "Every numeric column is in use"}</option>
+              {freeDrivers.length ? (
+                <optgroup label="A column of your data">
+                  {freeDrivers.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+              {freeSources.length ? (
+                <optgroup label="Not a column">
+                  {freeSources.map((o) => (
+                    <option key={o.value} value={`${MADE_PREFIX}${o.value}`} title={o.hint}>
+                      {o.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+            </NativeSelect>
+          </Field>
+          <Button variant="secondary" className={PILL} onClick={addTerm} disabled={terms.length >= MAX_TERMS || (columns.length > 0 && !adding && !freeDrivers.length)}>
             <Plus /> Add a driver
           </Button>
         </div>

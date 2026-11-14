@@ -7,7 +7,9 @@ import { chartStarters, columnsOf, simpleSpec } from "./chart-starters";
 import {
   fillPrepSlots,
   identifier,
+  DRIVER_SOURCE_OPTIONS,
   moveItem,
+  newMadeTerm,
   newModelRecipe,
   newTerm,
   slotOfValue,
@@ -17,6 +19,7 @@ import {
   specFromFragment,
   specNameFor,
   summarizeModelRecipe,
+  termSource,
   tidyDoc,
 } from "./doc";
 import { docToYaml, yamlToDoc } from "./doc-yaml";
@@ -78,8 +81,23 @@ describe("plain words", () => {
     ]);
   });
 
-  it("says what is missing on a new model", () => {
-    expect(summarizeModelRecipe(newModelRecipe())).toEqual(["Explains an outcome you have not picked, which is a number.", "It has no drivers yet. Add at least one."]);
+  it("says what is missing on a new model, and that no drivers is a baseline", () => {
+    expect(summarizeModelRecipe(newModelRecipe())).toEqual(["Explains an outcome you have not picked, which is a number.", "No drivers: a baseline alone explains it."]);
+    const grouped = newModelRecipe();
+    grouped.declarative = { outcome: { var: "sales", family: "normal" }, terms: [], groups: [{ dim: "store" }] };
+    expect(summarizeModelRecipe(grouped)).toEqual(["Explains sales, which is a number.", "No drivers: a baseline alone explains it.", "Each store gets its own starting level."]);
+  });
+
+  it("summarises drivers that are not columns", () => {
+    const doc = newModelRecipe();
+    doc.declarative = {
+      outcome: { var: "sales", family: "normal" },
+      terms: [newTerm("price"), newMadeTerm("time", []), { ...newMadeTerm("lagged_outcome", []), label: "Momentum", sign: "positive", varies_by: "store" }, newMadeTerm("index", [])],
+      groups: [{ dim: "store" }],
+    };
+    expect(summarizeModelRecipe(doc)[1]).toBe(
+      "4 drivers: price, standardised, can move it either way; time (a steady drift over the periods), can move it either way; Momentum (the outcome of the period before), standardised, can only lift it, differently in each store; the row order (the row number), standardised, can move it either way.",
+    );
   });
 
   it("makes names", () => {
@@ -89,6 +107,49 @@ describe("plain words", () => {
     expect(identifier("var list")).toBe("var_list");
     expect(identifier("2nd")).toBe("x_2nd");
     expect(specNameFor("Store sales", new Date(2026, 9, 22, 9, 5))).toBe("store-sales-261022-0905");
+  });
+});
+
+describe("drivers that are not columns", () => {
+  it("offers time, the row order and the lagged outcome, each with a name and plain words", () => {
+    expect(DRIVER_SOURCE_OPTIONS.map((o) => [o.value, o.label, o.name])).toEqual([
+      ["time", "Time", "time_trend"],
+      ["index", "Row order", "row_index"],
+      ["lagged_outcome", "Last period's outcome", "lagged_outcome"],
+    ]);
+    expect(DRIVER_SOURCE_OPTIONS.every((o) => o.hint.length > 20 && o.words.length > 5)).toBe(true);
+  });
+
+  it("makes a term the compiler fills: a free name, its source, and the usual prior", () => {
+    expect(newMadeTerm("time", [])).toEqual({ var: "time_trend", source: "time", prior: { dist: "normal", mu: 0, sigma: 1 }, sign: "any" });
+    // time is standardised by the compiler; the other two get the builder's default, like a column
+    expect(newMadeTerm("index", [])).toEqual({ var: "row_index", source: "index", transform: [{ use: "standardize" }], prior: { dist: "normal", mu: 0, sigma: 1 }, sign: "any" });
+    expect(newMadeTerm("lagged_outcome", []).transform).toEqual([{ use: "standardize" }]);
+    // a dataset column or another driver may hold the name already
+    expect(newMadeTerm("time", ["time_trend"]).var).toBe("time_trend_2");
+    expect(newMadeTerm("lagged_outcome", ["lagged_outcome", "lagged_outcome_2"]).var).toBe("lagged_outcome_3");
+  });
+
+  it("reads a term's source (a column unless it says otherwise) and keeps it through YAML", () => {
+    expect(termSource(newTerm("price"))).toBe("column");
+    expect(termSource(newMadeTerm("index", []))).toBe("index");
+    expect("source" in newTerm("price")).toBe(false);
+    const doc = newModelRecipe("Trend only");
+    doc.declarative!.outcome.var = "sales";
+    doc.declarative!.terms = [newMadeTerm("time", []), newMadeTerm("lagged_outcome", [])];
+    const yaml = docToYaml(doc);
+    expect(parse(yaml)).toMatchObject({ declarative: { terms: [{ var: "time_trend", source: "time" }, { var: "lagged_outcome", source: "lagged_outcome" }] } });
+    const back = yamlToDoc(yaml, "model_recipe", isModelRecipeDoc);
+    expect(back.ok && back.doc).toEqual(tidyDoc(doc));
+  });
+
+  it("keeps a model with no drivers as an explicit empty list", () => {
+    const doc = newModelRecipe("Baseline");
+    doc.declarative!.outcome.var = "sales";
+    expect(tidyDoc(doc).declarative?.terms).toEqual([]);
+    expect(parse(docToYaml(doc))).toMatchObject({ declarative: { outcome: { var: "sales" }, terms: [] } });
+    const back = yamlToDoc(docToYaml(doc), "model_recipe", isModelRecipeDoc);
+    expect(back.ok && back.doc).toEqual(tidyDoc(doc));
   });
 });
 

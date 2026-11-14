@@ -42,6 +42,11 @@ model so.
 4. **What drives it?** Add `avg_price`. Keep the **Standardise** transform (it is on by
    default for a new term). For the prior, keep **normal** and set sigma to 0.5: watch the
    little curve get narrower. Set the sign to **Only lowers** (a negative effect).
+
+    A driver doesn't have to be a column. **Add a driver** also offers **Time**, **Row
+    order** and **Last period's outcome** under "Not a column", and you can add no driver at
+    all. [Your model, no code](../extend/your-model.md#drivers-that-are-not-columns) says
+    what each one needs from your data. For this tutorial, keep the one column.
 5. **Does it differ by group?** Add `region`. Each region gets its own level.
 6. **Name it:** give it the title "Revenue and price, robust to odd weeks". The name fills
    itself in (`revenue-and-price-robust`). Keep the scope at your project.

@@ -33,7 +33,9 @@ In the builder, this is:
    (`bernoulli`), "A share between 0 and 1" (`beta`), "A rating" (`ordinal`) and two more
    for counts. The [extension points reference](../reference/generated/extension-points.md#library-documents-no-code)
    lists them all.
-3. **Terms.** One row for each driver:
+3. **Terms.** One row for each driver. A driver is a column of the dataset, or one of three
+   things that are [not a column](#drivers-that-are-not-columns): time, the row order or
+   the outcome of the period before. A model can also have no drivers.
     - **Transform** chips apply built-in steps to the driver first: `log1p`, `standardize`,
       `max_abs_scale`, `mean_scale`, `adstock`, `saturation`, `impute`.
     - **Prior** is one of `normal`, `student_t`, `laplace`, `half_normal`, `exponential` or
@@ -78,6 +80,66 @@ before.
     The builder checks the shape when you pick a dataset. If the platform cannot make one row
     for each observation (for example, the outcome and a driver have different dims), you get
     `LIBRARY_DATA_SHAPE` with a hint of what to change.
+
+### Drivers that are not columns <span class="mapi-badge">v0.22</span>
+
+A term has a `source`. The default is `column`: `var` is a variable of the dataset. For the
+other three sources, the platform makes the variable when you use the recipe, and `var` is
+the name of that new variable. In the builder, **Add a driver** lists them under "Not a
+column".
+
+```yaml
+declarative:
+  outcome: {var: sales}
+  terms:
+    - {var: price, prior: {sigma: 0.5}, sign: negative}
+    - {var: time_trend, source: time, prior: {sigma: 1}}
+    - {var: lagged_outcome, source: lagged_outcome, prior: {sigma: 1}, sign: positive}
+    - {var: row_index, source: index, transform: [{use: standardize}], prior: {sigma: 1}}
+  groups: [{dim: store}]
+```
+
+| `source` | In the builder | What the platform makes | Data that it needs |
+|---|---|---|---|
+| `column` | A column of your data | Nothing. The term reads the variable `var`. | A numeric variable |
+| `time` | Time | The time dim as a number, standardised with the mean and the spread of the fit. The effect is a steady drift. | One row for each period and group, and that group in the model |
+| `lagged_outcome` | Last period's outcome | The outcome one period before, in the same group | One row for each period and group, and that group in the model |
+| `index` | Row order | The number of each row | Numbered rows (a long table, or the table over time and one group) |
+
+These rules apply:
+
+- **The first period.** The first period of a group has no period before it. Its lagged
+  outcome is 0. The row stays in the fit: no row is removed. This is the `fill` setting of
+  the built-in step `core.lag`.
+- **Time needs a time dim.** Time and the lagged outcome read the time dim of a table over
+  time and one group. A long table has numbered rows and no time dim. A dataset that is one
+  time series (one time dim and no group) is not a shape that this model reads. In these
+  cases you get `LIBRARY_DATA_SHAPE` at the `source` of the term, before the fit.
+- **One of each.** A model can have one time driver, one lagged outcome and one row order.
+- **Names.** The name in `var` must not be a variable or a dim of the dataset. The names
+  `y_lagged` and `lag` are not available when the model has a lagged outcome: `core.lag`
+  writes them.
+- **Transforms, priors, signs and interactions** apply as for a column. Time is already
+  standardised, thus a new time driver has no transform.
+- **New rows.** To predict new rows with a lagged outcome, the data must contain the
+  outcome of the period before each row.
+
+The steps of these drivers have the ids `d<n>_<step>`. The pipeline order is: the prep
+preset, the time and lagged-outcome steps (on the table over time and group), `core.to_long`,
+the row order, then the transforms of each term.
+
+### A model with no drivers
+
+`terms` can be an empty list. The model then explains the outcome with its intercept, and
+with the level of each group that you add. Use it as a baseline to compare other models
+with.
+
+```yaml
+declarative:
+  outcome: {var: sales}
+  terms: []
+  groups: [{dim: store}]
+```
 
 ## A preset over a catalog model
 
