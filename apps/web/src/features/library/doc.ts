@@ -76,21 +76,21 @@ export const DRIVER_SOURCE_OPTIONS: { value: MadeSource; label: string; name: st
     label: "Time",
     name: "time_trend",
     words: "time (a steady drift over the periods)",
-    hint: "A steady drift up or down over the periods, already standardised. Needs data with one row for each period and group, and that group in the model.",
+    hint: "A steady drift up or down over the periods, already standardised. Needs data over time: one row for each period, or for each period and group.",
   },
   {
     value: "index",
     label: "Row order",
     name: "row_index",
     words: "the row order (the row number)",
-    hint: "The number of each row: 0, 1, 2 and so on. Needs data whose rows are numbered.",
+    hint: "The number of each row: 0, 1, 2 and so on. On one series over time, it is the number of each period.",
   },
   {
     value: "lagged_outcome",
     label: "Last period's outcome",
     name: "lagged_outcome",
     words: "the outcome of the period before",
-    hint: "The outcome one period earlier in the same group. A group's first period has none and gets 0. Needs data with one row for each period and group, and that group in the model.",
+    hint: "The outcome one period earlier in the same group. A first period has none and gets the average outcome of its group. Needs data over time: one row for each period, or for each period and group.",
   },
 ];
 

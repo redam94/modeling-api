@@ -118,6 +118,8 @@ describe("What drives it?", () => {
     const drivers = await screen.findByRole("list", { name: "Drivers" });
     const card = within(drivers).getByRole("listitem", { name: "Driver 1: Time" });
     expect(within(card).getByText(/A steady drift up or down over the periods/)).toBeInTheDocument();
+    // one series over time is enough: no group is needed
+    expect(within(card).getByText(/one row for each period, or for each period and group/)).toBeInTheDocument();
     expect(within(card).queryByLabelText("Column")).not.toBeInTheDocument();
     // one of each: the option is gone once it is a driver
     expect(within(screen.getByLabelText("Add a driver")).queryByRole("option", { name: "Time" })).not.toBeInTheDocument();
@@ -146,7 +148,8 @@ describe("What drives it?", () => {
     await addDriver(user, "Last period's outcome");
     const drivers = await screen.findByRole("list", { name: "Drivers" });
     const card = within(drivers).getByRole("listitem", { name: "Driver 1: Last period's outcome" });
-    expect(within(card).getByText(/first period has none and gets 0/)).toBeInTheDocument();
+    expect(within(card).getByText(/A first period has none and gets the average outcome of its group/)).toBeInTheDocument();
+    expect(within(card).queryByText(/gets 0/)).not.toBeInTheDocument();
     await user.click(within(card).getByRole("button", { name: "Only lifts" }));
     await user.click(screen.getByRole("button", { name: "market" }));
     expect(screen.getByTestId("model-recipe-summary")).toHaveTextContent("One driver: the outcome of the period before, standardised, can only lift it.");
@@ -155,7 +158,7 @@ describe("What drives it?", () => {
   }, 20_000);
 
   it("shows what the data cannot give at the driver, and blocks using the model", async () => {
-    const problem = { code: "LIBRARY_DATA_SHAPE", severity: "error", pointer: "/declarative/terms/0/source", message: "Time needs a time dimension, and this dataset has none.", suggested_action: "Upload one row for each period and group, then add the group to the model." };
+    const problem = { code: "LIBRARY_DATA_SHAPE", severity: "error", pointer: "/declarative/terms/0/source", message: "Time needs a time dimension, and this dataset has none.", suggested_action: "Upload one row for each period, or one row for each period and group with that group in the model." };
     server.use(http.post("*/v1/library:validate", () => HttpResponse.json({ valid: false, compiled: null, issues: [problem] })));
     const user = userEvent.setup();
     await startModel(user);

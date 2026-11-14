@@ -102,31 +102,36 @@ declarative:
 | `source` | In the builder | What the platform makes | Data that it needs |
 |---|---|---|---|
 | `column` | A column of your data | Nothing. The term reads the variable `var`. | A numeric variable |
-| `time` | Time | The time dim as a number, standardised with the mean and the spread of the fit. The effect is a steady drift. | One row for each period and group, and that group in the model |
-| `lagged_outcome` | Last period's outcome | The outcome one period before, in the same group | One row for each period and group, and that group in the model |
-| `index` | Row order | The number of each row | Numbered rows (a long table, or the table over time and one group) |
+| `time` | Time | The time dim as a number, standardised with the mean and the spread of the fit. The effect is a steady drift. | A time dim: one time series, or one row for each period and group with that group in the model |
+| `lagged_outcome` | Last period's outcome | The outcome one period before, in the same group | A time dim: one time series, or one row for each period and group with that group in the model |
+| `index` | Row order | The number of each row. On one time series, the number of each period. | Numbered rows, a table over time and one group, or one time series with a frequency |
 
 These rules apply:
 
 - **The first period.** The first period of a group has no period before it. Its lagged
-  outcome is 0. The row stays in the fit: no row is removed. This is the `fill` setting of
-  the built-in step `core.lag`.
-- **Time needs a time dim.** Time and the lagged outcome read the time dim of a table over
-  time and one group. A long table has numbered rows and no time dim. A dataset that is one
-  time series (one time dim and no group) is not a shape that this model reads. In these
-  cases you get `LIBRARY_DATA_SHAPE` at the `source` of the term, before the fit.
+  outcome is the mean of the lagged outcome of that group, which the fit learns. On one
+  time series, it is the mean of the series. The value is never 0, because a 0 far from the
+  usual outcome would pull the effect. The row stays in the fit: no row is removed. The
+  built-in step `core.impute` fills the value. The built-in steps cannot remove the row.
+- **Time needs a time dim.** Time and the lagged outcome read the time dim of the dataset.
+  One time series (one time dim and no group) has it, and so has a table over time and one
+  group. A long table has numbered rows and no time dim: you get `LIBRARY_DATA_SHAPE` at
+  the `source` of the term, before the fit.
+- **One time series.** The model reads a dataset with one time dim and no group as one row
+  for each period. Drivers that are columns also work on this shape. The compiled spec then
+  has the setting `row_kind: time` and needs `tabular.declarative_glm@^1.1`.
 - **One of each.** A model can have one time driver, one lagged outcome and one row order.
 - **Names.** The name in `var` must not be a variable or a dim of the dataset. The names
   `y_lagged` and `lag` are not available when the model has a lagged outcome: `core.lag`
-  writes them.
+  writes them. The name `obs_step` is not available when the model has a row order.
 - **Transforms, priors, signs and interactions** apply as for a column. Time is already
   standardised, thus a new time driver has no transform.
 - **New rows.** To predict new rows with a lagged outcome, the data must contain the
   outcome of the period before each row.
 
 The steps of these drivers have the ids `d<n>_<step>`. The pipeline order is: the prep
-preset, the time and lagged-outcome steps (on the table over time and group), `core.to_long`,
-the row order, then the transforms of each term.
+preset, the time and lagged-outcome steps, `core.to_long` (only for a table over time and
+one group), the row order, then the transforms of each term.
 
 ### A model with no drivers
 

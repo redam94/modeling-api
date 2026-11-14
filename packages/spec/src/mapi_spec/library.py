@@ -238,7 +238,7 @@ TermSource = Literal["column", "time", "index", "lagged_outcome"]
 """Where a declarative term's values come from (v0.22). ``column`` is a dataset variable;
 the compiler makes the other three: ``time`` (the time dim of the outcome as a
 standardised number), ``index`` (the row number) and ``lagged_outcome`` (the outcome one
-period earlier; a series' first period has no earlier value and gets 0)."""
+period earlier; a first period has no earlier value and gets the mean of its group)."""
 
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 

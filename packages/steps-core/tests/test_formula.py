@@ -152,7 +152,8 @@ def test_scalar_arithmetic_errors_do_not_escape_the_step(weekly: xr.Dataset) -> 
 def test_coordinates_and_a_lagged_target_become_plain_columns(weekly: xr.Dataset) -> None:
     """What the model recipe compiler builds its drivers from (``mapi_spec.model_recipes``):
     a time coordinate read as a number and spread over a grid, an integer coordinate read
-    as the row number, and the one lag of ``core.lag`` without its lag dim."""
+    as the row number, the one lag of ``core.lag`` without its lag dim (its first period
+    filled with the mean of its group) and the periods of a series counted by ``core.trend``."""
     inst = ms.FormulaStep()
     ctx = StepContext(step_id="t", schema=infer_schema(weekly, targets=["y"]))
 
@@ -170,12 +171,24 @@ def test_coordinates_and_a_lagged_target_become_plain_columns(weekly: xr.Dataset
     out = go({"out": "n", "expr": "obs", "dims": ["obs"]}, rows)
     assert out["n"].dtype == np.float64 and out["n"].values.tolist() == [10.0, 11.0, 12.0]
 
+    # the lagged target: no fill, then the mean over time of each group (learned at fit)
     lag = ms.LagStep()
-    lag_settings = lag.parse_settings({"vars": ["y"], "along": "time", "lags": [1], "fill": 0.0})
+    lag_settings = lag.parse_settings({"vars": ["y"], "along": "time", "lags": [1]})
     lagged = lag.transform(weekly, lag_settings, lag.fit(weekly, lag_settings, ctx), ctx)
-    out = go({"out": "prev", "expr": "sum(y_lagged, 'lag')", "dims": ["geo", "time"]}, lagged)
-    assert out["prev"].dims == ("geo", "time")
-    assert out["prev"].isel(time=0).values.tolist() == [0.0, 0.0, 0.0]  # no week before
-    np.testing.assert_allclose(
-        out["prev"].isel(time=slice(1, None)).values, weekly["y"].isel(time=slice(0, -1)).values
+    assert bool(lagged["y_lagged"].isel(time=0).isnull().all())  # no week before the first
+    impute = ms.ImputeStep()
+    mean = impute.parse_settings(
+        {"vars": ["y_lagged"], "method": "mean", "over": ["time"], "unseen_levels": "pooled"}
     )
+    filled = impute.transform(lagged, mean, impute.fit(lagged, mean, ctx), ctx)
+    out = go({"out": "prev", "expr": "sum(y_lagged, 'lag')", "dims": ["geo", "time"]}, filled)
+    assert out["prev"].dims == ("geo", "time")
+    earlier = weekly["y"].isel(time=slice(0, -1))
+    np.testing.assert_allclose(out["prev"].isel(time=0).values, earlier.mean("time").values)
+    np.testing.assert_allclose(out["prev"].isel(time=slice(1, None)).values, earlier.values)
+    # a series' row order: the number of each period, also when the fit starts later
+    trend = ms.TrendStep()
+    count = trend.parse_settings({"along": "time", "out": "obs_step", "scale_to_fit": False})
+    state = trend.fit(weekly.isel(time=slice(0, 10)), count, ctx)
+    steps = trend.transform(weekly, count, state, ctx)["obs_step"]
+    assert steps.values.tolist() == [float(i) for i in range(weekly.sizes["time"])]

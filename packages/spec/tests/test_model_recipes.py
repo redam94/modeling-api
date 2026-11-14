@@ -804,11 +804,18 @@ def test_declarative_default_plots_and_chart_sources(catalog: Catalog) -> None:
 
 SERIES = DataSchema.model_validate(
     {
-        "dims": {"week": {"kind": "time", "policy": "extend"}},
+        "dims": {"week": {"kind": "time", "policy": "extend", "freq": "W-SUN"}},
         "vars": {v: {"dims": ["week"], "dtype": "float64"} for v in ("sales", "price")},
     }
 )
 """One time series: a single time dim and no group."""
+BY_STORE = DataSchema.model_validate(
+    {
+        "dims": {"store": {"kind": "categorical"}},
+        "vars": {v: {"dims": ["store"], "dtype": "float64"} for v in ("sales", "price")},
+    }
+)
+"""One row for each store: the rows have names, no numbers and no time."""
 
 TIME = {"var": "time_trend", "source": "time", "prior": {}}
 INDEX = {"var": "row_index", "source": "index", "prior": {}}
@@ -872,19 +879,33 @@ def test_time_driver_is_made_on_the_grid_before_the_flattening(catalog: Catalog)
     assert _valid_against(c, catalog, PANEL) == []
 
 
-def test_lagged_outcome_is_lagged_along_time_and_filled_with_zero(catalog: Catalog) -> None:
+def test_lagged_outcome_is_lagged_along_time_and_starts_at_the_group_mean(
+    catalog: Catalog,
+) -> None:
     lagged = {**LAGGED, "transform": [{"use": "standardize"}], "varies_by": "store"}
     c = compile_model_recipe(_doc(_drivers(lagged)), catalog, schema=PANEL)
     assert c.issues == []
     frag = _frag(c)
     assert frag["pipeline"] == [
+        # no fill: a group's first period has no period before it and stays missing ...
         {
             "id": "d0_lag",
             "use": "core.lag@^1",
-            "with": {"vars": ["y"], "along": "week", "lags": [1], "fill": 0.0},
+            "with": {"vars": ["y"], "along": "week", "lags": [1]},
+        },
+        # ... until it gets the mean of its group, learned at fit (never 0)
+        {
+            "id": "d1_impute",
+            "use": "core.impute@^1",
+            "with": {
+                "vars": ["y_lagged"],
+                "method": "mean",
+                "over": ["week"],
+                "unseen_levels": "pooled",
+            },
         },
         {
-            "id": "d1_formula",
+            "id": "d2_formula",
             "use": "core.formula@^1",
             "with": {
                 "out": "lagged_outcome",
@@ -962,12 +983,13 @@ def test_every_driver_kind_together_keeps_the_step_order(catalog: Catalog) -> No
         ("d0_formula", "core.formula"),
         ("d1_standardize", "core.standardize"),
         ("d2_lag", "core.lag"),
-        ("d3_formula", "core.formula"),
-        ("shape_long", "core.to_long"),
+        ("d3_impute", "core.impute"),
         ("d4_formula", "core.formula"),
+        ("shape_long", "core.to_long"),
+        ("d5_formula", "core.formula"),
         ("t0_log1p", "core.log1p"),
     ]
-    assert c.pipeline[4].with_["vars"] == [
+    assert c.pipeline[5].with_["vars"] == [
         "y",
         "price",
         "promo",
@@ -994,22 +1016,19 @@ def test_every_driver_kind_together_keeps_the_step_order(catalog: Catalog) -> No
             LONG,
             "The lagged outcome needs a time dimension, and this dataset has none.",
         ),
+        (TIME, BY_STORE, "Time needs a time dimension, and this dataset has none."),
         (
-            TIME,
-            SERIES,
-            "Time needs a table over time and one group. This dataset is one time series, "
-            "which this model cannot read.",
-        ),
-        (
-            LAGGED,
-            SERIES,
-            "The lagged outcome needs a table over time and one group. This dataset is one "
-            "time series, which this model cannot read.",
+            INDEX,
+            BY_STORE,
+            "The row order needs numbered rows. The rows of this dataset are labelled by 'store'.",
         ),
         (
             INDEX,
-            SERIES,
-            "The row order needs numbered rows. The rows of this dataset are labelled by 'week'.",
+            SERIES.model_copy(
+                update={"dims": {"week": SERIES.dims["week"].model_copy(update={"freq": None})}}
+            ),
+            "The row order needs evenly spaced periods, and the time dimension 'week' has no "
+            "frequency.",
         ),
     ],
 )
@@ -1021,6 +1040,136 @@ def test_drivers_the_data_cannot_give_are_refused_in_plain_words(
         ("/declarative/terms/0/source", message, ErrorCode.LIBRARY_DATA_SHAPE)
     ]
     assert c.issues[0].suggested_action is not None
+
+
+# --------------------------------------------------------------- one time series (v0.22)
+
+
+def test_a_single_time_series_is_read_as_rows_over_time(catalog: Catalog) -> None:
+    """One time dim and no group: the row dim keeps its dates, so the model is told that
+    its rows are periods (``row_kind``, a setting of ``tabular.declarative_glm`` 1.1). A
+    plain column model compiled "ok" here before and then failed the spec validation."""
+    c = compile_model_recipe(_doc(_drivers(PRICE, groups=False)), catalog, schema=SERIES)
+    assert c.issues == []
+    frag = _frag(c)
+    assert frag["data"] == {"bind": {"dims": {"obs": "week"}, "vars": {"y": "sales"}}}
+    assert frag["pipeline"] == []
+    assert frag["model"]["use"] == "tabular.declarative_glm@^1.1"
+    assert frag["model"]["settings"]["row_kind"] == "time"
+    assert list(frag["model"]["settings"])[-1] == "row_kind"
+    found = validate_spec(_spec(c), catalog, SERIES).issues
+    assert not has_errors(found), [(i.pointer, i.message) for i in found]
+    # numbered rows and grids do not get the setting, nor the newer model range
+    for schema in (None, LONG, PANEL):
+        other = compile_model_recipe(_doc(STORE_SALES), catalog, schema=schema)
+        assert "row_kind" not in _frag(other)["model"]["settings"]
+        assert _frag(other)["model"]["use"] == "tabular.declarative_glm@^1"
+    # the fallback model has no such setting
+    fb = compile_model_recipe(
+        _doc(_drivers(PRICE, groups=False)), catalog, schema=SERIES, target="fallback"
+    )
+    assert "row_kind" not in _frag(fb)["model"]["settings"]
+
+
+def test_time_driver_on_a_single_series(catalog: Catalog) -> None:
+    c = compile_model_recipe(_doc(_drivers(PRICE, TIME, groups=False)), catalog, schema=SERIES)
+    assert c.issues == []
+    frag = _frag(c)
+    assert frag["pipeline"] == [
+        {
+            "id": "d0_formula",
+            "use": "core.formula@^1",
+            "with": {"out": "time_trend", "expr": "obs", "dims": ["obs"]},
+        },
+        {
+            "id": "d1_standardize",
+            "use": "core.standardize@^1",
+            "with": {"vars": ["time_trend"], "over": ["obs"]},
+        },
+    ]
+    assert frag["model"]["settings"]["covariates"] == ["price", "time_trend"]
+    assert frag["model"]["settings"]["row_kind"] == "time"
+    assert _valid_against(c, catalog, SERIES) == []
+
+
+def test_lagged_outcome_on_a_single_series(catalog: Catalog) -> None:
+    c = compile_model_recipe(_doc(_drivers(LAGGED, groups=False)), catalog, schema=SERIES)
+    assert c.issues == []
+    assert _frag(c)["pipeline"] == [
+        {
+            "id": "d0_lag",
+            "use": "core.lag@^1",
+            "with": {"vars": ["y"], "along": "obs", "lags": [1]},
+        },
+        {
+            "id": "d1_impute",
+            "use": "core.impute@^1",
+            "with": {
+                "vars": ["y_lagged"],
+                "method": "mean",
+                "over": ["obs"],
+                "unseen_levels": "pooled",
+            },
+        },
+        {
+            "id": "d2_formula",
+            "use": "core.formula@^1",
+            "with": {"out": "lagged_outcome", "expr": "sum(y_lagged, 'lag')", "dims": ["obs"]},
+        },
+    ]
+    assert _frag(c)["model"]["settings"]["covariates"] == ["lagged_outcome"]
+    assert _valid_against(c, catalog, SERIES) == []
+
+
+def test_index_driver_on_a_single_series_counts_the_periods(catalog: Catalog) -> None:
+    """The rows of a series carry dates, not numbers: the row order is the number of the
+    period since the first one (``core.trend``, unscaled), copied to the driver's name."""
+    c = compile_model_recipe(_doc(_drivers(INDEX, groups=False)), catalog, schema=SERIES)
+    assert c.issues == []
+    assert _frag(c)["pipeline"] == [
+        {
+            "id": "d0_trend",
+            "use": "core.trend@^1",
+            "with": {"along": "obs", "out": "obs_step", "scale_to_fit": False},
+        },
+        {
+            "id": "d1_formula",
+            "use": "core.formula@^1",
+            "with": {"out": "row_index", "expr": "obs_step", "dims": ["obs"]},
+        },
+    ]
+    assert _valid_against(c, catalog, SERIES) == []
+    taken = SERIES.model_copy(update={"vars": {**SERIES.vars, "obs_step": SERIES.vars["price"]}})
+    refused = compile_model_recipe(_doc(_drivers(INDEX, groups=False)), catalog, schema=taken)
+    assert _errors(refused) == [
+        (
+            "/declarative/terms/0/source",
+            "The row order makes a column 'obs_step', and the dataset already has one. "
+            "Rename that column.",
+        )
+    ]
+
+
+def test_no_drivers_and_every_driver_on_a_single_series(catalog: Catalog) -> None:
+    none = compile_model_recipe(_doc(_drivers(groups=False)), catalog, schema=SERIES)
+    assert none.issues == [] and none.pipeline == []
+    settings = _frag(none)["model"]["settings"]
+    assert settings["covariates"] == [] and settings["row_kind"] == "time"
+    assert _valid_against(none, catalog, SERIES) == []
+    every = compile_model_recipe(
+        _doc(_drivers(PRICE, TIME, LAGGED, INDEX, groups=False)), catalog, schema=SERIES
+    )
+    assert every.issues == []
+    assert [s.id for s in every.pipeline] == [
+        "d0_formula",
+        "d1_standardize",
+        "d2_lag",
+        "d3_impute",
+        "d4_formula",
+        "d5_trend",
+        "d6_formula",
+    ]
+    assert _valid_against(every, catalog, SERIES) == []
 
 
 def test_time_needs_a_time_dim_on_the_grid_too(catalog: Catalog) -> None:
@@ -1057,6 +1206,11 @@ def test_time_needs_a_time_dim_on_the_grid_too(catalog: Catalog) -> None:
             [{**LAGGED, "var": "y_lagged"}],
             "/declarative/terms/0/var",
             "The name 'y_lagged' is kept for the model. Rename the driver.",
+        ),
+        (
+            [INDEX, {**TIME, "var": "obs_step"}],
+            "/declarative/terms/1/var",
+            "The name 'obs_step' is kept for the model. Rename the driver.",
         ),
         (
             [{**TIME, "var": "footfall"}],

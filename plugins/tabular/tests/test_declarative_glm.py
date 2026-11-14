@@ -256,7 +256,7 @@ def test_manifest_template_about_and_schema_safety(registry: Registry) -> None:
     assert DeclarativeGLM in PLUGINS
     assert registry.model("tabular.declarative_glm@^1") is DeclarativeGLM
     man = DeclarativeGLM.manifest()
-    assert (man.id, man.version) == ("tabular.declarative_glm", "1.0.0")
+    assert (man.id, man.version) == ("tabular.declarative_glm", "1.1.0")
     assert man.plots == [
         "core.ppc",
         "core.convergence",
@@ -525,7 +525,7 @@ def test_unseen_store_is_drawn_from_the_group_spread(
 
 @pytest.mark.slow
 def test_term_effects_are_derived_per_row(bundle: Bundle, registry: Registry) -> None:
-    plugin = registry.model("tabular.declarative_glm@1.0.0")()
+    plugin = registry.model("tabular.declarative_glm@1.1.0")()
     const = bundle.model.groups["constant_data"]
     x = const["X"].transpose("obs", ...).values  # columns in covariate order
     ds = xr.Dataset(
@@ -730,7 +730,7 @@ def test_time_driver_fits_and_recovers_the_drift(registry: Registry) -> None:
 @pytest.mark.slow
 def test_lagged_outcome_fits_and_recovers_the_carry_over(registry: Registry) -> None:
     """Each store's sales are 0.6 of last week's plus noise. The first week of a store has
-    no week before it: its lagged outcome is 0 and the row stays in the fit."""
+    no week before it: its lagged outcome is the store's mean and the row stays in the fit."""
     rng = np.random.default_rng(12)
     weeks = 60
     sales = np.zeros((weeks, 3))
@@ -743,7 +743,7 @@ def test_lagged_outcome_fits_and_recovers_the_carry_over(registry: Registry) -> 
         [{"var": "lagged_outcome", "source": "lagged_outcome", "prior": {"sigma": 1.0}}],
         groups=True,
     )
-    assert [s.id for s in b.spec.pipeline] == ["d0_lag", "d1_formula", "shape_long"]
+    assert [s.id for s in b.spec.pipeline] == ["d0_lag", "d1_impute", "d2_formula", "shape_long"]
     assert _beta(b, "lagged_outcome") == pytest.approx(0.6, abs=0.15)
     assert b.model.posterior["mu"].sizes["obs"] == weeks * 3  # no row was dropped
 
@@ -781,3 +781,109 @@ def test_a_model_with_no_drivers_fits_the_baseline(registry: Registry) -> None:
     assert "beta" not in post
     assert float(post["intercept"].mean()) == pytest.approx(1.7, abs=0.1)
     assert float(post["mu"].mean()) == pytest.approx(float(sales.mean()), abs=0.1)
+
+
+# ------------------------------------------------------------ one time series (v0.22)
+
+
+def _weekly_series(**columns: np.ndarray) -> xr.Dataset:
+    """What the upload page makes of a flat CSV with a date column and no group."""
+    weeks = next(iter(columns.values())).size
+    start = np.datetime64("2025-01-06")
+    return xr.Dataset(
+        {n: (("week",), v) for n, v in columns.items()},
+        coords={"week": start + np.arange(weeks) * np.timedelta64(7, "D")},
+    )
+
+
+def test_row_kind_tells_the_model_that_its_rows_are_periods() -> None:
+    """v1.1: ``row_kind: time`` lets the model read one time series (``obs`` keeps its
+    dates). The default is numbered rows, as before."""
+    man = DeclarativeGLM.manifest()
+    assert _settings().row_kind == "integer"
+    assert _settings(row_kind="time").row_kind == "time"
+    with pytest.raises(ValidationError):
+        _settings(row_kind="categorical")
+    numbered = man.schema_template.resolve({"covariates": ["price"]})
+    assert numbered.dims["obs"].kind == "integer"
+    periods = man.schema_template.resolve({"covariates": ["price"], "row_kind": "time"})
+    assert periods.dims["obs"].kind == "time" and periods.dims["obs"].policy == "extend"
+    assert set(periods.vars) == {"y", "price"}
+    # the compiler writes it for a series only, and the result is what the model accepts
+    doc = _driver_recipe([{"var": "price", "prior": {}}], groups=False)
+    assert doc.declarative is not None
+    assert "row_kind" not in declarative_settings(doc.declarative)
+    written = declarative_settings(doc.declarative, row_kind="time")
+    assert DeclarativeGLMSettings.model_validate(written).row_kind == "time"
+
+
+def test_the_about_card_names_what_a_driver_can_be() -> None:
+    about = DeclarativeGLM.about
+    assert about is not None
+    text = " ".join([*about.avoid_when, *about.data_needs])
+    assert "past values of itself" not in text
+    assert "numeric driver columns" not in text
+    assert any("time series" in need for need in about.data_needs)
+    assert any("the result of the period before" in need for need in about.data_needs)
+    assert any("more than one period ahead" in why for why in about.avoid_when)
+
+
+@pytest.mark.slow
+def test_a_column_model_fits_on_a_single_time_series(registry: Registry) -> None:
+    """One time dim and no group: this compiled before and then failed the spec validation
+    ("dim 'obs': the model needs kind 'integer', but the pipeline makes 'time'")."""
+    rng = np.random.default_rng(21)
+    weeks = 80
+    price = rng.normal(3.0, 0.4, weeks)
+    t = np.linspace(0.0, 1.0, weeks)
+    sales = 2.0 - 0.8 * (price - 3.0) + 1.5 * t + 0.2 * rng.standard_normal(weeks)
+    ds = _weekly_series(sales=sales, price=price)
+    b = _fit_drivers(
+        registry,
+        ds,
+        [
+            {"var": "price", "prior": {"sigma": 1.0}},
+            {"var": "time_trend", "source": "time", "prior": {"sigma": 1.0}},
+        ],
+        groups=False,
+    )
+    assert b.spec.model.settings["row_kind"] == "time"
+    assert str(b.spec.model.use) == "tabular.declarative_glm@^1.1"
+    assert [s.id for s in b.spec.pipeline] == ["d0_formula", "d1_standardize"]
+    assert _beta(b, "price") == pytest.approx(-0.8, abs=0.2)
+    assert _beta(b, "time_trend") == pytest.approx(1.5 * float(t.std()), abs=0.12)
+    assert b.model.posterior["mu"].sizes["obs"] == weeks
+    # new weeks are scored on the same line of time
+    later = _weekly_series(price=np.full(4, 3.0)).assign_coords(
+        week=ds["week"].values[-1] + (1 + np.arange(4)) * np.timedelta64(7, "D")
+    )
+    out = score_bundle(
+        b, _req("mode: predict\noutput: {kind: expected}\n"), later, registry=registry
+    )["summary"].to_dataset()
+    mean = out["y_hat"].sel(stat="mean").values
+    assert mean.size == 4 and bool((np.diff(mean) > 0).all())
+    assert float(mean[0]) == pytest.approx(3.5, abs=0.3)
+
+
+@pytest.mark.slow
+def test_lagged_outcome_on_a_single_series_recovers_the_carry_over(registry: Registry) -> None:
+    """Sales sit near 5 and carry 0.6 of last week's value. The first week has no week
+    before it: it gets the mean of the series, not 0 (which would be 13 spreads away and
+    would pull the slope), and the row stays in the fit."""
+    rng = np.random.default_rng(22)
+    weeks = 150
+    sales = np.empty(weeks)
+    sales[0] = 5.0
+    for w in range(1, weeks):
+        sales[w] = 2.0 + 0.6 * sales[w - 1] + 0.3 * rng.standard_normal()
+    b = _fit_drivers(
+        registry,
+        _weekly_series(sales=sales),
+        [{"var": "lagged_outcome", "source": "lagged_outcome", "prior": {"sigma": 1.0}}],
+        groups=False,
+    )
+    assert [s.id for s in b.spec.pipeline] == ["d0_lag", "d1_impute", "d2_formula"]
+    assert b.spec.model.settings["row_kind"] == "time"
+    assert _beta(b, "lagged_outcome") == pytest.approx(0.6, abs=0.15)
+    assert float(b.model.posterior["intercept"].mean()) == pytest.approx(2.0, abs=0.8)
+    assert b.model.posterior["mu"].sizes["obs"] == weeks  # no row was dropped
