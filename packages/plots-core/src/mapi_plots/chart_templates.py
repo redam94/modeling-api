@@ -16,6 +16,13 @@ literal or typed data array in a trace, no embedded picture), reads datasets onl
 source plot's names, and must pass the sanitizer. So a recipe's own spec is a template of it
 (the chart builder starts from it), unless the recipe keeps its data in the spec.
 
+A template tied to no chart (v0.22) names the tables it reads instead of a source recipe:
+``reads: {alias: "<recipe id>/<dataset>"}``. Applying it takes, for each alias, that one
+dataset reference of the stored plot the recipe made (never the data, never the plot's other
+datasets) and gives it to the spec under the alias. Everything else is the same: the
+structure rules, the sanitizer, the author provenance. It applies to a model version that
+has a plot of every recipe it reads; a missing plot or table is refused at ``/reads/<alias>``.
+
 The same function previews a template on the recipe's inline catalog example. Column names
 come from :data:`mapi_plots.templates.STARTERS` (the example carries them only inside Arrow).
 
@@ -26,12 +33,14 @@ JSON-only (control-plane safe): imports :mod:`mapi_spec`, :mod:`mapi_plots.templ
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final
 
 from mapi_spec.errors import ErrorCode, Issue, Severity, has_errors, json_pointer
 from mapi_spec.library import ChartTemplateDoc
-from mapi_spec.plots import PlotSpec
-from mapi_spec.refs import Version
+from mapi_spec.plots import PlotDataset, PlotSpec
+from mapi_spec.refs import UseRef, Version
 from mapi_spec.schema import DataSchema
 from pydantic import ValidationError
 
@@ -196,6 +205,13 @@ def _plotly_traces(plot: Mapping[str, Any]) -> Iterator[tuple[str, Mapping[str, 
             yield f"/plot/frames/{f}/data/{i}", trace, trace.get("type", base or "scatter")
 
 
+def _no_dataset(name: str, reads: bool) -> str:
+    """A spec names a dataset the template does not have (``reads``: it names its tables)."""
+    if reads:
+        return f"The template reads no table named {name!r}."
+    return f"The source plot has no dataset {name!r}."
+
+
 def _plotly_issues(
     doc: ChartTemplateDoc, datasets: Mapping[str, Any], columns: Mapping[str, list[str]] | None
 ) -> list[Issue]:
@@ -228,7 +244,7 @@ def _plotly_issues(
                     issues.append(
                         _issue(
                             where + "/$ref",
-                            f"The source plot has no dataset {name!r}.",
+                            _no_dataset(name, doc.reads is not None),
                             action="Use one of: " + ", ".join(sorted(datasets)) + ".",
                         )
                     )
@@ -294,7 +310,7 @@ def _structure_issues(
             issues.append(
                 _issue(
                     ptr + "/name",
-                    f"The source plot has no dataset {value['name']!r}.",
+                    _no_dataset(value["name"], doc.reads is not None),
                     action="Use one of: " + ", ".join(sorted(datasets)) + ".",
                 )
             )
@@ -330,32 +346,119 @@ def _structure_issues(
     return issues
 
 
-def _source_issues(doc: ChartTemplateDoc, base: PlotSpec) -> list[Issue]:
-    """The base plot must be a recipe plot of the template's source recipe."""
-    ref = base.provenance.recipe
+def _recipe_issues(pointer: str, plot: PlotSpec, recipe: UseRef) -> list[Issue]:
+    """``plot`` must be a recipe plot of ``recipe`` (its id, a version in its range)."""
+    ref = plot.provenance.recipe
     if ref is None:
-        return [_issue("/source_recipe", "The plot is not made by a platform recipe.")]
+        return [_issue(pointer, "The plot is not made by a platform recipe.")]
     rid, _, version = ref.partition("@")
-    if rid != doc.source_recipe.id:
-        return [
-            _issue(
-                "/source_recipe", f"The plot is made by {rid!r}, not by {doc.source_recipe.id!r}."
-            )
-        ]
+    if rid != recipe.id:
+        return [_issue(pointer, f"The plot is made by {rid!r}, not by {recipe.id!r}.")]
     if version:
         try:
-            ok = doc.source_recipe.range.satisfies(Version.parse(version))
+            ok = recipe.range.satisfies(Version.parse(version))
         except ValueError:
             ok = True
         if not ok:
             return [
                 _issue(
-                    "/source_recipe",
-                    f"Version {version} of {rid!r} is not in the "
-                    f"range {str(doc.source_recipe.range)!r}.",
+                    pointer,
+                    f"Version {version} of {rid!r} is not in the range {str(recipe.range)!r}.",
                 )
             ]
     return []
+
+
+@dataclass(frozen=True, slots=True)
+class _Tables:
+    """What a template draws on: the dataset references its spec may read, by the name the
+    spec uses for each (opaque envelopes, never decoded), and what the result inherits."""
+
+    datasets: dict[str, PlotDataset]
+    columns: dict[str, list[str]] | None
+    schema_version: str
+    generated_at: datetime
+
+
+def _schema_version(doc: ChartTemplateDoc, plots: list[PlotSpec]) -> str:
+    """The version of the first plot of the template's kind, or that kind's default."""
+    for plot in plots:
+        if plot.kind == doc.plot_kind:
+            return plot.schema_version
+    return PLOTLY_JS_VERSION if doc.plot_kind == "plotly" else _VEGA_LITE_VERSION
+
+
+def _tables(
+    doc: ChartTemplateDoc, base: PlotSpec | Mapping[str, PlotSpec]
+) -> tuple[_Tables | None, list[Issue]]:
+    """The datasets ``doc`` draws on, taken from ``base``: the one plot of its source recipe
+    (all of its datasets, under their own names), or the plot of each recipe it reads (one
+    dataset each, under the alias). ``None`` when a plot or a table is not there."""
+    if doc.source_recipe is not None:
+        source = doc.source_recipe
+        plot = base if isinstance(base, PlotSpec) else base.get(source.id)
+        if plot is None:
+            return None, [
+                _issue("/source_recipe", f"This model version has no chart made by {source.id!r}.")
+            ]
+        return (
+            _Tables(
+                datasets=dict(plot.datasets),
+                columns=known_columns(source.id),
+                schema_version=_schema_version(doc, [plot]),
+                generated_at=plot.provenance.generated_at,
+            ),
+            _recipe_issues("/source_recipe", plot, source),
+        )
+    if isinstance(base, PlotSpec):  # one plot given for a template that names its tables
+        rid = (base.provenance.recipe or "").partition("@")[0]
+        base = {rid: base}
+    issues: list[Issue] = []
+    datasets: dict[str, PlotDataset] = {}
+    columns: dict[str, list[str]] | None = {}
+    plots: list[PlotSpec] = []
+    for alias, table in doc.tables().items():
+        pointer = "/reads" + json_pointer(alias)
+        rid = table.recipe.id
+        found = base.get(rid)
+        if found is None:
+            issues.append(
+                _issue(
+                    pointer,
+                    f"This model version has no chart made by {rid!r}, "
+                    f"so the table {table.dataset!r} cannot be read.",
+                )
+            )
+            continue
+        wrong = _recipe_issues(pointer, found, table.recipe)
+        if wrong:
+            issues += wrong
+            continue
+        if table.dataset not in found.datasets:
+            issues.append(
+                _issue(
+                    pointer,
+                    f"The chart made by {rid!r} has no table {table.dataset!r}. "
+                    "It has: " + ", ".join(sorted(found.datasets)) + ".",
+                )
+            )
+            continue
+        datasets[alias] = found.datasets[table.dataset]
+        plots.append(found)
+        known = (known_columns(rid) or {}).get(table.dataset)
+        # the columns are checked only when every table publishes its own
+        columns = None if known is None or columns is None else {**columns, alias: known}
+    if issues:
+        return None, issues
+    return (
+        _Tables(
+            datasets=datasets,
+            columns=columns,
+            schema_version=_schema_version(doc, plots),
+            generated_at=max(p.provenance.generated_at for p in plots),
+        ),
+        [],
+    )
 
 
 def _doc_pointer(pointer: str) -> str:
@@ -374,7 +477,7 @@ def _remap(issues: list[Issue]) -> list[Issue]:
 
 
 def _render(
-    doc: ChartTemplateDoc, base: PlotSpec, schema: DataSchema | None, author: str
+    doc: ChartTemplateDoc, base: _Tables, schema: DataSchema | None, author: str
 ) -> tuple[PlotSpec | None, list[Issue]]:
     issues: list[Issue] = []
     envelope: dict[str, Any] = {
@@ -384,12 +487,10 @@ def _render(
         "spec": doc.plot,
         "datasets": {k: v.model_dump(mode="json") for k, v in base.datasets.items()},
         "bindings": None if doc.bindings is None else doc.bindings.model_dump(mode="json"),
-        "schema_version": base.schema_version
-        if base.kind == doc.plot_kind
-        else (PLOTLY_JS_VERSION if doc.plot_kind == "plotly" else _VEGA_LITE_VERSION),
+        "schema_version": base.schema_version,
         "persona": "both",
         "caption_plain": doc.caption_plain or None,
-        "provenance": {"author": author, "generated_at": base.provenance.generated_at},
+        "provenance": {"author": author, "generated_at": base.generated_at},
     }
     try:
         plot = PlotSpec.model_validate(envelope)
@@ -431,21 +532,32 @@ def _render(
         result = sanitize_plot(plot)
     except SanitizeError as exc:
         return None, [*issues, *_remap(exc.issues)]
-    # the datasets pass through unchanged: they are the stored plot's, never decoded
+    # the datasets pass through unchanged: they are the stored plots', never decoded
     out = result.plot.model_copy(update={"datasets": dict(base.datasets)})
     return out, [*issues, *_remap(result.changes)]
 
 
-def check_chart_template(doc: ChartTemplateDoc, example: PlotSpec) -> list[Issue]:
-    """Check a template against its source recipe's catalog example: data read by name from
-    the example's datasets only, known columns only, and a clean sanitizer pass. Issues
-    point into the template document (``/plot/layer/0/encoding/x/field``,
-    ``/plot/data/0/x/$ref``)."""
-    issues = _source_issues(doc, example)
-    issues += _structure_issues(doc, example.datasets, known_columns(doc.source_recipe.id))
-    if known_columns(doc.source_recipe.id) is None:
+def check_chart_template(
+    doc: ChartTemplateDoc, example: PlotSpec | Mapping[str, PlotSpec]
+) -> list[Issue]:
+    """Check a template against its source recipe's catalog example (or, for a template that
+    reads tables, the examples of the recipes it reads, by recipe id): data read by name
+    from those datasets only, known columns only, and a clean sanitizer pass. Issues point
+    into the template document (``/plot/layer/0/encoding/x/field``,
+    ``/plot/data/0/x/$ref``, ``/reads/<alias>``)."""
+    tables, issues = _tables(doc, example)
+    if tables is None:
+        return issues
+    issues += _structure_issues(doc, tables.datasets, tables.columns)
+    if tables.columns is None:
         issues.append(
             _issue(
+                "/reads",
+                "The columns of these tables are not known. Only the table names are checked.",
+                severity=Severity.WARNING,
+            )
+            if doc.source_recipe is None
+            else _issue(
                 "/source_recipe",
                 "The columns of this recipe are not known. Only the dataset names are checked.",
                 severity=Severity.WARNING,
@@ -453,30 +565,36 @@ def check_chart_template(doc: ChartTemplateDoc, example: PlotSpec) -> list[Issue
         )
     if has_errors(issues):
         return issues
-    _, rendered = _render(doc, example, None, author="check")
+    _, rendered = _render(doc, tables, None, author="check")
     return [*issues, *rendered]
 
 
 def apply_chart_template(
     doc: ChartTemplateDoc,
-    base: PlotSpec,
+    base: PlotSpec | Mapping[str, PlotSpec],
     *,
     schema: DataSchema | None = None,
     author: str,
 ) -> tuple[PlotSpec | None, list[Issue]]:
-    """Restyle ``base`` (a stored plot, or the catalog example for a preview) with ``doc``.
+    """Draw ``doc`` on ``base``: a stored plot of its source recipe (or the catalog example
+    for a preview), or the plots by recipe id. A template that reads tables takes the plot
+    of each recipe it reads from that mapping.
 
-    The spec is swapped (the result has the template's ``plot_kind``, whatever the kind of
-    ``base``), ``base.datasets`` are kept byte-identical, bindings are filled against
+    The spec is the template's (the result has its ``plot_kind``, whatever the kind of the
+    plots), the dataset references are kept byte-identical (for a template that reads
+    tables: the one it names of each plot, under its alias), bindings are filled against
     ``schema`` (without one they are left empty, with an info issue), the result is sanitized
     and carries ``provenance.author = author`` (``lib_<id>-r<n>``) and the id ``lib.<name>``.
-    Returns ``(None, issues)`` when the template is refused.
+    Returns ``(None, issues)`` when the template is refused: a plot or a table that is not
+    there is an issue at ``/source_recipe`` or ``/reads/<alias>``.
     """
-    issues = _source_issues(doc, base)
-    issues += _structure_issues(doc, base.datasets, known_columns(doc.source_recipe.id))
+    tables, issues = _tables(doc, base)
+    if tables is None:
+        return None, issues
+    issues += _structure_issues(doc, tables.datasets, tables.columns)
     if has_errors(issues):
         return None, issues
-    plot, rendered = _render(doc, base, schema, author)
+    plot, rendered = _render(doc, tables, schema, author)
     issues += rendered
     if has_errors(issues):
         return None, issues

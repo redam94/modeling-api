@@ -17,6 +17,7 @@ import {
   defaultChart,
   EMPTY_CHART,
   isPlainStyle,
+  layeredStarter,
   MARKS,
   NO_STYLE,
   remark,
@@ -277,5 +278,81 @@ describe("restyle: a change modifies the spec it is given", () => {
     const out = restyle("vega-lite", spec, { ...NO_STYLE, axes: { "x:x#2": "Week" } }) as { vconcat: { encoding: Record<string, JsonObject> }[] };
     expect(out.vconcat[0]!.encoding.x!.title).toBeUndefined();
     expect(out.vconcat[1]!.encoding.x!.title).toBe("Week");
+  });
+});
+
+describe("a chart of two tables, layered (v0.22)", () => {
+  /** Two tables a template reads, under the names it gave them. */
+  const FIT: DatasetColumns = { ...FAN_DATA, name: "fit" };
+  const RESPONSE: DatasetColumns = {
+    name: "response",
+    rows: 60,
+    columns: [
+      { name: "x", type: "temporal", distinct: 30 },
+      { name: "observed", type: "quantitative", distinct: 61 },
+    ],
+  };
+
+  it("draws each layer from its own table", () => {
+    const spec = simpleSpec(chart({ dataset: "fit", mark: "line", x: "x", y: "point", bandLo: "lo_90", bandHi: "hi_90", overlay: { dataset: "response", mark: "point", x: "x", y: "observed" } }), [FIT, RESPONSE]);
+    const x = { field: "x", type: "temporal", title: null };
+    expect(spec).toEqual({
+      width: 560,
+      height: 260,
+      layer: [
+        { data: { name: "fit" }, mark: { type: "area", opacity: 0.25 }, encoding: { x, y: { field: "lo_90", type: "quantitative", title: null }, y2: { field: "hi_90" } } },
+        { data: { name: "fit" }, mark: { type: "line", color: "#0072b2" }, encoding: { x, y: { field: "point", type: "quantitative", title: null } } },
+        { data: { name: "response" }, mark: { type: "point", filled: true, color: "#1d1d1f" }, encoding: { x, y: { field: "observed", type: "quantitative", title: null } } },
+      ],
+    });
+    // no data at the top: every layer names the table it reads
+    expect(spec.data).toBeUndefined();
+  });
+
+  it("leaves the second table out where a kind of chart has no place for it", () => {
+    const overlay = { dataset: "response", mark: "point" as const, x: "x", y: "observed" };
+    // small multiples split one table: a second one cannot be layered into them
+    const faceted = simpleSpec(chart({ dataset: "fit", mark: "line", x: "x", y: "point", facet: "group", overlay }), [FIT, RESPONSE]);
+    expect(faceted.data).toEqual({ name: "fit" });
+    expect(JSON.stringify(faceted)).not.toContain("response");
+    const histogram = simpleSpec(chart({ dataset: "fit", mark: "histogram", x: "point", overlay }), [FIT, RESPONSE]);
+    expect(JSON.stringify(histogram)).not.toContain("response");
+    expect(usesField("line", "overlay")).toBe(true);
+    expect(usesField("histogram", "overlay")).toBe(false);
+  });
+
+  it("offers a layered starting point when there are two tables", () => {
+    const s = layeredStarter([FIT, RESPONSE]);
+    expect(s).toMatchObject({ id: "layered", label: "Two tables, layered", hint: "point from fit as a line, observed from response as dots on top." });
+    expect(s?.chart).toMatchObject({ dataset: "fit", mark: "line", x: "x", y: "point", overlay: { dataset: "response", mark: "point", x: "x", y: "observed" } });
+    expect(layeredStarter([FIT])).toBeNull();
+    // the axes of the two layers are one pair: a title goes to both
+    const spec = simpleSpec(s!.chart, [FIT, RESPONSE]);
+    expect(styleTargets("vega-lite", spec).axes.map((a) => a.id)).toEqual(["x:x", "y:point"]);
+  });
+});
+
+describe("chart size (v0.22)", () => {
+  it("sets the height and the width of a single chart", () => {
+    const spec = simpleSpec(chart({ dataset: "cells", mark: "histogram", x: "mean__0" }), [CELLS]);
+    expect(styleTargets("vega-lite", spec).size).toEqual({ height: 260, width: 560, each: false });
+    const out = restyle("vega-lite", spec, { ...NO_STYLE, height: 400, width: 300 });
+    expect([out.height, out.width]).toEqual([400, 300]);
+    expect(out.mark).toEqual(spec.mark);
+    expect(isPlainStyle({ ...NO_STYLE, height: 400 })).toBe(false);
+    // a size that is not a sensible number of pixels is kept in bounds
+    expect(restyle("vega-lite", spec, { ...NO_STYLE, height: 5 }).height).toBe(60);
+    expect(restyle("vega-lite", spec, { ...NO_STYLE, width: 99999 }).width).toBe(2000);
+  });
+
+  it("sizes each small chart of small multiples, and offers no size where panels have their own", () => {
+    expect(styleTargets("vega-lite", FAN).size).toEqual({ height: 180, width: 160, each: true });
+    const out = restyle("vega-lite", FAN, { ...NO_STYLE, height: 120 }) as { spec: JsonObject; height?: number };
+    expect(out.spec.height).toBe(120);
+    expect(out.spec.width).toBe(160);
+    expect(out.height).toBeUndefined();
+    const panels: JsonObject = { data: { name: "fan" }, vconcat: [{ mark: "line", height: 100 }, { mark: "point" }] };
+    expect(styleTargets("vega-lite", panels).size).toBeNull();
+    expect(restyle("vega-lite", panels, { ...NO_STYLE, height: 300 })).toEqual(panels);
   });
 });

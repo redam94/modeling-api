@@ -756,3 +756,266 @@ def test_the_chart_builder_offers_palette_colours() -> None:
     for name, value in rows:
         assert PALETTE[name].light == value, name
         assert PALETTE[name].legible, name
+
+
+# --------------------------------------- v0.22: a template tied to no chart reads tables
+
+FIT, FAN = "core.fit_vs_actual", "core.ppc_fan"
+READS: dict[str, Any] = {
+    "apiVersion": "mapi/v1",
+    "kind": "ChartTemplate",
+    "metadata": {"name": "fit-over-fan", "title": "Actual values over the fan"},
+    "reads": {"fit": f"{FIT}@^1/points", "fan": f"{FAN}/fan"},
+    "plot": {
+        "layer": [
+            {
+                "data": {"name": "fan"},
+                "mark": {"type": "area", "opacity": 0.3},
+                "encoding": {
+                    "x": {"field": "x", "type": "temporal"},
+                    "y": {"field": "lo_90", "type": "quantitative"},
+                    "y2": {"field": "hi_90"},
+                },
+            },
+            {
+                "data": {"name": "fit"},
+                "mark": "point",
+                "encoding": {
+                    "x": {"field": "x", "type": "temporal"},
+                    "y": {"field": "observed", "type": "quantitative"},
+                },
+            },
+        ]
+    },
+    "caption_plain": "Dots are the actual values. The band is the model's range.",
+}
+
+
+@pytest.fixture(scope="module")
+def examples() -> dict[str, PlotSpec]:
+    """The catalog example of each recipe ``READS`` reads, by recipe id."""
+    out = {rid: get_recipe(rid).example_spec() for rid in (FIT, FAN)}
+    assert all(v is not None for v in out.values())
+    return out
+
+
+@pytest.fixture(scope="module")
+def stored_plots(examples: dict[str, PlotSpec]) -> dict[str, PlotSpec]:
+    """A model version's stored plots of those recipes (data_ref datasets)."""
+    return {rid: _as_stored(ex) for rid, ex in examples.items()}
+
+
+def _reads(**patch: Any) -> ChartTemplateDoc:
+    return _doc({**copy.deepcopy(READS), **patch})
+
+
+def test_a_template_reads_tables_of_several_plots(stored_plots: dict[str, PlotSpec]) -> None:
+    doc = _reads()
+    plot, issues = apply_chart_template(doc, stored_plots, author=AUTHOR)
+    assert plot is not None, _errors(issues)
+    assert (plot.id, plot.kind, plot.title) == (
+        "lib.fit-over-fan",
+        "vega-lite",
+        "Actual values over the fan",
+    )
+    # each table is the named dataset reference of its plot, under the alias: no other
+    # dataset of those plots comes along, and no data is copied
+    assert plot.datasets == {
+        "fit": stored_plots[FIT].datasets["points"],
+        "fan": stored_plots[FAN].datasets["fan"],
+    }
+    assert {d.kind for d in plot.datasets.values()} == {"data_ref"}
+    layers = plot.spec["layer"]
+    assert isinstance(layers, list)
+    assert [layer["data"] for layer in layers] == [{"name": "fan"}, {"name": "fit"}]  # type: ignore[index,call-overload]
+    assert plot.schema_version == stored_plots[FIT].schema_version
+    assert plot.caption_plain == READS["caption_plain"]
+    # an authored chart, as every chart template: never embeddable
+    assert plot.provenance.author == AUTHOR and plot.provenance.recipe is None
+    assert plot.provenance.source == "author"
+    assert not embeddable("model_plot", plot.provenance.source, plot.provenance.recipe)
+    assert plot.provenance.generated_at == max(
+        p.provenance.generated_at for p in stored_plots.values()
+    )
+    assert all(i.severity is Severity.INFO for i in issues)
+
+
+def test_a_tables_template_previews_on_the_examples(examples: dict[str, PlotSpec]) -> None:
+    doc = _reads()
+    assert _errors(check_chart_template(doc, examples)) == []
+    plot, issues = apply_chart_template(doc, examples, author=AUTHOR)
+    assert plot is not None, _errors(issues)
+    assert plot.datasets == {
+        "fit": examples[FIT].datasets["points"],
+        "fan": examples[FAN].datasets["fan"],
+    }
+    assert {d.kind for d in plot.datasets.values()} == {"inline_arrow"}
+
+
+@pytest.mark.parametrize(
+    ("reads", "drop", "pointer", "message"),
+    [
+        (
+            READS["reads"],
+            FAN,
+            "/reads/fan",
+            "This model version has no chart made by 'core.ppc_fan', "
+            "so the table 'fan' cannot be read.",
+        ),
+        (
+            {"fit": f"{FIT}/points", "fan": f"{FAN}/bands"},
+            None,
+            "/reads/fan",
+            "The chart made by 'core.ppc_fan' has no table 'bands'. It has: fan.",
+        ),
+        (
+            {"fit": f"{FIT}/points", "fan": f"{FAN}@^2/fan"},
+            None,
+            "/reads/fan",
+            "Version 1.0.0 of 'core.ppc_fan' is not in the range '^2'.",
+        ),
+    ],
+)
+def test_a_version_without_a_table_is_refused_at_the_entry(
+    stored_plots: dict[str, PlotSpec],
+    reads: dict[str, str],
+    drop: str | None,
+    pointer: str,
+    message: str,
+) -> None:
+    doc = _reads(reads=reads)
+    plots = {k: v for k, v in stored_plots.items() if k != drop}
+    plot, issues = apply_chart_template(doc, plots, author=AUTHOR)
+    assert plot is None
+    assert _errors(issues) == [(pointer, message)]
+    assert all(i.code is ErrorCode.LIBRARY_INVALID for i in issues)
+    assert (pointer, message) in _errors(check_chart_template(doc, plots))
+
+
+def test_tables_come_only_from_recipe_plots(stored_plots: dict[str, PlotSpec]) -> None:
+    # a plot filed under another recipe's id, and a chart someone authored, are not sources
+    swapped = {FIT: stored_plots[FAN], FAN: stored_plots[FAN]}
+    _, issues = apply_chart_template(_reads(), swapped, author=AUTHOR)
+    assert _errors(issues) == [
+        ("/reads/fit", "The plot is made by 'core.ppc_fan', not by 'core.fit_vs_actual'.")
+    ]
+    authored, _ = apply_chart_template(_reads(), stored_plots, author=AUTHOR)
+    assert authored is not None
+    _, issues = apply_chart_template(_reads(), {**stored_plots, FAN: authored}, author=AUTHOR)
+    assert _errors(issues) == [("/reads/fan", "The plot is not made by a platform recipe.")]
+
+
+@pytest.mark.parametrize(
+    ("layer", "pointer", "message"),
+    [
+        (
+            {"data": {"name": "points"}, "mark": "point"},
+            "/plot/layer/1/data/name",
+            "The template reads no table named 'points'.",
+        ),
+        (
+            {"data": {"values": [{"x": 1}]}, "mark": "point"},
+            "/plot/layer/1/data",
+            'A chart template reads data only by dataset name: {"name": "<dataset>"}.',
+        ),
+        (
+            {
+                "data": {"name": "fit"},
+                "mark": "point",
+                "encoding": {"y": {"field": "lo_90", "type": "quantitative"}},
+            },
+            "/plot/layer/1/encoding/y/field",
+            "The dataset fit has no column 'lo_90'.",
+        ),
+    ],
+)
+def test_a_tables_template_keeps_the_structure_rules(
+    stored_plots: dict[str, PlotSpec], layer: dict[str, Any], pointer: str, message: str
+) -> None:
+    raw = copy.deepcopy(READS)
+    raw["plot"]["layer"][1] = layer
+    plot, issues = apply_chart_template(_doc(raw), stored_plots, author=AUTHOR)
+    assert plot is None
+    assert (pointer, message) in _errors(issues)
+    carried = copy.deepcopy(READS)
+    carried["plot"]["datasets"] = {"fit": [{"x": 1}]}
+    plot, issues = apply_chart_template(_doc(carried), stored_plots, author=AUTHOR)
+    assert plot is None and ("/plot/datasets", CARRIED) in _errors(issues)
+
+
+def test_a_plotly_template_reads_tables_by_reference() -> None:
+    ex = get_recipe(VECTOR).example_spec()
+    fan = get_recipe(FAN).example_spec()
+    assert ex is not None and fan is not None
+    plots = {VECTOR: _as_stored(ex), FAN: _as_stored(fan)}
+    raw = {
+        **copy.deepcopy(READS),
+        "reads": {"flow": f"{VECTOR}/arrows", "fan": f"{FAN}/fan"},
+        "plot_kind": "plotly",
+        "plot": {
+            "data": [
+                {"type": "scatter", "x": {"$ref": "flow.x__0"}, "y": {"$ref": "flow.y__0"}},
+                {"type": "scatter", "x": {"$ref": "fan.x"}, "y": {"$ref": "fan.point"}},
+            ],
+            "layout": {"showlegend": False},
+        },
+    }
+    plot, issues = apply_chart_template(_doc(raw), plots, author=AUTHOR)
+    assert plot is not None, _errors(issues)
+    assert plot.kind == "plotly" and plot.schema_version == ex.schema_version
+    assert plot.datasets == {
+        "flow": plots[VECTOR].datasets["arrows"],
+        "fan": plots[FAN].datasets["fan"],
+    }
+    # the figure reads by alias: the plot's own dataset name is not one
+    raw["plot"]["data"][0]["x"] = {"$ref": "arrows.x__0"}
+    plot, issues = apply_chart_template(_doc(raw), plots, author=AUTHOR)
+    assert plot is None
+    assert _errors(issues) == [
+        ("/plot/data/0/x/$ref", "The template reads no table named 'arrows'.")
+    ]
+
+
+def test_the_columns_of_tables_are_checked_when_all_are_known(
+    examples: dict[str, PlotSpec],
+) -> None:
+    # every recipe READS reads publishes its columns: nothing to warn about
+    assert check_chart_template(_reads(), examples) == [
+        i for i in check_chart_template(_reads(), examples) if i.severity is Severity.INFO
+    ]
+    ex = get_recipe(VECTOR).example_spec()
+    assert ex is not None
+    doc = _reads(
+        reads={"fit": f"{FIT}/points", "flow": f"{VECTOR}/arrows"},
+        plot={
+            "layer": [
+                {"data": {"name": "fit"}, "mark": "point"},
+                {
+                    "data": {"name": "flow"},
+                    "mark": "point",
+                    "encoding": {"x": {"field": "anything", "type": "quantitative"}},
+                },
+            ]
+        },
+    )
+    issues = check_chart_template(doc, {FIT: examples[FIT], VECTOR: ex})
+    warnings = [i for i in issues if i.severity is Severity.WARNING]
+    assert [(i.pointer, i.severity, i.message) for i in warnings] == [
+        (
+            "/reads",
+            Severity.WARNING,
+            "The columns of these tables are not known. Only the table names are checked.",
+        )
+    ]
+
+
+def test_a_source_template_takes_its_plot_by_recipe_id_too(stored: PlotSpec) -> None:
+    """The server hands plots by recipe id; a ``source_recipe`` template reads its one."""
+    direct = apply_chart_template(_doc(), stored, author=AUTHOR)
+    by_id = apply_chart_template(_doc(), {FIT: stored}, author=AUTHOR)
+    assert by_id == direct and direct[0] is not None
+    plot, issues = apply_chart_template(_doc(), {}, author=AUTHOR)
+    assert plot is None
+    assert _errors(issues) == [
+        ("/source_recipe", "This model version has no chart made by 'core.fit_vs_actual'.")
+    ]

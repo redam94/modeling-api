@@ -1095,10 +1095,11 @@ def compile_model_recipe(
                     )
                 )
                 continue
-            # a chart template restyles the stored plot of its source recipe: draw it
-            src = chart.source_recipe
-            if all(p.id != src.id for p in plots) and catalog.resolve_plot(src) is not None:
-                plots.append(src)
+            # a chart template draws on the stored plot of its source recipe, or of each
+            # recipe whose tables it reads (v0.22): draw them
+            for src in chart.recipes():
+                if all(p.id != src.id for p in plots) and catalog.resolve_plot(src) is not None:
+                    plots.append(src)
 
     pipeline = [*prep_steps, *shape_steps, *transform_steps]
     if schema is not None and not has_errors(issues):

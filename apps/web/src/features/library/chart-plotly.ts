@@ -168,7 +168,17 @@ export function plotlyTargets(spec: JsonObject, swappable: ReadonlySet<string>):
     lines: all.some(hasLines),
     dots: all.some(hasDots),
     legend: layout.showlegend !== false && all.some((t) => t.showlegend !== false) && all.length > 1,
+    size: { height: typeof layout.height === "number" ? layout.height : null, width: typeof layout.width === "number" ? layout.width : null, each: false },
   };
+}
+
+/** A chart is between this many pixels high or wide. */
+export const SIZE_MIN = 60;
+export const SIZE_MAX = 2000;
+
+/** A size the reader typed, as whole pixels within bounds. */
+export function chartSize(pixels: number): number {
+  return Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(pixels)));
 }
 
 function scaled(value: unknown, fallback: number, factor: number): number {
@@ -189,6 +199,8 @@ export function restylePlotly(spec: JsonObject, style: ChartStyle): JsonObject {
     layout[id] = { ...axis, title: { ...(isObject(axis.title) ? axis.title : {}), text: title } };
   }
   if (style.hideLegend) layout.showlegend = false;
+  if (style.height !== null) layout.height = chartSize(style.height);
+  if (style.width !== null) layout.width = chartSize(style.width);
   const named = COLOUR_SCALES.find((s) => s.value === style.scale)?.plotly;
   if (named) for (const k of Object.keys(layout)) if (k.startsWith("coloraxis") && isObject(layout[k])) layout[k] = { ...layout[k], colorscale: named };
   for (const t of traces(out)) {

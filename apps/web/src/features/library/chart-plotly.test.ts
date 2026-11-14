@@ -51,6 +51,7 @@ describe("reading a Plotly figure", () => {
       lines: true,
       dots: true,
       legend: true,
+      size: { height: null, width: null, each: false },
     });
     const field = styleTargets("plotly", VECTOR);
     expect(field.axes.map((a) => [a.id, a.title])).toEqual([
@@ -95,5 +96,17 @@ describe("restyling a Plotly figure", () => {
     expect(out.data[1]!.marker).toEqual((LINES.data as JsonObject[])[1]!.marker);
     expect(out.data[2]!.marker).toEqual({ size: 8 });
     expect(restylePlotly(LINES, { ...NO_STYLE, heading: "" }).layout).not.toHaveProperty("title");
+  });
+});
+
+describe("the size of a Plotly figure (v0.22)", () => {
+  it("reads and writes the height and the width of the layout", () => {
+    expect(styleTargets("plotly", VECTOR).size).toEqual({ height: 330, width: 760, each: false });
+    expect(styleTargets("plotly", LINES).size).toEqual({ height: null, width: null, each: false });
+    const out = restylePlotly(VECTOR, { ...NO_STYLE, height: 500 }) as unknown as Figure;
+    expect(out.layout.height).toBe(500);
+    expect(out.layout.width).toBe(760);
+    expect(out.data).toEqual(theirs.data);
+    expect((restylePlotly(LINES, { ...NO_STYLE, width: 640 }).layout as JsonObject).width).toBe(640);
   });
 });

@@ -29,7 +29,9 @@ import type { CatalogResponse, Issue, PlotSpec, Problem, StepCatalogEntry } from
 import { env } from "@/env";
 import type { CatalogDiagnostic } from "@/features/extend/api";
 import {
+  CHART_READS_MAX,
   chartPlotKind,
+  chartTables,
   datasetNamesOf,
   DECLARATIVE_MODEL_ID,
   GLM_FAMILIES,
@@ -46,6 +48,7 @@ import {
   splitUseRef,
   TERM_SOURCES,
   TRANSFORM_USES,
+  validChartAlias,
   type ChartTemplateDoc,
   type DeclarativeModel,
   type Json,
@@ -371,13 +374,46 @@ function prepIssues(doc: Record<string, unknown>, names: Set<string> | null): Is
 
 const FORBIDDEN_PLOT_KEYS = new Set(["usermeta", "href", "loader", "url"]);
 
+/**
+ * What a chart template draws on, in the mock: the example of its source chart type (every
+ * dataset, under its own name) or, for a template that reads tables (v0.22), the named dataset
+ * of each chart type's example under its alias. `example` gives the rest of the plot.
+ */
+async function chartTablesOf(doc: Record<string, unknown>): Promise<{ issues: Issue[]; datasets: PlotSpec["datasets"]; example: PlotSpec | null }> {
+  const issues: Issue[] = [];
+  if (!isObj(doc.reads)) {
+    const ref = typeof doc.source_recipe === "string" ? doc.source_recipe : "";
+    const [id] = splitUseRef(ref);
+    if (!PLOTS.has(id)) issues.push(issue("/source_recipe", `The chart type ${id || "(none)"} is not in this catalog.`, "EXTENSION_UNAVAILABLE"));
+    const example = id && PLOTS.has(id) ? await exampleOf(ref) : null;
+    return { issues, datasets: example?.datasets ?? {}, example };
+  }
+  if (typeof doc.source_recipe === "string") issues.push(issue("/reads", "A chart template starts from a chart type (source_recipe) or reads a model's tables (reads), not both. Remove one of them."));
+  const tables = chartTables(doc);
+  if (!tables.length) issues.push(issue("/reads", "Pick at least one table."));
+  if (tables.length > CHART_READS_MAX) issues.push(issue("/reads", `A chart reads at most ${CHART_READS_MAX} tables.`));
+  const datasets: NonNullable<PlotSpec["datasets"]> = {};
+  let example: PlotSpec | null = null;
+  for (const t of tables) {
+    const at = `/reads/${t.alias}`;
+    if (!validChartAlias(t.alias)) issues.push(issue(at, "Use letters, digits, _ and -, and start with a letter or _."));
+    const ex = PLOTS.has(t.recipe) ? await exampleOf(t.ref) : null;
+    const found = ex?.datasets?.[t.dataset];
+    if (!PLOTS.has(t.recipe)) issues.push(issue(at, `The chart type ${t.recipe} is not in this catalog.`, "EXTENSION_UNAVAILABLE"));
+    else if (!ex) issues.push(issue(at, "This chart type has no example to draw on.", "LIBRARY_INVALID", "warning"));
+    else if (!found) issues.push(issue(at, `The chart made by "${t.recipe}" has no table "${t.dataset}". It has: ${Object.keys(ex.datasets ?? {}).join(", ") || "none"}.`));
+    else {
+      datasets[t.alias] = found;
+      example ??= ex;
+    }
+  }
+  return { issues, datasets, example };
+}
+
 async function chartIssues(doc: Record<string, unknown>): Promise<Issue[]> {
-  const out: Issue[] = [];
-  const ref = typeof doc.source_recipe === "string" ? doc.source_recipe : "";
-  const [id] = splitUseRef(ref);
-  if (!PLOTS.has(id)) out.push(issue("/source_recipe", `The chart type ${id || "(none)"} is not in this catalog.`, "EXTENSION_UNAVAILABLE"));
-  if (!isObj(doc.plot)) return [...out, issue("/plot", "Give the Vega-Lite spec of the chart.")];
-  if (bytes(doc.plot) > 65_536) out.push(issue("/plot", "The Vega-Lite spec is larger than 64 KiB."));
+  const { issues: out, datasets, example } = await chartTablesOf(doc);
+  if (!isObj(doc.plot)) return [...out, issue("/plot", "Give the spec of the chart.")];
+  if (bytes(doc.plot) > 65_536) out.push(issue("/plot", "The chart spec is larger than 64 KiB."));
   const walk = (v: unknown, p: string, depth: number) => {
     if (depth > 64) return;
     if (Array.isArray(v)) return v.forEach((x, i) => walk(x, `${p}/${i}`, depth + 1));
@@ -389,12 +425,12 @@ async function chartIssues(doc: Record<string, unknown>): Promise<Issue[]> {
   };
   walk(doc.plot, "/plot", 0);
   if (typeof doc.caption_plain === "string" && doc.caption_plain.length > 300) out.push(issue("/caption_plain", "Use at most 300 characters."));
-  const ex = id && PLOTS.has(id) ? await exampleOf(ref) : null;
-  if (ex) {
-    const have = new Set(Object.keys(ex.datasets ?? {}));
+  if (example) {
+    const have = new Set(Object.keys(datasets ?? {}));
+    const whose = isObj(doc.reads) ? "the template" : splitUseRef(typeof doc.source_recipe === "string" ? doc.source_recipe : "")[0];
     // a Plotly figure reads its data by `{"$ref": "dataset.column"}` (v0.22)
     for (const name of chartPlotKind(doc) === "plotly" ? plotlyDatasetNames(doc.plot) : datasetNamesOf(doc.plot)) {
-      if (!have.has(name)) out.push(issue("/plot", `The chart reads the dataset "${name}", but ${id} has only: ${[...have].join(", ") || "none"}.`));
+      if (!have.has(name)) out.push(issue("/plot", `The chart reads the dataset "${name}", but ${whose} has only: ${[...have].join(", ") || "none"}.`));
     }
   }
   if (doc.bindings != null) out.push(issue("/bindings", "Role bindings apply on a real model, not on the example.", "LIBRARY_INVALID", "info"));
@@ -522,14 +558,16 @@ function applyPrep(doc: PrepPresetDoc, slots: JsonObject): { pipeline: JsonObjec
 async function drawChart(doc: ChartTemplateDoc, author: string): Promise<{ plot: PlotSpec | null; issues: Issue[] }> {
   const issues = await chartIssues(doc as unknown as Record<string, unknown>);
   if (hasErrors(issues)) return { plot: null, issues };
-  const ex = await exampleOf(doc.source_recipe);
-  if (!ex) return { plot: null, issues: [...issues, issue("/source_recipe", "This chart type has no example to draw on.", "MODE_NOT_SUPPORTED")] };
+  const { datasets, example: ex } = await chartTablesOf(doc as unknown as Record<string, unknown>);
+  if (!ex) return { plot: null, issues: [...issues, issue(doc.reads ? "/reads" : "/source_recipe", "This chart type has no example to draw on.", "MODE_NOT_SUPPORTED")] };
   const kind = chartPlotKind(doc);
   // the chart has the template's kind, whatever its source chart is drawn with (v0.22)
   const schema = kind === "vega-lite" && typeof (ex.spec as Record<string, unknown>).$schema === "string" ? { $schema: (ex.spec as Record<string, unknown>).$schema as string } : {};
   const plot: PlotSpec = {
     ...ex,
     kind,
+    // a template that reads tables has each one under its alias (v0.22)
+    datasets,
     id: `lib.${doc.metadata.name}`,
     title: doc.metadata.title,
     caption_plain: doc.caption_plain || ex.caption_plain || null,

@@ -14,8 +14,9 @@ item kind               document               compiles to (trusted)
 ``prep_preset``         :class:`PrepPresetDoc`   a list of ``StepCall`` with ``$slot:<name>``
                                                placeholders filled at use time
                                                (:mod:`mapi_spec.prep_presets`)
-``chart_template``      :class:`ChartTemplateDoc`  a sanitized Vega-Lite PlotSpec over the
-                                               datasets of a platform plot
+``chart_template``      :class:`ChartTemplateDoc`  a sanitized PlotSpec (Vega-Lite or Plotly)
+                                               over the datasets of a platform plot, or
+                                               over tables of several of a model's plots
                                                (``mapi_plots.chart_templates``)
 ``workflow_template``   :class:`WorkflowTemplateDoc`  a validated workflow document
 ======================  =====================  ==============================================
@@ -32,19 +33,23 @@ This module is JSON-only (it runs in the control plane): no array libraries, no 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, NamedTuple
 
 from pydantic import (
+    AfterValidator,
     Discriminator,
     Field,
     JsonValue,
+    StringConstraints,
     TypeAdapter,
     ValidationError,
     field_validator,
     model_validator,
 )
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from mapi_spec._dto import EXAMPLE_TS, Id, RequestModel, ResponseModel, dto_examples
 from mapi_spec._types import LabelKey, LabelValue, Name, Slug, StrictModel, unique
@@ -61,6 +66,7 @@ __all__ = [
     "LABEL_TEMPLATE",
     "LIBRARY_DOC_MAX_BYTES",
     "LIBRARY_ITEM_ID_RE",
+    "MAX_CHART_READS",
     "MAX_ITEMS_PER_TENANT",
     "MAX_REVISIONS_PER_ITEM",
     "PLOT_SPEC_MAX_BYTES",
@@ -112,7 +118,9 @@ LIBRARY_DOC_MAX_BYTES: Final = 262_144
 MAX_ITEMS_PER_TENANT: Final = 500
 MAX_REVISIONS_PER_ITEM: Final = 200
 PLOT_SPEC_MAX_BYTES: Final = 65_536
-"""Largest Vega-Lite spec of a chart template (the data stays in the source plot)."""
+"""Largest spec of a chart template (the data stays in the stored plots it reads)."""
+MAX_CHART_READS: Final = 8
+"""Most tables a chart template may read (``ChartTemplateDoc.reads``)."""
 
 LIBRARY_ITEM_ID_RE: Final = r"^lib_[0-9a-z]{26}$"
 
@@ -346,18 +354,65 @@ class ModelRecipeDoc(StrictModel):
 # ------------------------------------------------------------------------- chart templates
 
 
-class ChartTemplateDoc(StrictModel):
-    """A Vega-Lite restyle of a platform plot (D5).
+class ChartTable(NamedTuple):
+    """One table a chart template reads: the dataset ``dataset`` of the stored plot that the
+    plot recipe ``recipe`` made for a model version."""
 
-    ``plot`` is a Vega-Lite spec that reads only the named datasets of ``source_recipe``'s
-    plot (``data: {name: ...}``); the data itself never leaves the stored plot. Optional
-    ``bindings`` fill role/dim placeholders against the model's schema when applied.
+    recipe: UseRef
+    dataset: str
+
+
+_TABLE_NAME: Final = r"[A-Za-z_][A-Za-z0-9_\-]{0,63}"
+"""A dataset name of a plot (:class:`~mapi_spec.plots.PlotSpec` ``datasets``)."""
+
+
+def parse_chart_table(text: str) -> ChartTable:
+    """``"<recipe id>[@<range>]/<table>"`` (``core.fit_vs_actual@^1/points``) as a
+    :class:`ChartTable`. The table is the part after the last ``/`` (a tenant recipe id has
+    slashes of its own)."""
+    ref, sep, dataset = text.strip().rpartition("/")
+    if not sep or not ref or not re.fullmatch(_TABLE_NAME, dataset):
+        raise ValueError(
+            "a table is '<recipe id>/<table>', for example 'core.fit_vs_actual@^1/points'"
+        )
+    return ChartTable(UseRef.parse(ref), dataset)
+
+
+def _chart_table(text: str) -> str:
+    parse_chart_table(text)
+    return text.strip()
+
+
+ChartAlias = Annotated[str, StringConstraints(pattern=rf"^{_TABLE_NAME}$")]
+"""The name a chart template's spec uses for a table it reads (a plot dataset name)."""
+ChartTableRef = Annotated[str, StringConstraints(max_length=400), AfterValidator(_chart_table)]
+
+
+class ChartTemplateDoc(StrictModel):
+    """A chart of the data that a model's plots already carry (D5; v0.22).
+
+    A template starts in one of two ways, never both:
+
+    * ``source_recipe``: it draws the datasets of that one platform plot, under their own
+      names (a restyle of the chart, or another kind of chart from its data);
+    * ``reads`` (v0.22): it is tied to no chart. It names the tables it reads,
+      ``{alias: "<recipe id>[@<range>]/<dataset>"}``, each a dataset of the stored plot a
+      recipe made, and its spec reads them by alias. It applies to every model version that
+      has those plots.
+
+    ``plot`` is the spec. It reads those datasets by name only (Vega-Lite
+    ``data: {name: ...}``, Plotly ``{"$ref": "<dataset>.<column>"}``); the data itself never
+    leaves the stored plots. Optional ``bindings`` fill role/dim placeholders against the
+    model's schema when applied.
     """
 
     api_version: ApiVersion = Field(..., alias="apiVersion")
     kind: Literal["ChartTemplate"]
     metadata: LibraryMetadata
-    source_recipe: UseRef
+    source_recipe: UseRef | None = None
+    reads: dict[ChartAlias, ChartTableRef] | None = Field(
+        None, min_length=1, max_length=MAX_CHART_READS
+    )
     plot: dict[str, JsonValue]
     plot_kind: Literal["vega-lite", "plotly"] = "vega-lite"
     """What ``plot`` is: a Vega-Lite spec (``data: {name: ...}``), or a Plotly figure whose
@@ -370,8 +425,41 @@ class ChartTemplateDoc(StrictModel):
     def _plot_size(cls, v: dict[str, JsonValue]) -> dict[str, JsonValue]:
         size = len(json.dumps(v, separators=(",", ":"), ensure_ascii=False).encode())
         if size > PLOT_SPEC_MAX_BYTES:
-            raise ValueError(f"the Vega-Lite spec is {size} B; the limit is {PLOT_SPEC_MAX_BYTES}")
+            raise ValueError(f"the chart spec is {size} B; the limit is {PLOT_SPEC_MAX_BYTES}")
         return v
+
+    @model_validator(mode="after")
+    def _one_way_to_start(self) -> ChartTemplateDoc:
+        ways = "A chart template starts from a chart type (source_recipe) or reads a model's "
+        if self.source_recipe is None and self.reads is None:
+            # "missing": the loader then points at the absent field, as it did before v0.22
+            raise _at("source_recipe", "missing", ways + "tables (reads). Give one of them.")
+        if self.source_recipe is not None and self.reads is not None:
+            raise _at("reads", "one_of", ways + "tables (reads), not both. Remove one of them.")
+        return self
+
+    def tables(self) -> dict[str, ChartTable]:
+        """The tables the template reads, by alias (empty for a ``source_recipe`` template,
+        which reads every dataset of its one plot under its own name)."""
+        return {alias: parse_chart_table(ref) for alias, ref in (self.reads or {}).items()}
+
+    def recipes(self) -> list[UseRef]:
+        """The plot recipes whose stored plots the template draws on, once each by id: its
+        source recipe, or the recipes of the tables it reads."""
+        if self.source_recipe is not None:
+            return [self.source_recipe]
+        out: dict[str, UseRef] = {}
+        for table in self.tables().values():
+            out.setdefault(table.recipe.id, table.recipe)
+        return list(out.values())
+
+
+def _at(field: str, kind: str, message: str) -> ValidationError:
+    """A validation error of a whole document that points at one of its fields."""
+    error = PydanticCustomError(kind, message)
+    return ValidationError.from_exception_data(
+        "ChartTemplateDoc", [InitErrorDetails(type=error, loc=(field,), input=None)]
+    )
 
 
 # ---------------------------------------------------------------------- workflow templates

@@ -16,12 +16,13 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { PlotSpec } from "@/api/types";
+import { env } from "@/env";
 import { TooltipProvider } from "@/components/ui/overlays";
 import { WorkspaceGate } from "@/features/auth/gate";
 import { createHandlers } from "@/mocks/handlers";
 import { FIXTURE_DOCS } from "@/mocks/library";
 import examplesGen from "@/mocks/plot-examples.gen.json";
-import { MOCK_SESSION_KEY } from "@/mocks/tenancy";
+import { MOCK_SESSION_KEY, mockCsrfToken, PERSONAS } from "@/mocks/tenancy";
 import { LibraryPage } from "@/routes/library";
 import { useAuth } from "@/stores/auth";
 import { useScope } from "@/stores/scope";
@@ -38,7 +39,8 @@ vi.mock("@/features/plots/plot-frame", () => ({
 
 type Json = Record<string, unknown>;
 interface Sent {
-  source_recipe: string;
+  source_recipe?: string;
+  reads?: Record<string, string>;
   plot: Json;
   plot_kind?: string;
   metadata: { title: string };
@@ -333,5 +335,165 @@ describe("a template saved before v0.22", () => {
     // nothing changed by opening it: there is nothing to save
     expect(screen.getByRole("button", { name: "Saved" })).toBeDisabled();
     for (const d of sent()) expect(d.plot).toEqual(FIXTURE_DOCS.chart.plot);
+  }, 20_000);
+});
+
+describe("starting from a model's tables (v0.22)", () => {
+  const layerData = (d: Sent) => (d.plot.layer as { data: Json }[]).map((l) => l.data);
+
+  it("reads two tables under names of its own, layers them, and saves a template tied to no chart", async () => {
+    const user = userEvent.setup();
+    renderPage("/library?tab=charts&new=chart");
+    const how = await screen.findByRole("group", { name: "How to start" }, { timeout: 4000 });
+    expect(within(how).getByRole("button", { name: "From a chart type" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(how).getByRole("button", { name: "From a model's tables" }));
+    expect(screen.getByRole("heading", { name: "Start from a model's tables" })).toBeInTheDocument();
+
+    // the first table: a chart type, one of its tables, and a name for it in the chart
+    const type1 = await screen.findByLabelText("Chart type of table 1");
+    await waitFor(() => expect(within(type1).getByRole("option", { name: /core\.fit_vs_actual/ })).toBeInTheDocument(), { timeout: 4000 });
+    await user.selectOptions(type1, "core.fit_vs_actual");
+    const table1 = screen.getByLabelText("Table 1");
+    await waitFor(() => expect(within(table1).getByRole("option", { name: /^points/ })).toBeInTheDocument(), { timeout: 4000 });
+    await user.selectOptions(table1, "points");
+    expect(screen.getByLabelText("Name of table 1")).toHaveValue("points");
+    let doc = await drawn((d) => expect(d.reads).toEqual({ points: "core.fit_vs_actual@^1/points" }));
+    expect("source_recipe" in doc).toBe(false);
+    expect(doc.plot.data).toEqual({ name: "points" });
+    await waitFor(() => expect(frame().kind).toBe("vega-lite"));
+
+    // a name of the reader's own: the chart reads the table by it
+    const name1 = screen.getByLabelText("Name of table 1");
+    await user.clear(name1);
+    await user.type(name1, "fit");
+    doc = await drawn((d) => expect(d.reads).toEqual({ fit: "core.fit_vs_actual@^1/points" }));
+    expect(doc.plot.data).toEqual({ name: "fit" });
+
+    // a second table, from another chart type (its only table is picked)
+    await user.click(screen.getByRole("button", { name: "Add a table" }));
+    await user.selectOptions(screen.getByLabelText("Chart type of table 2"), "core.ppc_fan");
+    await waitFor(() => expect(screen.getByLabelText("Table 2")).toHaveValue("fan"), { timeout: 4000 });
+    expect(screen.getByLabelText("Name of table 2")).toHaveValue("fan");
+    await drawn((d) => expect(d.reads).toEqual({ fit: "core.fit_vs_actual@^1/points", fan: "core.ppc_fan@^1/fan" }));
+
+    // one chart of the two tables: each layer reads one of them
+    await user.click(within(await starters()).getByRole("button", { name: /^Two tables, layered/ }));
+    doc = await drawn((d) => expect(d.plot.layer).toHaveLength(2));
+    expect(layerData(doc)).toEqual([{ name: "fit" }, { name: "fan" }]);
+    expect(doc.plot.data).toBeUndefined();
+    expect(screen.getByLabelText("Second table")).toHaveValue("fan");
+    await waitFor(() => expect(Object.keys(frame().spec)).toContain("layer"));
+    // the same controls work on it
+    await user.selectOptions(screen.getByLabelText("Change Ink to"), "#c00f2c");
+    doc = await drawn((d) => expect((d.plot.layer as { mark: Json }[])[1]!.mark.color).toBe("#c00f2c"));
+    expect(layerData(doc)).toEqual([{ name: "fit" }, { name: "fan" }]);
+
+    await user.type(screen.getByLabelText("Chart title"), "Fit over the fan");
+    await user.click(screen.getByRole("button", { name: "Save chart template" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/v1/library"))).toBe(true), { timeout: 4000 });
+    const saved = (calls.find((c) => c.method === "POST" && c.path.endsWith("/v1/library"))!.body as { document: Sent }).document;
+    expect(saved.reads).toEqual({ fit: "core.fit_vs_actual@^1/points", fan: "core.ppc_fan@^1/fan" });
+    expect("source_recipe" in saved).toBe(false);
+    expect(layerData(saved)).toEqual([{ name: "fit" }, { name: "fan" }]);
+    expect(saved.metadata.title).toBe("Fit over the fan");
+  }, 40_000);
+
+  it("goes back to a chart type without keeping the tables", async () => {
+    const user = userEvent.setup();
+    renderPage("/library?tab=charts&new=chart");
+    const how = await screen.findByRole("group", { name: "How to start" }, { timeout: 4000 });
+    await user.click(within(how).getByRole("button", { name: "From a model's tables" }));
+    const type1 = await screen.findByLabelText("Chart type of table 1");
+    await waitFor(() => expect(within(type1).getByRole("option", { name: /core\.ppc_fan/ })).toBeInTheDocument(), { timeout: 4000 });
+    await user.selectOptions(type1, "core.ppc_fan");
+    await drawn((d) => expect(d.reads).toEqual({ fan: "core.ppc_fan@^1/fan" }));
+    await user.click(within(how).getByRole("button", { name: "From a chart type" }));
+    await user.selectOptions(await screen.findByLabelText("Chart type"), "core.ppc_fan");
+    const doc = await drawn((d) => expect(d.plot).toEqual(FAN.spec));
+    expect(doc.source_recipe).toBe("core.ppc_fan@^1");
+    expect("reads" in doc).toBe(false);
+  }, 30_000);
+});
+
+describe("a saved template that reads tables (v0.22)", () => {
+  it("opens with its tables, previews as it was saved and has nothing to save", async () => {
+    const document = {
+      apiVersion: "mapi/v1",
+      kind: "ChartTemplate",
+      metadata: { name: "band-and-fit", title: "Band and fit", summary: "", tags: [] },
+      reads: { band: "core.ppc_fan@^1/fan", fit: "core.fit_vs_actual/points" },
+      plot: { layer: [{ data: { name: "band" }, mark: "line" }, { data: { name: "fit" }, mark: "point" }] },
+    };
+    localStorage.setItem(MOCK_SESSION_KEY, "ana");
+    const made = await fetch(`${env.apiBase}/v1/library`, {
+      method: "POST",
+      headers: { "X-Mapi-Project": "acme/growth", "X-CSRF-Token": mockCsrfToken(PERSONAS.ana!), "Content-Type": "application/json" },
+      body: JSON.stringify({ document, scope: "project" }),
+    });
+    expect(made.status).toBe(201);
+    calls.length = 0;
+
+    const user = userEvent.setup();
+    renderPage("/library?tab=charts");
+    await user.click(await screen.findByRole("button", { name: "Open Band and fit" }, { timeout: 8000 }));
+    const doc = await drawn((d) => expect(d.plot).toEqual(document.plot));
+    expect(doc.reads).toEqual(document.reads);
+    expect("source_recipe" in doc).toBe(false);
+    for (const d of sent()) expect(d.reads).toEqual(document.reads);
+    // the tables it reads are in the picker, as it names them (a range it did not give stays out)
+    expect(within(screen.getByRole("group", { name: "How to start" })).getByRole("button", { name: "From a model's tables" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Chart type of table 1")).toHaveValue("core.ppc_fan");
+    expect(screen.getByLabelText("Name of table 1")).toHaveValue("band");
+    expect(screen.getByLabelText("Chart type of table 2")).toHaveValue("core.fit_vs_actual");
+    await waitFor(() => expect(screen.getByLabelText("Table 2")).toHaveValue("points"), { timeout: 4000 });
+    expect(screen.getByLabelText("Name of table 2")).toHaveValue("fit");
+    expect(screen.getByRole("button", { name: "Saved" })).toBeDisabled();
+  }, 30_000);
+});
+
+describe("chart size and the columns warning (v0.22)", () => {
+  it("sets the height of a Plotly chart and of each small chart of a Vega-Lite one", async () => {
+    const user = userEvent.setup();
+    renderPage("/library?tab=charts&new=chart&source=sci.vector_field");
+    await drawn((d) => expect(d.plot).toEqual(VECTOR.spec));
+    const theirs = VECTOR.spec as { data: Json[]; layout: Record<string, unknown> };
+    expect(screen.getByLabelText("Chart height")).toHaveAttribute("placeholder", "330");
+    await user.type(screen.getByLabelText("Chart height"), "500");
+    await user.type(screen.getByLabelText("Chart width"), "640");
+    const doc = await drawn((d) => expect(d.plot.layout).toMatchObject({ height: 500, width: 640 }));
+    expect(doc.plot.data).toEqual(theirs.data);
+    expect((doc.plot.layout as Record<string, unknown>).xaxis).toEqual(theirs.layout.xaxis);
+  }, 30_000);
+
+  it("sizes each small chart of small multiples", async () => {
+    const user = userEvent.setup();
+    renderPage("/library?tab=charts&new=chart&source=core.ppc_fan");
+    await drawn((d) => expect(d.plot).toEqual(FAN.spec));
+    await user.type(screen.getByLabelText("Chart height"), "120");
+    const doc = await drawn((d) => expect((d.plot.spec as Json).height).toBe(120));
+    expect(doc.plot.height).toBeUndefined();
+    expect((doc.plot.spec as Json).layer).toEqual((FAN.spec.spec as Json).layer);
+  }, 30_000);
+
+  it("does not tell the reader that the columns are not known: the builder shows them", async () => {
+    const issue = (pointer: string, message: string) => ({ code: "LIBRARY_INVALID", severity: "warning", pointer, message });
+    server.use(
+      http.post("*/v1/library:validate", () =>
+        HttpResponse.json({
+          valid: true,
+          compiled: null,
+          issues: [
+            issue("/source_recipe", "The columns of this recipe are not known. Only the dataset names are checked."),
+            issue("/reads", "The columns of these tables are not known. Only the table names are checked."),
+            issue("/caption_plain", "The caption is long for a small screen."),
+          ],
+        }),
+      ),
+    );
+    renderPage("/library?tab=charts&new=chart&source=core.ppc_fan");
+    await drawn((d) => expect(d.plot).toEqual(FAN.spec));
+    const found = await screen.findByRole("region", { name: "What the check found" }, { timeout: 4000 });
+    expect(within(found).getByText("The caption is long for a small screen.")).toBeInTheDocument();
+    expect(screen.queryByText(/columns of .* are not known/)).not.toBeInTheDocument();
   }, 20_000);
 });

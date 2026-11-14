@@ -268,8 +268,20 @@ export interface PrepPresetDoc extends DocBase<"PrepPreset"> {
 /** What a chart template's `plot` is (the server's `plot_kind`; left out, it is Vega-Lite). */
 export type ChartPlotKind = "vega-lite" | "plotly";
 
+/** A table name a chart can use (a plot dataset name; the server's `ChartAlias`). */
+const CHART_ALIAS_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+/** Most tables a chart template may read (the server's `MAX_CHART_READS`). */
+export const CHART_READS_MAX = 8;
+
+/**
+ * A chart template starts in one of two ways, never both: from a chart type (`source_recipe`:
+ * it draws that chart's datasets under their own names), or from a model's tables (`reads`,
+ * v0.22: it is tied to no chart, and names each table it reads,
+ * `{alias: "<recipe id>[@<range>]/<dataset>"}`).
+ */
 export interface ChartTemplateDoc extends DocBase<"ChartTemplate"> {
-  source_recipe: string;
+  source_recipe?: string;
+  reads?: Record<string, string>;
   plot: JsonObject;
   plot_kind?: ChartPlotKind;
   bindings?: JsonObject | null;
@@ -324,7 +336,7 @@ export function isPrepPresetDoc(v: unknown): v is PrepPresetDoc {
 }
 
 export function isChartTemplateDoc(v: unknown): v is ChartTemplateDoc {
-  return hasBase(v, "ChartTemplate") && typeof v.source_recipe === "string" && isObject(v.plot);
+  return hasBase(v, "ChartTemplate") && (typeof v.source_recipe === "string" || isObject(v.reads)) && isObject(v.plot);
 }
 
 export function isWorkflowTemplateDoc(v: unknown): v is WorkflowTemplateDoc {
@@ -366,9 +378,48 @@ export function splitUseRef(ref: string): [string, string | null] {
   return at < 0 ? [ref, null] : [ref.slice(0, at), ref.slice(at + 1)];
 }
 
-/** A chart template the server can preview: it names a chart type and has a spec. */
-export function chartPreviewable(doc: { source_recipe: string; plot?: object | null }): boolean {
-  return Boolean(splitUseRef(doc.source_recipe)[0]) && Object.keys(doc.plot ?? {}).length > 0;
+/** One table a chart template reads: the dataset `dataset` of the chart type `recipe`, as `alias` in the chart. */
+export interface ChartTable {
+  alias: string;
+  /** The chart type as the document names it (`"core.ppc_fan@^1"`). */
+  ref: string;
+  /** Its id (`"core.ppc_fan"`). */
+  recipe: string;
+  dataset: string;
+}
+
+/** `"core.ppc_fan@^1"`, `"fan"` → `"core.ppc_fan@^1/fan"` (a value of `reads`). */
+export function chartTableRef(recipeRef: string, dataset: string): string {
+  return `${recipeRef}/${dataset}`;
+}
+
+export function validChartAlias(alias: string): boolean {
+  return CHART_ALIAS_RE.test(alias);
+}
+
+/** The tables a chart template reads (none for one that starts from a chart type). Entries that are not `<recipe>/<table>` are left out. */
+export function chartTables(doc: { reads?: unknown }): ChartTable[] {
+  if (!isObject(doc.reads)) return [];
+  const out: ChartTable[] = [];
+  for (const [alias, value] of Object.entries(doc.reads)) {
+    // a tenant recipe id has slashes of its own: the table is what follows the last one
+    const cut = typeof value === "string" ? value.lastIndexOf("/") : -1;
+    if (typeof value !== "string" || cut <= 0 || cut === value.length - 1) continue;
+    const ref = value.slice(0, cut);
+    out.push({ alias, ref, recipe: splitUseRef(ref)[0], dataset: value.slice(cut + 1) });
+  }
+  return out;
+}
+
+/** The ids of the chart types whose stored plots a template draws on: its source, or the ones it reads tables of (each once). */
+export function chartRecipes(doc: { source_recipe?: unknown; reads?: unknown }): string[] {
+  if (typeof doc.source_recipe === "string") return [splitUseRef(doc.source_recipe)[0]].filter(Boolean);
+  return [...new Set(chartTables(doc).map((t) => t.recipe))];
+}
+
+/** A chart template the server can preview: it names a chart type (or reads a table) and has a spec. */
+export function chartPreviewable(doc: { source_recipe?: string; reads?: unknown; plot?: object | null }): boolean {
+  return chartRecipes(doc).length > 0 && Object.keys(doc.plot ?? {}).length > 0;
 }
 
 /** The kind of a chart template's spec: Vega-Lite unless the document says Plotly. */

@@ -1297,3 +1297,39 @@ def test_column_drivers_compile_as_before(catalog: Catalog) -> None:
     panel = compile_model_recipe(_doc(STORE_SALES), catalog, schema=PANEL)
     assert [s.id for s in panel.pipeline] == ["shape_long", "t0_log1p", "t1_standardize"]
     assert panel.pipeline[0].with_["vars"] == ["y", "price", "promo", "footfall"]
+
+
+def test_a_chart_that_reads_tables_draws_every_recipe_it_reads(catalog: Catalog) -> None:
+    """A chart template tied to no chart (v0.22 ``reads``) needs the stored plot of each
+    recipe it reads: a recipe that lists it draws them all, each once."""
+    tables = {
+        "apiVersion": "mapi/v1",
+        "kind": "ChartTemplate",
+        "metadata": {"name": "fit-and-residuals", "title": "Fit and residuals"},
+        "reads": {
+            "fit": "core.fit_vs_actual@^1/points",
+            "line": "core.fit_vs_actual@^1/identity",
+            "residuals": "core.residuals_over_time/residuals",
+            "gone": "acme.not_installed@^3/rows",
+        },
+        "plot": {"data": {"name": "fit"}, "mark": "point"},
+    }
+
+    def resolver(ref: LibraryRef, kind: LibraryKind) -> LibraryDoc | None:
+        return parse_library_doc(tables) if kind == "chart_template" else None
+
+    raw = {**STORE_SALES, "charts": [{"item": CHART_ITEM}]}
+    c = compile_model_recipe(_doc(raw), catalog, resolve=resolver, schema=PANEL)
+    assert c.ok, _errors(c)
+    # the listed plot stays first; a recipe the catalog lacks is not asked for
+    assert [str(p) for p in c.outputs.plots] == [
+        "core.ppc",
+        "core.fit_vs_actual@^1",
+        "core.residuals_over_time",
+    ]
+    # a recipe that is already drawn is not added again
+    bare = {k: v for k, v in STORE_SALES.items() if k != "plots"}
+    c = compile_model_recipe(
+        _doc({**bare, "charts": [{"item": CHART_ITEM}]}), catalog, resolve=resolver
+    )
+    assert [str(p) for p in c.outputs.plots] == [*DECLARATIVE_PLOTS, "core.residuals_over_time"]

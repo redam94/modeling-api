@@ -5,10 +5,12 @@ import { FIXTURE_DOCS, SAMPLE_SEED_DOCS } from "@/mocks/library";
 
 import { chartStarters, columnsOf, simpleSpec } from "./chart-starters";
 import {
+  chartAlias,
   fillPrepSlots,
   identifier,
   DRIVER_SOURCE_OPTIONS,
   moveItem,
+  newChartTemplate,
   newMadeTerm,
   newModelRecipe,
   newTerm,
@@ -21,10 +23,12 @@ import {
   summarizeModelRecipe,
   termSource,
   tidyDoc,
+  withChartReads,
+  withChartSource,
 } from "./doc";
 import { docToYaml, yamlToDoc } from "./doc-yaml";
 import { LIBRARY_TABS, libraryHref, validateLibrarySearch } from "./search";
-import { datasetNamesOf, docOfKind, isModelRecipeDoc } from "./types";
+import { chartPreviewable, chartRecipes, chartTableRef, chartTables, datasetNamesOf, docOfKind, isChartTemplateDoc, isModelRecipeDoc, validChartAlias } from "./types";
 
 describe("builder ↔ YAML round trip", () => {
   it.each([
@@ -239,4 +243,57 @@ describe("search params", () => {
     expect(libraryHref({ tab: "charts", new: "chart" })).toBe("/library?tab=charts&new=chart");
   });
 
+});
+
+describe("chart templates that read a model's tables (v0.22)", () => {
+  const tables = withChartReads(newChartTemplate("core.ppc_fan@^1", { data: { name: "fan" }, mark: "line" }, "Fit and fan"), { fit: "core.fit_vs_actual@^1/points", fan: "core.ppc_fan/fan" });
+
+  it("has tables in place of a source chart, and the other way round", () => {
+    expect(tables.reads).toEqual({ fit: "core.fit_vs_actual@^1/points", fan: "core.ppc_fan/fan" });
+    expect("source_recipe" in tables).toBe(false);
+    expect(isChartTemplateDoc(tables)).toBe(true);
+    const back = withChartSource(tables, "core.ppc_fan@^1");
+    expect(back.source_recipe).toBe("core.ppc_fan@^1");
+    expect("reads" in back).toBe(false);
+    // a document with neither is not a chart template
+    const { reads: _reads, ...neither } = tables;
+    expect(isChartTemplateDoc(neither)).toBe(false);
+  });
+
+  it("names the tables and the chart types it reads", () => {
+    expect(chartTables(tables)).toEqual([
+      { alias: "fit", ref: "core.fit_vs_actual@^1", recipe: "core.fit_vs_actual", dataset: "points" },
+      { alias: "fan", ref: "core.ppc_fan", recipe: "core.ppc_fan", dataset: "fan" },
+    ]);
+    expect(chartRecipes(tables)).toEqual(["core.fit_vs_actual", "core.ppc_fan"]);
+    // a tenant recipe id has slashes of its own: the table is what follows the last one
+    expect(chartTables({ reads: { rows: "t/acme/acme.weekly@^1/rows", bad: "no-slash", worse: 3 } })).toEqual([{ alias: "rows", ref: "t/acme/acme.weekly@^1", recipe: "t/acme/acme.weekly", dataset: "rows" }]);
+    expect(chartRecipes(FIXTURE_DOCS.chart)).toEqual(["core.ppc_fan"]);
+    expect(chartTables(FIXTURE_DOCS.chart)).toEqual([]);
+    expect(chartTableRef("core.ppc_fan@^1", "fan")).toBe("core.ppc_fan@^1/fan");
+  });
+
+  it("is previewable once it reads a table and has a spec", () => {
+    expect(chartPreviewable(tables)).toBe(true);
+    expect(chartPreviewable(withChartReads(tables, {}))).toBe(false);
+    expect(chartPreviewable({ ...tables, plot: {} })).toBe(false);
+    expect(chartPreviewable(FIXTURE_DOCS.chart)).toBe(true);
+    expect(chartPreviewable(newChartTemplate("", { mark: "line" }))).toBe(false);
+  });
+
+  it("gives each table a name the chart can use, once", () => {
+    expect(chartAlias("points", [])).toBe("points");
+    expect(chartAlias("points", ["points"])).toBe("points_2");
+    expect(chartAlias("points", ["points", "points_2"])).toBe("points_3");
+    expect(chartAlias("9 lives!", [])).toBe("t_9_lives_");
+    expect(validChartAlias("fit")).toBe(true);
+    expect(validChartAlias("my table")).toBe(false);
+    expect(validChartAlias("")).toBe(false);
+  });
+
+  it("keeps the YAML of a tables template as it is saved", () => {
+    const tidy = tidyDoc(tables);
+    expect(parse(docToYaml(tidy))).toEqual(tidy);
+    expect(Object.keys(tidy)).toContain("reads");
+  });
 });

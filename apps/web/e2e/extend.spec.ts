@@ -146,6 +146,35 @@ test("a chart template draws a live preview from the chart type's example", asyn
   await expect(preview.locator("iframe")).toBeVisible();
 });
 
+test("a chart template reads two of a model's tables and layers them", async ({ page }) => {
+  const previews: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/v1/library/charts:preview")) previews.push(r.postData() ?? "");
+  });
+  await page.goto("/library?tab=charts&new=chart");
+  await page.getByRole("group", { name: "How to start" }).getByRole("button", { name: "From a model's tables" }).click();
+  await expect(page.getByRole("heading", { name: "Start from a model's tables" })).toBeVisible();
+  await page.getByLabel("Chart type of table 1").selectOption("core.ppc_fan");
+  // the fan has one table: it is picked, and named after itself
+  await expect(page.getByLabel("Table 1", { exact: true })).toHaveValue("fan", { timeout: 10_000 });
+  await expect(page.getByLabel("Name of table 1")).toHaveValue("fan");
+  await page.getByRole("button", { name: "Add a table" }).click();
+  await page.getByLabel("Chart type of table 2").selectOption("core.fit_vs_actual");
+  await expect(page.getByLabel("Table 2", { exact: true })).not.toHaveValue("", { timeout: 10_000 });
+  await page.getByLabel("Table 2", { exact: true }).selectOption("points");
+  await page.getByLabel("Name of table 2").fill("fit");
+  await page.getByRole("group", { name: "Starting points" }).getByRole("button", { name: /^Two tables, layered/ }).click();
+  const preview = page.getByTestId("chart-preview");
+  await expect(preview.locator("iframe")).toBeVisible({ timeout: 10_000 });
+  // the template is tied to no chart type: it names its tables, and each layer reads one
+  await expect
+    .poll(() => {
+      const last = JSON.parse(previews.at(-1) ?? "{}") as { document?: { source_recipe?: string; reads?: Record<string, string>; plot?: { layer?: { data: { name: string } }[] } } };
+      return [last.document?.source_recipe, last.document?.reads, last.document?.plot?.layer?.map((l) => l.data.name)];
+    })
+    .toEqual([undefined, { fan: "core.ppc_fan@^1/fan", fit: "core.fit_vs_actual@^1/points" }, ["fan", "fit"]]);
+});
+
 test("a workflow saved as a team template is started from the gallery", async ({ page }) => {
   await page.goto(`/workflows/${WORKFLOW}`);
   const save = page.getByRole("button", { name: "Save as team template" });

@@ -66,11 +66,11 @@ def settings(settings: Settings, tmp_path: Path) -> Settings:
     return settings.model_copy(update={"profile": Profile.MULTI_TENANT, "catalog_path": path})
 
 
-async def _with_examples(ctx: ServerContext, source: str = SOURCE) -> None:
-    """Store the source recipe's example with the catalog (as a describe run does)."""
-    example = _example(source)
-    assert example.provenance.recipe is not None
-    examples = PlotExamples(plots={example.provenance.recipe: example})
+async def _with_examples(ctx: ServerContext, *sources: str) -> None:
+    """Store the recipes' examples with the catalog (as a describe run does)."""
+    found = [_example(source) for source in sources or (SOURCE,)]
+    assert all(example.provenance.recipe is not None for example in found)
+    examples = PlotExamples(plots={str(example.provenance.recipe): example for example in found})
     async with ctx.db.session() as s:
         await s.execute(
             update(m.Catalog)
@@ -380,3 +380,159 @@ async def test_apply_draws_a_plotly_template_on_a_stored_plot(
     r = await ed.post(f"{URL}/{item.id}:use", json=body)
     assert r.status_code == 422 and r.json()["code"] == "LIBRARY_INVALID"
     assert r.json()["errors"][0]["pointer"] == "/plot/data/0/z"
+
+
+# ------------------------------------------- v0.22: templates that read a model's tables
+
+RESIDUALS = "core.residuals_over_time"
+TABLES: dict[str, Any] = {
+    "apiVersion": "mapi/v1",
+    "kind": "ChartTemplate",
+    "metadata": {"name": "actuals-over-residuals", "title": "Actual values over the residuals"},
+    "reads": {"fit": f"{SOURCE}@^1/points", "res": f"{RESIDUALS}/residuals"},
+    "plot": {
+        "layer": [
+            {
+                "data": {"name": "res"},
+                "mark": {"type": "bar", "opacity": 0.3},
+                "encoding": {
+                    "x": {"field": "x", "type": "temporal"},
+                    "y": {"field": "residual", "type": "quantitative"},
+                },
+            },
+            {
+                "data": {"name": "fit"},
+                "mark": "point",
+                "encoding": {
+                    "x": {"field": "x", "type": "temporal"},
+                    "y": {"field": "observed", "type": "quantitative"},
+                },
+            },
+        ]
+    },
+}
+
+
+async def test_preview_draws_a_tables_template_on_the_examples_it_reads(
+    ctx: ServerContext, client: httpx.AsyncClient
+) -> None:
+    ed = await _editor(ctx, client)
+    await _with_examples(ctx, SOURCE, RESIDUALS)
+    out = await _preview(ed, TABLES)
+    assert out.plot is not None, out.issues
+    plot = out.plot
+    assert (plot.id, plot.kind) == ("lib.actuals-over-residuals", "vega-lite")
+    assert plot.provenance.author == "library-preview" and plot.provenance.recipe is None
+    assert not embeddable("model_plot", plot.provenance.source, plot.provenance.recipe or "")
+    # each alias is that one inline dataset of its recipe's example, byte for byte
+    assert {k: v.model_dump() for k, v in plot.datasets.items()} == {
+        "fit": _example(SOURCE).datasets["points"].model_dump(),
+        "res": _example(RESIDUALS).datasets["residuals"].model_dump(),
+    }
+    assert [i for i in out.issues if i.severity != "info"] == []
+
+    # the same checks as for every template: problems are issues, with no plot
+    wrong = copy.deepcopy(TABLES)
+    wrong["plot"]["layer"][1]["data"] = {"name": "points"}  # the plot's name, not the alias
+    out = await _preview(ed, wrong)
+    assert out.plot is None
+    assert [(i.pointer, i.severity) for i in out.issues] == [("/plot/layer/1/data/name", "error")]
+    no_table = {**TABLES, "reads": {**TABLES["reads"], "res": f"{RESIDUALS}/bands"}}
+    out = await _preview(ed, no_table)
+    assert out.plot is None and [i.pointer for i in out.issues] == ["/reads/res"]
+
+    # a recipe the catalog lacks, at the entry that names it
+    gone = {**TABLES, "reads": {**TABLES["reads"], "res": "acme.fan@^1/fan"}}
+    r = await ed.post(PREVIEW, json={"document": gone})
+    assert r.status_code == 409 and r.json()["code"] == "EXTENSION_UNAVAILABLE"
+    assert r.json()["errors"][0]["pointer"] == "/reads/res"
+    # a document with both ways to start is not a chart template
+    r = await ed.post(PREVIEW, json={"document": {**TABLES, "source_recipe": f"{SOURCE}@^1"}})
+    assert r.status_code == 422 and r.json()["errors"][0]["pointer"] == "/reads"
+
+
+async def test_preview_of_a_tables_template_needs_every_example(
+    ctx: ServerContext, client: httpx.AsyncClient
+) -> None:
+    ed = await _editor(ctx, client)
+    await _with_examples(ctx, SOURCE)  # no example of the residuals
+    r = await ed.post(PREVIEW, json={"document": TABLES})
+    assert r.status_code == 409 and r.json()["code"] == "EXTENSION_UNAVAILABLE"
+    assert r.json()["errors"][0]["pointer"] == "/reads/res"
+    # saving still works: the template is checked when it is applied (a warning)
+    r = await ed.post(URL, json={"document": TABLES})
+    assert r.status_code == 201, r.text
+    rev = (await ed.get(f"{URL}/{r.json()['id']}/revisions/1")).json()
+    assert rev["valid"] is True
+    assert [(i["severity"], i["pointer"]) for i in rev["issues"]] == [("warning", "/reads/res")]
+
+
+def _stored_row(model: dict[str, Any], sc: Any, recipe: str) -> m.Plot:
+    stored = _example(recipe).model_dump(mode="json", by_alias=True)
+    stored["datasets"] = {
+        name: {"kind": "data_ref", "path": f"ui/plotdata/{recipe}/{name}.arrow"}
+        for name in stored["datasets"]
+    }
+    return m.Plot(
+        model_version_id=model["mv_id"], plot_id=recipe, tenant_id=sc.tenant_id,
+        project_id=sc.project_id, title=recipe, kind="vega-lite", persona="both",
+        recipe=f"{recipe}@1.0.0", caption_plain=None, spec=stored,
+    )  # fmt: skip
+
+
+async def test_apply_reads_the_tables_of_a_versions_stored_plots(
+    ctx: ServerContext, client: httpx.AsyncClient
+) -> None:
+    ed = await _editor(ctx, client)
+    await _with_examples(ctx, SOURCE, RESIDUALS)
+    model = await model_with_plots(ctx)
+    async with ctx.db.session() as s:
+        s.add(_stored_row(model, ctx.scope, SOURCE))
+
+    r = await ed.post(URL, json={"document": TABLES})
+    assert r.status_code == 201, r.text
+    item = LibraryItem.model_validate(r.json())
+    revision = (await ed.get(f"{URL}/{item.id}/revisions/1")).json()
+    assert revision["valid"] is True and "source_recipe" not in revision["document"]
+    assert revision["document"]["reads"] == TABLES["reads"]
+    body = {"model_id": model["model_id"], "model_version": model["version"]}
+
+    # the version has the fit plot but no residuals plot: refused at the table that cannot be read
+    r = await ed.post(f"{URL}/{item.id}:use", json=body)
+    assert r.status_code == 422 and r.json()["code"] == "LIBRARY_INVALID"
+    errors = r.json()["errors"]
+    assert [(e["pointer"], e["code"]) for e in errors] == [("/reads/res", "LIBRARY_INVALID")]
+    assert errors[0]["message"] == (
+        "This model version has no chart made by 'core.residuals_over_time', "
+        "so the table 'residuals' cannot be read."
+    )
+
+    async with ctx.db.session() as s:
+        s.add(_stored_row(model, ctx.scope, RESIDUALS))
+    r = await ed.post(f"{URL}/{item.id}:use", json=body)
+    assert r.status_code == 200, r.text
+    plot = LibraryUseResult.model_validate(r.json()).plot
+    assert plot is not None
+    assert (plot.id, plot.kind) == ("lib.actuals-over-residuals", "vega-lite")
+    assert plot.provenance.author == f"{item.id}-r1" and plot.provenance.recipe is None
+    assert not embeddable("model_plot", plot.provenance.source, "")
+    # one dataset reference of each stored plot, under its alias; the fit's other dataset
+    # (identity) does not come along, and nothing is decoded
+    assert {k: (v.kind, getattr(v, "path", None)) for k, v in plot.datasets.items()} == {
+        "fit": ("data_ref", f"ui/plotdata/{SOURCE}/points.arrow"),
+        "res": ("data_ref", f"ui/plotdata/{RESIDUALS}/residuals.arrow"),
+    }
+
+    # a table the stored plot does not have
+    other = copy.deepcopy(TABLES)
+    other["metadata"]["name"] = "no-such-table"
+    other["reads"]["res"] = f"{RESIDUALS}/bands"
+    other["plot"]["layer"] = other["plot"]["layer"][1:]
+    r = await ed.post(URL, json={"document": other})
+    assert r.status_code == 201, r.text
+    bad = r.json()["id"]
+    rev = (await ed.get(f"{URL}/{bad}/revisions/1")).json()
+    assert rev["valid"] is False and rev["issues"][0]["pointer"] == "/reads/res"
+    r = await ed.post(f"{URL}/{bad}:use", json=body)
+    assert r.status_code == 422 and r.json()["errors"][0]["pointer"] == "/reads/res"
+    assert "has no table 'bands'" in r.json()["errors"][0]["message"]

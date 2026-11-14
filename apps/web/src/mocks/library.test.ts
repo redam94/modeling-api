@@ -205,6 +205,39 @@ describe("library validate, use and chart preview (mock)", () => {
     expect(c.data.plot?.id).toBe("lib.fit-with-band");
   });
 
+  it("previews a chart template that reads tables on the examples of the chart types it reads (v0.22)", async () => {
+    type Preview = { plot: PlotSpec | null; issues: { pointer?: string; message: string }[] };
+    const { source_recipe: _source, ...rest } = structuredClone(FIXTURE_DOCS.chart);
+    const tables = { ...rest, reads: { band: "core.ppc_fan@^1/fan", fit: "core.fit_vs_actual/points" }, plot: { layer: [{ data: { name: "band" }, mark: "line" }, { data: { name: "fit" }, mark: "point" }] } };
+    const ok = await call<Preview>("ana", "POST", "/v1/library/charts:preview", { document: tables });
+    expect(ok.data.issues).toEqual([]);
+    // each table under its name, and nothing else of those charts
+    expect(Object.keys(ok.data.plot?.datasets ?? {})).toEqual(["band", "fit"]);
+    expect(ok.data.plot?.kind).toBe("vega-lite");
+    expect(ok.data.plot?.provenance.author).toBe("lib_preview");
+    // the chart reads its tables by their names, not by the names the chart types use
+    const byOwnName = { ...tables, plot: { data: { name: "fan" }, mark: "line" } };
+    expect((await call<Preview>("ana", "POST", "/v1/library/charts:preview", { document: byOwnName })).data).toMatchObject({ plot: null, issues: [{ pointer: "/plot" }] });
+    // a table the chart type does not have, a chart type that is not there, and both ways to start
+    const refusals: [Record<string, unknown>, string][] = [
+      [{ ...tables, reads: { band: "core.ppc_fan/nope" } }, "/reads/band"],
+      [{ ...tables, reads: { band: "acme.fan/fan" } }, "/reads/band"],
+      [{ ...tables, reads: {} }, "/reads"],
+      [{ ...tables, source_recipe: "core.ppc_fan@^1" }, "/reads"],
+    ];
+    for (const [document, pointer] of refusals) {
+      const r = await call<Preview>("ana", "POST", "/v1/library/charts:preview", { document });
+      expect(r.data.plot, pointer).toBeNull();
+      expect(r.data.issues.map((i) => i.pointer), JSON.stringify(document.reads)).toContain(pointer);
+    }
+    // it saves, and is applied on a model version like every chart template
+    const made = await call<LibraryItem>("ana", "POST", "/v1/library", { document: { ...tables, metadata: { ...tables.metadata, name: "band-and-fit" } }, scope: "project" });
+    expect(made.status).toBe(201);
+    const used = await call<LibraryUseResult>("ana", "POST", `/v1/library/${made.data.id}:use`, { model_id: "mdl_01jaf3c1d2e3f4g5h6j7k8m9n0", model_version: 1 });
+    expect(Object.keys(used.data.plot?.datasets ?? {})).toEqual(["band", "fit"]);
+    expect(used.data.plot?.provenance.author).toBe(`${made.data.id}-r1`);
+  });
+
   it("previews a chart template on the recipe's example and refuses unknown datasets and URLs", async () => {
     const ok = await call<{ plot: PlotSpec | null; issues: unknown[] }>("ana", "POST", "/v1/library/charts:preview", { document: FIXTURE_DOCS.chart });
     expect(ok.status).toBe(200);

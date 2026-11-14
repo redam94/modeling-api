@@ -12,7 +12,7 @@
  */
 import type { JsonObject, JsonValue, PlotDatasets, Row } from "@mapi/plot-sandbox/protocol";
 
-import { COLOUR_SCALES, isObject, mapStrings, paletteColours, plotlyColumnTitles, plotlyDatasetNames, plotlyTargets, restylePlotly, WEIGHT_FACTOR } from "./chart-plotly";
+import { chartSize, COLOUR_SCALES, isObject, mapStrings, paletteColours, plotlyColumnTitles, plotlyDatasetNames, plotlyTargets, restylePlotly, SIZE_MAX, SIZE_MIN, WEIGHT_FACTOR } from "./chart-plotly";
 import { datasetNamesOf, type ChartPlotKind } from "./types";
 
 export type ColumnType = "temporal" | "quantitative" | "nominal";
@@ -88,6 +88,32 @@ export function countedColumnsOf(datasets: PlotDatasets): DatasetColumns[] {
   return columnsOf(datasets).map((ds) => ({ ...ds, columns: ds.columns.map((c) => ({ ...c, distinct: distinctOf(datasets[ds.name] ?? [], c.name) })) }));
 }
 
+/** A table a chart template reads, with the example of the chart type it comes from (when it is known). */
+export interface ReadTable {
+  alias: string;
+  dataset: string;
+  example: { kind: ChartPlotKind; spec: JsonObject; datasets: PlotDatasets } | null;
+}
+
+/**
+ * The columns of the tables a template reads, each table under the name the template gives
+ * it, and the readable names the chart types' own pictures give those columns. A table whose
+ * example is not known (or lacks it) is left out.
+ */
+export function tableColumns(tables: readonly ReadTable[]): { datasets: DatasetColumns[]; titles: ColumnTitles } {
+  const datasets: DatasetColumns[] = [];
+  const titles = new Map<string, string>();
+  for (const t of tables) {
+    const rows = t.example?.datasets[t.dataset];
+    if (!t.example || !rows) continue;
+    datasets.push(...countedColumnsOf({ [t.alias]: rows }));
+    for (const [key, title] of columnTitles(t.example.kind, t.example.spec)) {
+      if (key.startsWith(`${t.dataset}.`)) titles.set(`${t.alias}.${key.slice(t.dataset.length + 1)}`, title);
+    }
+  }
+  return { datasets, titles };
+}
+
 // ------------------------------------------------------------------------------ simple charts
 
 export type Mark = "line" | "area" | "bar" | "point" | "histogram" | "boxplot" | "heatmap" | "stacked";
@@ -119,16 +145,26 @@ export interface SimpleChart {
   bandHi: string;
   /** A second layer of dots (actual values), or "". */
   dots: string;
+  /** A layer drawn on top from another table (a chart that reads several tables, v0.22). */
+  overlay?: Overlay | undefined;
 }
 
-export type SimpleField = "x" | "y" | "color" | "facet" | "bandLo" | "bandHi" | "dots";
+/** A layer of a second table over the chart: a line or dots of one of its columns. */
+export interface Overlay {
+  dataset: string;
+  mark: "line" | "point";
+  x: string;
+  y: string;
+}
+
+export type SimpleField = "x" | "y" | "color" | "facet" | "bandLo" | "bandHi" | "dots" | "overlay";
 
 export const EMPTY_CHART: SimpleChart = { dataset: "", mark: "line", x: "", y: "", color: "", facet: "", bandLo: "", bandHi: "", dots: "" };
 
 /** Whether a kind of chart uses a picker (a histogram counts one column, so it has no "up"). */
 export function usesField(mark: Mark, field: SimpleField): boolean {
   if (field === "y") return mark !== "histogram";
-  if (field === "bandLo" || field === "bandHi" || field === "dots") return BASIC.has(mark);
+  if (field === "bandLo" || field === "bandHi" || field === "dots" || field === "overlay") return BASIC.has(mark);
   return true;
 }
 
@@ -149,6 +185,8 @@ export const SWATCHES: { name: string; label: string; value: string }[] = [
 ];
 
 const ESTIMATE = SWATCHES[0]!.value;
+/** The colour of a second table's layer: ink, so it stands apart from the first table's blue. */
+const OBSERVED = SWATCHES[1]!.value;
 
 /** `"dataset.column"` → the readable name the chart type's own picture gives the column. */
 export type ColumnTitles = ReadonlyMap<string, string>;
@@ -204,6 +242,15 @@ export function simpleSpec(chart: SimpleChart, datasets: readonly DatasetColumns
     if (chart.y && x) layers.push({ mark: chart.mark === "point" ? mark("point", { filled: true }) : mark(chart.mark), encoding: { x, y: enc(chart.y), ...colour } });
     if (chart.dots && x) {
       layers.push({ mark: { type: "point", size: 14, filled: true }, encoding: { x, y: enc(chart.dots) } });
+    }
+    // A second table: each layer then names the table it reads (small multiples split one
+    // table, so they have no place for a second).
+    const over = chart.overlay;
+    if (over?.dataset && over.x && over.y && layers.length && !chart.facet) {
+      const other = datasets.find((d) => d.name === over.dataset);
+      const of = (field: string): JsonObject => ({ field, type: typeIn(other, field), title: titleOf(titles, over.dataset, field) ?? null });
+      const top: JsonObject = { data: { name: over.dataset }, mark: over.mark === "point" ? { type: "point", filled: true, color: OBSERVED } : { type: "line", color: OBSERVED }, encoding: { x: of(over.x), y: of(over.y) } };
+      return { width: 560, height: 260, layer: [...layers.map((l) => ({ data: { name: chart.dataset }, ...l })), top] };
     }
   }
   const inner: JsonObject = layers.length === 1 ? { ...layers[0]! } : { layer: layers };
@@ -267,7 +314,7 @@ export interface Starter {
 }
 
 /** At most this many starting points are offered (a chart type can have dozens of datasets). */
-const STARTERS_MAX = 12;
+export const STARTERS_MAX = 12;
 
 /**
  * Starting points that fit the example's columns: lines, bands and dots as since v0.18, then
@@ -322,6 +369,23 @@ export function chartStarters(datasets: readonly DatasetColumns[], titles: Colum
   return out.slice(0, STARTERS_MAX);
 }
 
+/**
+ * A starting point that layers two tables: the first as a line, the second as dots on top
+ * (for a chart that reads several tables). `null` with fewer than two tables that can draw.
+ */
+export function layeredStarter(datasets: readonly DatasetColumns[], titles: ColumnTitles = NO_TITLES): Starter | null {
+  const [a, b] = datasets.filter((d) => d.columns.length >= 2);
+  const main = a ? defaultChart(a, "line") : null;
+  const top = b ? defaultChart(b, "point") : null;
+  if (!a || !b || !main || !top) return null;
+  return {
+    id: "layered",
+    label: "Two tables, layered",
+    hint: `${columnLabel(titles, a.name, main.y)} from ${a.name} as a line, ${columnLabel(titles, b.name, top.y)} from ${b.name} as dots on top.`,
+    chart: { ...main, color: "", overlay: { dataset: b.name, mark: "point", x: top.x, y: top.y } },
+  };
+}
+
 // ------------------------------------------------------------------------------ style
 
 /** Thinner or smaller (`less`), as drawn (`""`), thicker or larger (`more`). */
@@ -344,9 +408,20 @@ export interface ChartStyle {
   hideLegend: boolean;
   lines: Weight;
   dots: Weight;
+  /** The height and the width of the chart in pixels; `null` keeps the chart's own. */
+  height: number | null;
+  width: number | null;
 }
 
-export const NO_STYLE: ChartStyle = { heading: null, axes: {}, colors: {}, scale: "", hideLegend: false, lines: "", dots: "" };
+export const NO_STYLE: ChartStyle = { heading: null, axes: {}, colors: {}, scale: "", hideLegend: false, lines: "", dots: "", height: null, width: null };
+
+/** The size a spec gives a chart now (`null`: none, the frame decides). */
+export interface SizeTarget {
+  height: number | null;
+  width: number | null;
+  /** The size is of each small chart of small multiples, not of the whole. */
+  each: boolean;
+}
 
 export interface AxisTarget {
   id: string;
@@ -368,9 +443,11 @@ export interface StyleTargets {
   lines: boolean;
   dots: boolean;
   legend: boolean;
+  /** `null` where the chart has no one size to set (panels that each have their own). */
+  size: SizeTarget | null;
 }
 
-export { COLOUR_SCALES };
+export { chartSize, COLOUR_SCALES, SIZE_MAX, SIZE_MIN };
 
 const SWAPPABLE: ReadonlySet<string> = new Set([...SWATCHES.map((s) => s.value), "#bfdcec"]);
 /** Vega-Lite keys that hold values, not styling. */
@@ -445,6 +522,20 @@ function vegaAxes(spec: JsonObject): { target: AxisTarget; defs: JsonObject[] }[
   return out;
 }
 
+/**
+ * The view of a Vega-Lite spec whose `height` and `width` size the chart: the spec itself for
+ * a single chart or layers, the inner `spec` of small multiples (each one takes the size),
+ * and none for panels put side by side, which each have their own.
+ */
+function sizedView(spec: JsonObject): { view: JsonObject; each: boolean } | null {
+  if (spec.mark !== undefined || Array.isArray(spec.layer)) return { view: spec, each: false };
+  return isObject(spec.spec) && (spec.facet !== undefined || spec.repeat !== undefined) ? { view: spec.spec, each: true } : null;
+}
+
+function pixels(value: unknown): number | null {
+  return typeof value === "number" ? value : null;
+}
+
 function vegaHeading(spec: JsonObject): string | null {
   if (typeof spec.title === "string") return spec.title;
   return isObject(spec.title) && typeof spec.title.text === "string" ? spec.title.text : null;
@@ -455,7 +546,9 @@ function isNumberScale(def: JsonValue | undefined): def is JsonObject {
 }
 
 function vegaTargets(spec: JsonObject): StyleTargets {
-  const out: StyleTargets = { heading: vegaHeading(spec), axes: vegaAxes(spec).map((a) => a.target), colors: paletteColours(spec, SWAPPABLE, VEGA_DATA), scale: false, lines: false, dots: false, legend: false };
+  const sized = sizedView(spec);
+  const size = sized ? { height: pixels(sized.view.height), width: pixels(sized.view.width), each: sized.each } : null;
+  const out: StyleTargets = { heading: vegaHeading(spec), axes: vegaAxes(spec).map((a) => a.target), colors: paletteColours(spec, SWAPPABLE, VEGA_DATA), scale: false, lines: false, dots: false, legend: false, size };
   each(spec, (o) => {
     const type = markType(o);
     if (type && LINE_MARKS.has(type)) out.lines = true;
@@ -505,6 +598,9 @@ function restyleVega(spec: JsonObject, style: ChartStyle): JsonObject {
       o.mark = { ...mark, size: scaled(mark.size, 30, WEIGHT_FACTOR[style.dots] ** 2) };
     }
   });
+  const sized = sizedView(out);
+  if (sized && style.height !== null) sized.view.height = chartSize(style.height);
+  if (sized && style.width !== null) sized.view.width = chartSize(style.width);
   if (style.hideLegend) {
     const config: JsonObject = isObject(out.config) ? out.config : {};
     out.config = { ...config, legend: { ...(isObject(config.legend) ? config.legend : {}), disable: true } };
@@ -514,7 +610,7 @@ function restyleVega(spec: JsonObject, style: ChartStyle): JsonObject {
 
 /** Whether a style asks for nothing. */
 export function isPlainStyle(style: ChartStyle): boolean {
-  return style.heading === null && !Object.keys(style.axes).length && !Object.keys(style.colors).length && !style.scale && !style.hideLegend && !style.lines && !style.dots;
+  return style.heading === null && !Object.keys(style.axes).length && !Object.keys(style.colors).length && !style.scale && !style.hideLegend && !style.lines && !style.dots && style.height === null && style.width === null;
 }
 
 /** What the builder can restyle in `spec` (a Vega-Lite spec or a Plotly figure). */

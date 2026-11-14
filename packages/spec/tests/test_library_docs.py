@@ -424,3 +424,88 @@ def test_non_json_values_are_refused() -> None:
     doc = copy.deepcopy(RECIPE)
     doc["declarative"]["terms"][0]["prior"]["mu"] = float("nan")
     assert _issues(doc) == [("", "The document is not plain JSON.")]
+
+
+# ----------------------------------------------- v0.22: chart templates that read tables
+
+TABLES: dict[str, Any] = {
+    "apiVersion": "mapi/v1",
+    "kind": "ChartTemplate",
+    "metadata": {"name": "fit-and-residuals", "title": "Fit and residuals"},
+    "reads": {
+        "fit": "core.fit_vs_actual@^1/points",
+        "residuals": "core.residuals_over_time/residuals",
+    },
+    "plot": {
+        "layer": [
+            {"data": {"name": "fit"}, "mark": "line"},
+            {"data": {"name": "residuals"}, "mark": "point"},
+        ]
+    },
+}
+ONE_OF = (
+    "A chart template starts from a chart type (source_recipe) or reads a model's tables "
+    "(reads). Give one of them."
+)
+NOT_BOTH = (
+    "A chart template starts from a chart type (source_recipe) or reads a model's tables "
+    "(reads), not both. Remove one of them."
+)
+
+
+def test_a_chart_template_reads_tables_instead_of_a_source_chart() -> None:
+    doc = parse_library_doc(TABLES)
+    assert isinstance(doc, ChartTemplateDoc)
+    assert doc.source_recipe is None
+    assert doc.reads == {
+        "fit": "core.fit_vs_actual@^1/points",
+        "residuals": "core.residuals_over_time/residuals",
+    }
+    tables = doc.tables()
+    assert list(tables) == ["fit", "residuals"]
+    assert (str(tables["fit"].recipe), tables["fit"].dataset) == ("core.fit_vs_actual@^1", "points")
+    assert (str(tables["residuals"].recipe), tables["residuals"].dataset) == (
+        "core.residuals_over_time",
+        "residuals",
+    )
+    assert [str(r) for r in doc.recipes()] == ["core.fit_vs_actual@^1", "core.residuals_over_time"]
+    # it round-trips as it was written: no source_recipe key appears
+    dumped = doc.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    assert dumped == TABLES and "source_recipe" not in dumped
+    assert library_kind(parse_library_doc(dumped)) == "chart_template"
+
+
+def test_a_chart_template_with_a_source_chart_is_as_before() -> None:
+    doc = parse_library_doc(CHART)
+    assert isinstance(doc, ChartTemplateDoc)
+    assert str(doc.source_recipe) == "core.fit_vs_actual@^1" and doc.reads is None
+    assert doc.tables() == {}
+    assert [str(r) for r in doc.recipes()] == ["core.fit_vs_actual@^1"]
+    assert doc.model_dump(mode="json", by_alias=True, exclude_unset=True) == CHART
+
+
+def test_a_chart_template_has_one_way_to_start() -> None:
+    both = {**TABLES, "source_recipe": "core.fit_vs_actual@^1"}
+    assert _issues(both) == [("/reads", NOT_BOTH)]
+    neither = {k: v for k, v in CHART.items() if k != "source_recipe"}
+    assert _issues(neither) == [("/source_recipe", ONE_OF)]
+    assert _issues({**neither, "reads": None}) == [("/source_recipe", ONE_OF)]
+
+
+@pytest.mark.parametrize(
+    ("reads", "pointer", "words"),
+    [
+        ({}, "/reads", "at least 1"),
+        ({f"t{i}": "core.fit_vs_actual/points" for i in range(9)}, "/reads", "at most 8"),
+        ({"fit": "core.fit_vs_actual"}, "/reads/fit", "<recipe id>/<table>"),
+        ({"fit": "Not An Id/points"}, "/reads/fit", "invalid id"),
+        ({"fit": "core.fit_vs_actual/two words"}, "/reads/fit", "<recipe id>/<table>"),
+        ({"fit": "core.fit_vs_actual@/points"}, "/reads/fit", "empty version range"),
+        ({"my table": "core.fit_vs_actual/points"}, "/reads/my table", "pattern"),
+        ({"a.b": "core.fit_vs_actual/points"}, "/reads/a.b", "pattern"),
+    ],
+)
+def test_reads_refusals_point_at_the_entry(reads: Any, pointer: str, words: str) -> None:
+    issues = _issues({**TABLES, "reads": reads})
+    assert [p for p, _ in issues] == [pointer], issues
+    assert words in issues[0][1], issues

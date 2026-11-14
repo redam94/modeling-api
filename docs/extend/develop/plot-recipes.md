@@ -71,4 +71,5 @@ example in **Catalog › Plots**, and **Try it** opens the playground. Changes t
 width and height show at once. Other settings draw the chart again in a run on the server:
 that takes some seconds (about ten on a local stack), and the app shows that it is working.
 A second request with the same settings comes from a cache. Analysts can restyle your
-recipe's data with a [chart template](../chart-templates.md).
+recipe's chart, or draw its tables together with tables of other charts, with a
+[chart template](../chart-templates.md).

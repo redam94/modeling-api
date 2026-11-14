@@ -179,6 +179,28 @@ export function newChartTemplate(sourceRecipe: string, plot: JsonObject, title =
   return { apiVersion: API_VERSION, kind: "ChartTemplate", metadata: { name: slugify(title, "my-chart"), title, summary: "", tags: [] }, source_recipe: sourceRecipe, plot, caption_plain: "" };
 }
 
+/** `doc` starting from the chart type `sourceRecipe` (a template has one way to start: its tables go). */
+export function withChartSource(doc: ChartTemplateDoc, sourceRecipe: string): ChartTemplateDoc {
+  const { reads: _reads, ...rest } = doc;
+  return { ...rest, source_recipe: sourceRecipe };
+}
+
+/** `doc` reading the tables `reads` (`alias → "<recipe>/<table>"`) and tied to no chart type. */
+export function withChartReads(doc: ChartTemplateDoc, reads: Record<string, string>): ChartTemplateDoc {
+  const { source_recipe: _source, ...rest } = doc;
+  return { ...rest, reads };
+}
+
+/** A name for the table `dataset` that the chart can use and that is not in `taken`: its own name, then `name_2`, `name_3`. */
+export function chartAlias(dataset: string, taken: readonly string[]): string {
+  const cleaned = dataset.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 56);
+  const base = /^[A-Za-z_]/.test(cleaned) ? cleaned : `t_${cleaned}`;
+  if (!taken.includes(base)) return base;
+  let n = 2;
+  while (taken.includes(`${base}_${n}`)) n++;
+  return `${base}_${n}`;
+}
+
 /**
  * `doc` with the spec `plot` of `kind`. `plot_kind` is written only for a Plotly figure:
  * Vega-Lite is the default, and a template saved before v0.22 has no such key.

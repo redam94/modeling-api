@@ -7,6 +7,10 @@
  * Signed-in pages only: an authored chart is never embeddable (`provenance.author`), so share
  * links, client portals and dashboard pictures never show it. The templates whose chart type
  * this version has are drawn; the others can be added with a chip.
+ *
+ * A template that reads a model's tables (v0.22 `reads`) is tied to no chart type: it is
+ * offered when this version has a chart of every recipe it reads, and not at all otherwise
+ * (it cannot be drawn there, and the reader did not ask for it).
  */
 import type { JsonObject as PlotJson } from "@mapi/plot-sandbox/protocol";
 import { useQueries, useQuery } from "@tanstack/react-query";
@@ -24,7 +28,7 @@ import { requestItemUse } from "./actions";
 import { useLibraryItems } from "./api";
 import { lk } from "./keys";
 import { Chip, LibraryLink, ToggleChip } from "./ui";
-import { splitUseRef, type LibraryItem } from "./types";
+import { chartRecipes, splitUseRef, type LibraryItem } from "./types";
 
 /** At most this many charts are drawn without asking (each is a compile and a data load). */
 const AUTO_MAX = 4;
@@ -64,8 +68,14 @@ function YourChart({ item, modelId, version }: { item: LibraryItem; modelId: str
   );
 }
 
-/** The source chart type of each template (its latest revision; revisions are immutable and cached). */
-function useTemplateSources(items: readonly LibraryItem[]): Map<string, string> | null {
+/** What a template needs of a version: the chart types whose stored plots it draws on, and whether it names them as tables (`reads`). */
+interface TemplateNeeds {
+  recipes: string[];
+  reads: boolean;
+}
+
+/** The chart types each template draws on (its latest revision; revisions are immutable and cached). */
+function useTemplateNeeds(items: readonly LibraryItem[]): Map<string, TemplateNeeds> | null {
   const s = useProjectScope();
   const docs = useQueries({
     queries: items.map((i) => ({
@@ -76,11 +86,12 @@ function useTemplateSources(items: readonly LibraryItem[]): Map<string, string> 
     })),
   });
   if (docs.some((d) => d.isPending)) return null;
-  const out = new Map<string, string>();
+  const out = new Map<string, TemplateNeeds>();
   docs.forEach((d, k) => {
-    const doc = d.data?.document as { source_recipe?: unknown } | undefined;
+    const doc = d.data?.document as { source_recipe?: unknown; reads?: unknown } | undefined;
     const item = items[k];
-    if (item && typeof doc?.source_recipe === "string") out.set(item.id, splitUseRef(doc.source_recipe)[0]);
+    const recipes = doc ? chartRecipes(doc) : [];
+    if (item && recipes.length) out.set(item.id, { recipes, reads: typeof doc?.source_recipe !== "string" });
   });
   return out;
 }
@@ -91,15 +102,20 @@ export function YourCharts({ modelId, version }: { modelId: string; version: num
   const plots = usePlots(modelId, version);
   const [extra, setExtra] = useState<string[]>([]);
   const items = useMemo(() => templates.data ?? [], [templates.data]);
-  const sources = useTemplateSources(items);
+  const needs = useTemplateNeeds(items);
   const recipes = useMemo(() => new Set((plots.data?.items ?? []).map((p) => splitUseRef(p.recipe ?? p.id)[0])), [plots.data]);
   if (templates.isError) return null;
-  // Templates whose chart type this version has are drawn (up to AUTO_MAX); the rest wait for a click.
-  const fits = sources ? items.filter((i) => recipes.has(sources.get(i.id) ?? "")) : [];
-  const auto = fits.slice(0, AUTO_MAX).map((i) => i.id);
-  const shown = items.filter((i) => auto.includes(i.id) || extra.includes(i.id));
-  const hidden = items.filter((i) => !shown.includes(i));
-  const loading = templates.isPending || (items.length > 0 && (sources === null || plots.isPending));
+  // Templates whose chart types this version has are drawn (up to AUTO_MAX); the rest wait for a click.
+  const fitsHere = (i: LibraryItem) => {
+    const need = needs?.get(i.id);
+    return need !== undefined && need.recipes.every((r) => recipes.has(r));
+  };
+  // A template that reads tables this version does not have cannot be drawn here: it is not offered.
+  const offered = items.filter((i) => !needs?.get(i.id)?.reads || fitsHere(i));
+  const auto = offered.filter(fitsHere).slice(0, AUTO_MAX).map((i) => i.id);
+  const shown = offered.filter((i) => auto.includes(i.id) || extra.includes(i.id));
+  const hidden = offered.filter((i) => !shown.includes(i));
+  const loading = templates.isPending || (items.length > 0 && (needs === null || plots.isPending));
   return (
     <Card aria-label="Your charts">
       <CardHeader>
@@ -120,8 +136,10 @@ export function YourCharts({ modelId, version }: { modelId: string; version: num
                   <YourChart key={i.id} item={i} modelId={modelId} version={version} />
                 ))}
               </div>
-            ) : (
+            ) : hidden.length ? (
               <p className="text-muted-foreground">None of your team's charts starts from a chart this version has. Pick one below to try it anyway.</p>
+            ) : (
+              <p className="text-muted-foreground">None of your team's charts can be drawn on this version: it has none of the charts whose tables they read.</p>
             )}
             {hidden.length ? (
               <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="More of your charts">

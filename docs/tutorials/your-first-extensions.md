@@ -119,6 +119,11 @@ actual values. Let's give its data a new look, with one small panel for each reg
    are good predictions." They show with the preview.
 4. **Save.**
 
+A chart does not have to start from one chart type. Under **How to start**, choose
+**From a model's tables** to pick the tables behind one or more charts and draw them in one
+chart, for example the predictions over the fan. Such a chart reaches only tables that some
+chart of the model already carries, so it works on every fit that has those charts.
+
 Now open the run of your fit from step 1. Your chart is under **Your charts**, drawn on the
 real data of that fit. Chart templates are for your team: share links and client portals
 never show them.
