@@ -5,9 +5,16 @@
 
 The tests of this repository never call Google: they use a fake model. This script is the one
 place where the real API is called, and you run it yourself. It asks for your key at a prompt
-that does not show what you type. The key is never an argument and never an environment
-variable (both end up in shell history), it is never printed, not even in part, and it is
+that does not show what you type. The key itself is never an argument (an argument ends up in
+shell history and in the process list), it is never printed, not even in part, and it is
 never written to a file. The key is sent to Google only, in the ``x-goog-api-key`` header.
+
+If you keep the key in an environment variable (for example one that your shell loads from
+your own ``.env`` file), name the variable and the script reads the key from it:
+
+    uv run python scripts/assistant_live_check.py --key-env GEMINI_API_KEY
+
+Only the NAME of the variable is an argument, never its value.
 
 What it sends: a few short invented sentences and invented placeholder values. Nothing of any
 workspace. The calls with your real key spend a few thousand tokens of your quota.
@@ -38,9 +45,10 @@ import argparse
 import asyncio
 import getpass
 import json
+import os
 import re
 import sys
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
@@ -532,6 +540,18 @@ def read_key(
     return value or None
 
 
+ENV_NAME_RE: Final = r"[A-Z_][A-Z0-9_]{0,63}"
+
+
+def key_from_env(name: str, environ: Mapping[str, str] | None = None) -> str | None:
+    """The key from the environment variable ``name`` (``--key-env``). ``None`` when the name
+    is not a plain variable name, or the variable is not set or is empty."""
+    if not re.fullmatch(ENV_NAME_RE, name):
+        return None
+    value = (os.environ if environ is None else environ).get(name, "").strip()
+    return value or None
+
+
 class _QuietParser(argparse.ArgumentParser):
     """A parser that never repeats what was typed: someone may put a key on the command line
     by mistake, and the usual error message would print it."""
@@ -550,8 +570,16 @@ def _parser() -> argparse.ArgumentParser:
         prog="assistant_live_check.py",
         allow_abbrev=False,
         description="Check the assistant's model calls against the real Gemini API with your "
-        "own key. The script asks for the key at a prompt that does not show it. There is no "
-        "option and no environment variable for the key, on purpose.",
+        "own key. The script asks for the key at a prompt that does not show it. The key "
+        "itself is never an option. With --key-env the script reads it from an environment "
+        "variable that you name.",
+    )
+    parser.add_argument(
+        "--key-env",
+        metavar="NAME",
+        default=None,
+        help="read the key from the environment variable NAME, not from the prompt (give the "
+        "name of the variable, never the key)",
     )
     parser.add_argument(
         "--model", default=DEFAULT_MODEL, help=f"the Gemini model id (default: {DEFAULT_MODEL})"
@@ -570,14 +598,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not 1 <= args.timeout <= 120:
         print("Give a time limit between 1 and 120 seconds.", file=sys.stderr)
         return 2
-    key = read_key()
-    if key is None:
-        print(
-            "Run this script in a terminal and type or paste the key at the prompt. The key "
-            "cannot come from a pipe, a file, an option or an environment variable.",
-            file=sys.stderr,
-        )
-        return 2
+    if args.key_env is not None:
+        key = key_from_env(args.key_env)
+        if key is None:
+            print(
+                "The environment variable that you named is not set, is empty, or its name is "
+                "not a plain variable name. Give the name of the variable, never the key.",
+                file=sys.stderr,
+            )
+            return 2
+    else:
+        key = read_key()
+        if key is None:
+            print(
+                "Run this script in a terminal and type or paste the key at the prompt, or name "
+                "an environment variable that holds it with --key-env. The key cannot come "
+                "from a pipe, a file or an option.",
+                file=sys.stderr,
+            )
+            return 2
     print("Calling the Gemini API. This takes up to a few minutes.")
     try:
         results = asyncio.run(run_checks(key, model=args.model, timeout_s=args.timeout))

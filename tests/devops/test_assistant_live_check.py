@@ -339,7 +339,9 @@ def test_help_does_not_ask_for_a_key(
         check.main(["--help"])
     assert stop.value.code == 0
     out = capsys.readouterr().out
-    assert "--model" in out and "--key" not in out and "prompt" in out
+    # the one key option takes the NAME of an environment variable (the owner asked for it)
+    assert "--model" in out and "prompt" in out
+    assert "--key-env NAME" in out and "--key " not in out and "--key=" not in out
 
 
 def test_a_key_on_the_command_line_is_refused_and_not_repeated(
@@ -426,10 +428,35 @@ async def test_the_recorder_refuses_any_other_host(check: ModuleType) -> None:
 def test_the_script_has_no_other_way_to_take_or_keep_a_key() -> None:
     source = (ROOT / "scripts" / "assistant_live_check.py").read_text("utf-8")
     banned_words = (
-        "os.environ", "getenv", "open(", "write_text", "write_bytes", "logging", "input(",
+        "getenv", "open(", "write_text", "write_bytes", "logging", "input(",
         "sys.argv", "?key=", "follow_redirects=True", "trust_env=True",
     )  # fmt: skip
     for banned in banned_words:
         assert banned not in source, banned
     assert source.count("getpass.getpass") == 1
+    # the environment is read in one place only: the variable that --key-env names
+    assert source.count("os.environ") == 1 and "def key_from_env(" in source
     assert Path(ROOT / "scripts" / "assistant_live_check.py").stat().st_size < 40_000
+
+
+def test_the_key_can_come_from_an_environment_variable_that_is_named(check: ModuleType) -> None:
+    env = {"GEMINI_API_KEY": f"  {KEY}\n", "EMPTY": "  "}
+    assert check.key_from_env("GEMINI_API_KEY", env) == KEY
+    assert check.key_from_env("EMPTY", env) is None
+    assert check.key_from_env("NOT_SET", env) is None
+    # the option takes the NAME of a variable; a key put there by mistake is not a name
+    assert check.key_from_env(KEY, {KEY: "x"}) is None
+    assert check.key_from_env("lower_case", {"lower_case": KEY}) is None
+
+
+def test_a_variable_that_is_not_set_stops_the_script_and_says_nothing_secret(
+    check: ModuleType, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MAPI_TEST_NO_SUCH_KEY", raising=False)
+    assert check.main(["--key-env", "MAPI_TEST_NO_SUCH_KEY"]) == 2
+    out = capsys.readouterr()
+    assert "not set" in out.err and out.out == ""
+    # a key given where the name belongs is refused, and is not repeated
+    assert check.main(["--key-env", KEY]) == 2
+    out = capsys.readouterr()
+    _no_key_in(out.err + out.out)
