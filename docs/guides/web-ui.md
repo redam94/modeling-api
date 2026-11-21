@@ -100,7 +100,7 @@ runs of other users or of other projects. The browser keeps the ids of these run
 notice also shows after you load the page again. An exploration, a dry run and a dashboard
 refresh have no notice, because their pages show the result.
 
-**Browser notifications.** The first time that you start a run, the app asks one time if you
+**Browser notifications**. The first time that you start a run, the app asks one time if you
 also want a browser notification for when the tab is in the background. Click **Turn on
 browser notifications**. Then your browser asks for permission. The app never asks when a page
 loads. If you click **No, thank you**, the notices in the app continue to work. A browser
