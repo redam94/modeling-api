@@ -67,7 +67,8 @@ SCRIPT_VERSION: Final = "1"
 HOST: Final = "generativelanguage.googleapis.com"
 ENDPOINT: Final = f"https://{HOST}"
 """The only host a key is ever sent to. There is no option to change it."""
-DEFAULT_MODEL: Final = "gemini-3.1-flash-lite"
+DEFAULT_MODEL: Final = "gemini-4-neon"
+"""The assistant's pinned model (paid tier only; it has no free tier)."""
 MODEL_ID_RE: Final = r"^[a-z0-9][a-z0-9.\-]{1,62}$"
 BAD_KEY: Final = "this-key-is-wrong-on-purpose-0000000000"
 REMOVED: Final = "[key removed]"
@@ -328,8 +329,12 @@ def _model(key: str, model: str, mode: str, transport: httpx.AsyncBaseTransport)
         SecretStr(key),
         model,
         endpoint=ENDPOINT,
+        # Gemini 4 models think on every call and reject "minimal": "low" is the cheapest level,
+        # and the thinking counts against the output limit, so the limit leaves room for it.
+        thinking_level="low",
         function_mode=mode,  # type: ignore[arg-type]
-        max_output_tokens=512,
+        max_output_tokens=2048,
+        # in range, so a Gemini 4 model ignores it; an older model answers the same each time
         temperature=0.0,
         transport=transport,
     )

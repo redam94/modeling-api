@@ -162,7 +162,7 @@ async def test_the_key_travels_in_the_header_only_and_to_one_host(check: ModuleT
     await _run(check, fake)
     first, *rest = fake.requests
     assert first.method == "GET" and first.headers["x-goog-api-key"] == check.BAD_KEY
-    assert first.url.path == "/v1beta/models/gemini-3.1-flash-lite" and first.content == b""
+    assert first.url.path == f"/v1beta/models/{check.DEFAULT_MODEL}" and first.content == b""
     assert {r.headers["x-goog-api-key"] for r in rest} == {KEY}
     for request in fake.requests:
         assert request.url.host == HOST and request.url.scheme == "https"
@@ -170,7 +170,23 @@ async def test_the_key_travels_in_the_header_only_and_to_one_host(check: ModuleT
         assert KEY not in str(request.url)
         assert KEY.encode() not in request.content  # never in a body
     posts = [r for r in fake.requests if r.method == "POST"]
-    assert {r.url.path for r in posts} == {"/v1beta/models/gemini-3.1-flash-lite:generateContent"}
+    assert {r.url.path for r in posts} == {f"/v1beta/models/{check.DEFAULT_MODEL}:generateContent"}
+
+
+async def test_every_request_is_one_that_a_gemini_4_model_accepts(check: ModuleType) -> None:
+    """The pinned model rejects the thinking level "minimal" and wants no out-of-range sampling
+    value; its thinking counts against the output limit."""
+    fake = FakeGemini()
+    await _run(check, fake)
+    assert check.DEFAULT_MODEL == "gemini-4-neon"
+    bodies = [json.loads(r.content) for r in fake.requests if r.method == "POST"]
+    assert bodies
+    for body in bodies:
+        generation = body["generationConfig"]
+        assert generation["thinkingConfig"] == {"thinkingLevel": "low"}
+        assert generation.get("temperature", 0.0) == 0.0
+        assert "topP" not in generation and "topK" not in generation
+        assert generation["maxOutputTokens"] >= 2048
 
 
 async def test_the_round_runs_in_both_modes_with_two_declared_schemas(check: ModuleType) -> None:
