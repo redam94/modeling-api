@@ -8,7 +8,7 @@
  * option (so an admin can store the default's own level with one choice).
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useId } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { can } from "@/api/access";
 import { errorMessage } from "@/api/client";
@@ -33,17 +33,26 @@ export function ProjectDataCard() {
   const qc = useQueryClient();
   const ids = useId();
   const titleId = `${ids}-title`;
+  /** The level that the admin just clicked, shown until the server's answer is on the page. */
+  const [picked, setPicked] = useState<AssistantData | null>(null);
+  const stored: AssistantData | null = info.data?.assistant_data ?? null;
+  useEffect(() => {
+    if (picked !== null && picked === stored) setPicked(null);
+  }, [picked, stored]);
   if (!session || !current) return null;
 
   const admin = can(ws.grants, "update", "project");
-  const chosen: AssistantData | null = info.data?.assistant_data ?? null;
+  // A radio that does not move when you click it reads as broken: the click shows at once,
+  // and goes back if the server refuses the change.
+  const chosen: AssistantData | null = picked ?? stored;
   /** The level that applies now: the admin's choice, or the server's default. */
   const level: AssistantData | null = chosen ?? availability.data?.data ?? null;
-  const unset = info.data != null && chosen === null;
+  const unset = info.data != null && stored === null && picked === null;
   const project = current.project.name;
 
   const choose = (next: AssistantData) => {
     if (next === chosen) return;
+    setPicked(next);
     update.mutate(
       { assistant_data: next },
       {
@@ -51,7 +60,10 @@ export function ProjectDataCard() {
           toast.success("The level of the project changed", `${project}: ${DATA_LABEL[next]}`);
           void invalidateAvailability(qc);
         },
-        onError: (err) => toast.error("The app could not change the level", errorMessage(err)),
+        onError: (err) => {
+          setPicked(null);
+          toast.error("The app could not change the level", errorMessage(err));
+        },
       },
     );
   };
