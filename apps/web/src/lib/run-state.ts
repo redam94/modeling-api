@@ -5,7 +5,7 @@
 import type { Run, RunKind, RunState } from "@/api/types";
 import { shortId } from "@/lib/format";
 
-export const RUN_KINDS: readonly RunKind[] = ["fit", "validate", "score", "ingest", "evaluate", "derive", "render", "plugin_inspect", "plugin_describe"];
+export const RUN_KINDS: readonly RunKind[] = ["fit", "validate", "score", "ingest", "evaluate", "derive", "render", "plugin_inspect", "plugin_describe", "template_check", "report"];
 
 /**
  * v0.19: the two sandboxed runs that check an upload (`mapi_spec.executor.PLUGIN_KINDS`):
@@ -23,6 +23,25 @@ export const PLUGIN_RUN_KIND_LABEL: Readonly<Record<string, string>> = {
   plugin_inspect: "Upload check (files)",
   plugin_describe: "Upload check (tests)",
 };
+
+/**
+ * v0.23: the two runs of report export (`mapi_spec.executor.RunKind`): `template_check` reads
+ * an uploaded report template in the sandbox, `report` makes the PowerPoint or PDF file.
+ * Neither runs uploaded code.
+ */
+export const REPORT_RUN_KINDS: readonly RunKind[] = ["template_check", "report"];
+
+/** Plain names of the run kinds that have one (the upload checks and the report runs). */
+export const RUN_KIND_LABEL: Readonly<Record<string, string>> = {
+  ...PLUGIN_RUN_KIND_LABEL,
+  template_check: "Template check",
+  report: "Report export",
+};
+
+/** The plain name of a run kind, or the kind itself when it has none. */
+export function runKindLabel(kind: string): string {
+  return RUN_KIND_LABEL[kind] ?? kind;
+}
 
 export const RUN_STATES: readonly RunState[] = [
   "created",

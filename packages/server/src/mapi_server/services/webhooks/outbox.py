@@ -178,9 +178,18 @@ async def _endpoint_of(session: AsyncSession, run_id: str) -> m.EndpointRun | No
 
 
 _NO_RUN_EVENTS: Final = frozenset(
-    {RunKind.DESCRIBE.value, RunKind.PLUGIN_INSPECT.value, RunKind.PLUGIN_DESCRIBE.value}
+    {
+        RunKind.DESCRIBE.value,
+        RunKind.PLUGIN_INSPECT.value,
+        RunKind.PLUGIN_DESCRIBE.value,
+        # v0.23: the check of an uploaded report template and the export of a report are
+        # steps of the web app, read through /v1/report-templates and /v1/reports
+        RunKind.TEMPLATE_CHECK.value,
+        RunKind.REPORT.value,
+    }
 )
-"""Run kinds without ``run.*`` events (platform catalog runs and plugin checks)."""
+"""Run kinds without ``run.*`` events (platform catalog runs, plugin checks, report template
+checks and report exports)."""
 
 
 async def run_finished(session: AsyncSession, run: m.Run, state: RunState) -> None:

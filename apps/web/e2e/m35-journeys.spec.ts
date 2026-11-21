@@ -46,7 +46,7 @@ test("Guided: from the Data Explorer to a recipe run, the fitted model and its v
   test.setTimeout(60_000);
   await as(page, "rui", true);
   await page.goto(`/datasets/${DATASET}/versions/1/explore`);
-  const nav = page.getByRole("navigation").filter({ has: page.getByRole("link", { name: /Recipes/ }) });
+  const nav = page.getByRole("navigation").filter({ has: page.getByRole("link", { name: /Workflows/ }) });
   await expect(nav.getByRole("link", { name: /Help me choose/ })).toBeVisible();
 
   await page.getByRole("link", { name: "Test if it is ready to forecast" }).click();

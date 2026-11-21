@@ -40,6 +40,7 @@ from mapi_spec._types import MetricName, StrictModel
 from mapi_spec.errors import ErrorCode, MapiError
 
 __all__ = [
+    "PERCENT_METRICS",
     "SCORECARD_CHECKS",
     "SCORECARD_DOCS_PAGE",
     "SCORECARD_OUTPUT",
@@ -168,6 +169,12 @@ class Scorecard(ResponseModel):
 
 
 # ====================================================================================== checks
+
+
+PERCENT_METRICS: Final = frozenset({"mape", "smape", "wape"})
+"""Metrics that ``mapi_sdk.metrics`` stores in percent (a ``mape`` of 14 is 14%). The checks,
+their thresholds and their ``pct`` messages work on fractions (``holdout.mape`` warns above
+0.10), so whoever reads a stored value of one of these divides it by 100 first."""
 
 
 class CheckDirection(StrEnum):

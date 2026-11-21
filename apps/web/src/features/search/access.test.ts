@@ -13,7 +13,7 @@ describe("navForMode", () => {
   it("answers the list the sidebar shows in each mode", () => {
     expect(navForMode("expert")).toBe(EXPERT_NAV);
     expect(navForMode("locked")).toBe(LOCKED_NAV);
-    expect(navForMode("guided").map((n) => n.label).slice(0, 3)).toEqual(["Guided", "Help me choose", "Recipes"]);
+    expect(navForMode("guided").map((n) => n.label).slice(0, 3)).toEqual(["Guided", "Help me choose", "Workflows"]);
     expect(navForMode("guided").some((n) => n.to === "/")).toBe(false);
   });
 });

@@ -463,8 +463,8 @@ layout") does sections 2 and 3 of the notebook in one run:
 
 The recipe page sends only one dataset. Thus first run it on the calibration data:
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Calibrate a heated plate, then test a heater layout** and click **Run on
    my data**.
 3. In **1. Your data**, select `heat_plate_e51` in **Dataset**.

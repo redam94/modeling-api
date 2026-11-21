@@ -107,6 +107,67 @@ describe("mergeSections", () => {
   });
 });
 
+describe("mergeSections with saved explorations (v0.23)", () => {
+  const ORDER = ["params", "backtest", "forecast"] as const;
+  const fit = { format: "mapi.explorer-index/v1", target: "model", ref: "model://default/m@v1", sections: [{ section: "params", view: "ui/explore/params.json" }] } as never;
+  const saved = (id: string, sections: Record<string, "ok" | "skipped" | "error">): Exploration =>
+    ({
+      done: true,
+      run: { id },
+      target: "model",
+      ref: "model://default/m@v1",
+      views: [],
+      index: {
+        target: "model",
+        ref: "model://default/m@v1",
+        sections: Object.entries(sections).map(([section, status]) => ({ section, view: `ui/explore/${section}.json`, status, ...(status === "ok" ? {} : { message_plain: `${id}: ${section} ${status}` }) })),
+      },
+    }) as unknown as Exploration;
+  const pick = (states: ReturnType<typeof mergeSections<(typeof ORDER)[number]>>, section: string) => states.find((s) => s.section === section);
+
+  it("shows the newest good result of each section, each from its own run", () => {
+    // newest first, as the server lists them
+    const states = mergeSections(ORDER, fit, null, [saved("run_c", { forecast: "ok" }), saved("run_b", { backtest: "ok", forecast: "ok" }), saved("run_a", { backtest: "ok" })]);
+    expect(pick(states, "forecast")).toMatchObject({ status: "ok", origin: "run", runId: "run_c" });
+    expect(pick(states, "backtest")).toMatchObject({ status: "ok", origin: "run", runId: "run_b" });
+    // nothing saved for it: the view of the fit
+    expect(pick(states, "params")).toMatchObject({ status: "ok", origin: "base" });
+    expect(pick(states, "params")?.runId).toBeUndefined();
+  });
+
+  it("never lets a newer skipped or failed result hide an older good one", () => {
+    const states = mergeSections(ORDER, fit, null, [saved("run_c", { forecast: "error", params: "skipped" }), saved("run_b", { forecast: "skipped" }), saved("run_a", { forecast: "ok" })]);
+    expect(pick(states, "forecast")).toMatchObject({ status: "ok", origin: "run", runId: "run_a" });
+    // a saved result that is not good does not hide the good view of the fit either
+    expect(pick(states, "params")).toMatchObject({ status: "ok", origin: "base" });
+    // with no good result anywhere, the newest answer says why
+    const none = mergeSections(ORDER, fit, null, [saved("run_c", { backtest: "error" }), saved("run_b", { backtest: "skipped" })]);
+    expect(pick(none, "backtest")).toMatchObject({ status: "error", message: "run_c: backtest error", origin: "run", runId: "run_c" });
+    expect(pick(none, "forecast")).toMatchObject({ status: "missing" });
+  });
+
+  it("lets the run in the URL win for the sections it carries, and only for those", () => {
+    const run = saved("run_url", { forecast: "ok", backtest: "skipped" });
+    const states = mergeSections(ORDER, fit, run, [saved("run_c", { forecast: "ok", backtest: "ok" }), run]);
+    expect(pick(states, "forecast")).toMatchObject({ status: "ok", runId: "run_url" });
+    expect(pick(states, "backtest")).toMatchObject({ status: "ok", runId: "run_c" });
+    // a run that is still going changes nothing: the saved results stay on the page
+    const going = mergeSections(ORDER, fit, { ...run, done: false }, [saved("run_c", { forecast: "ok" })]);
+    expect(pick(going, "forecast")).toMatchObject({ status: "ok", runId: "run_c" });
+  });
+
+  it("prefers a saved good result over the view of the fit (the newest result wins)", () => {
+    const states = mergeSections(ORDER, fit, null, [saved("run_c", { params: "ok" })]);
+    expect(pick(states, "params")).toMatchObject({ status: "ok", origin: "run", runId: "run_c" });
+  });
+
+  it("reads a single run as before when nothing is saved", () => {
+    const run = saved("run_url", { forecast: "ok" });
+    expect(mergeSections(ORDER, fit, run, [])).toEqual(mergeSections(ORDER, fit, run));
+    expect(pick(mergeSections(ORDER, fit, run), "forecast")).toMatchObject({ status: "ok", origin: "run", runId: "run_url" });
+  });
+});
+
 describe("plain readings (data)", () => {
   it("reads quality, missingness and outliers", () => {
     expect(qualityReading(view("quality", ds.ingest.views.quality)).tone).toBe("good");

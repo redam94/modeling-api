@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { actionableIssue, plainIssueMessage } from "./plain-issue";
+import { actionableIssue, fieldName, plainIssueMessage } from "./plain-issue";
 
 describe("plainIssueMessage (v0.18 live: builder fields showed the validator's own text)", () => {
   it.each([
@@ -48,5 +48,29 @@ describe("actionableIssue (v0.22: \"added $schema\" read as a problem under a ch
     expect(actionableIssue({ severity: "warning", context: { rule: "schema_url" } })).toBe(true);
     expect(actionableIssue({ severity: "error", context: { rule: "schema_url" } })).toBe(true);
     expect(actionableIssue({ context: { rule: "schema_url" } })).toBe(true);
+  });
+});
+
+describe("fieldName (v0.23: a readable name in place of a JSON pointer)", () => {
+  it.each([
+    ["/model/settings/seasonal_order", { name: "Seasonal order", where: "model, settings" }],
+    ["/model/settings/seasonal_order/1", { name: "Seasonal order, item 2", where: "model, settings" }],
+    ["/pipeline/2/with/columns", { name: "Columns", where: "pipeline, item 3, with" }],
+    ["/body/kind", { name: "Kind", where: null }],
+    ["/apiVersion", { name: "apiVersion", where: null }],
+    ["/bindings/y~1x/dim-name", { name: "Dim name", where: "bindings, y/x" }],
+    ["/steps/0", { name: "Steps, item 1", where: null }],
+    ["#/model/name", { name: "Name", where: "model" }],
+  ])("%s", (pointer, expected) => {
+    expect(fieldName(pointer)).toEqual(expected);
+  });
+
+  it("gives no name when the problem is about the whole document, or the pointer is not one", () => {
+    expect(fieldName("")).toBeNull();
+    expect(fieldName(null)).toBeNull();
+    expect(fieldName(undefined)).toBeNull();
+    expect(fieldName("model.settings")).toBeNull();
+    expect(fieldName("/")).toBeNull();
+    expect(fieldName("/0")).toBeNull();
   });
 });

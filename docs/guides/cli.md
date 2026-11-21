@@ -441,6 +441,10 @@ mapi guided templates [geo_mmm]
 mapi guided detect geo_mmm --csv media.csv          # or --dataset dataset://growth/media@v2
 mapi guided draft geo_mmm --name eu-geo-mmm --dataset eu_media --csv media.csv --detect \
     -a spend=tv_spend,search_spend -a holdout_periods=8 --yaml-out spec.yaml
+# v0.23: a dataset that is already stored, as it is (no upload, no mapping)
+mapi guided detect geo_mmm --dataset dataset://growth/media@v2 --stored
+mapi guided draft geo_mmm --name eu-geo-mmm-2 --stored-dataset dataset://growth/media@v2 \
+    --detect -a spend=media --yaml-out spec.yaml
 mapi priors preview --beliefs beliefs.yaml --spec SPEC_ID --revision 2 -o priors.json
 ```
 

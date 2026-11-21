@@ -523,8 +523,8 @@ the notebook in one run:
 
 The defaults of the recipe fit the dataset of the e21 export. You do not change the binding.
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Network ties: which model?** and click **Run on my data**.
 3. In **1. Your data**, select `lazega_coworkers` in **Dataset**.
 4. Open **Fine-tune (optional: the defaults are correct for most data)**. Set **Engine** to

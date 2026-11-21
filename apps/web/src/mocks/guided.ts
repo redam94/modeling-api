@@ -20,7 +20,7 @@ import { evaluateScenario, fsum, summarize, type ResponseGrid } from "@/features
 import { crc32cBase64 } from "@/lib/crc32c";
 
 import * as fx from "./fixtures";
-import { buildDraft, DraftError, fitInputs, ingest, suggestRoles, synthGrid, synthScorecard, type FitInputs } from "./guided-engine";
+import { buildDraft, DraftError, fitInputs, ingest, suggestRoles, suggestStoredRoles, synthGrid, synthScorecard, type FitInputs } from "./guided-engine";
 import templatesPage from "./guided-templates.gen.json";
 import type { IntegrationsState } from "./integrations";
 import { mockPersonaId, PERSONAS } from "./tenancy";
@@ -514,11 +514,16 @@ function translationNow(state: GuidedMockState, id: string): PriorTranslation | 
 
 type Intervention = { var?: string; sel?: Record<string, unknown>; multiply?: number; set?: number; add?: number };
 
-function multipliersOf(interventions: Intervention[], channels: string[], dim = "channel"): Record<string, number> {
+/**
+ * The multiplier of each channel that the interventions give. The selection that names channels
+ * is the channel dim, whatever the dataset calls it (`channel`, or `media_channel` in a stored
+ * dataset with its own names).
+ */
+function multipliersOf(interventions: Intervention[], channels: string[]): Record<string, number> {
   const out: Record<string, number> = {};
+  const name = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
   for (const iv of interventions) {
-    const sel = iv.sel?.[dim];
-    const name = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+    const sel = Object.values(iv.sel ?? {}).find((v) => (Array.isArray(v) ? v : [v]).every((x) => channels.includes(name(x))));
     const targets = sel === undefined ? channels : Array.isArray(sel) ? sel.map(name) : [name(sel)];
     for (const ch of targets) {
       if (iv.set === 0) out[ch] = 0;
@@ -635,50 +640,138 @@ export function seedSampleSession(state: GuidedMockState, scope: { tenant: strin
       answers: { kpi: "Revenue (EUR)", date: "week", geo: "market", spend: ["tv_spend", "search_spend", "social_spend"], controls: ["avg_price"], frequency: "weekly", holdout_periods: 8 },
     };
     const draft = buildDraft(tpl, answers, scope.project);
-    const outcome = ingest(csv, draft.mapping);
-    const ds: Dataset = { id: nid(state, "ds"), tenant_id: scope.tenant, project_id: scope.project, name, ref: `dataset://${scope.project}/${name}`, description: "The sample project's data.", labels: { guided: tpl.id }, latest_version: 1, created_at: now(), updated_at: now() };
-    const uploadId = nid(state, "upl");
-    state.uploads.set(uploadId, { datasetId: ds.id, bytes: csv });
-    const version: DatasetVersion = {
-      dataset_id: ds.id,
-      tenant_id: ds.tenant_id,
-      project_id: ds.project_id,
-      version: 1,
-      ref: `dataset://${ds.project_id}/${name}@v1`,
-      status: "ready",
-      sha256: fx.SHA,
-      size_bytes: csv.length,
-      data_schema: outcome.schema,
-      summary: outcome.summary,
-      profile: null,
-      preview: null,
-      ingest_run_id: nid(state, "run"),
-      issues: [],
-      message: null,
-      created_at: now(),
-      ready_at: now(),
-    };
-    state.datasets.set(ds.id, ds);
-    state.versions.set(ds.id, [{ version, created: 0, mapping: draft.mapping, uploadId }]);
-    const doc = draft.spec as Record<string, unknown>;
-    const specId = nid(state, "spc");
-    const rev: SpecRevision = { spec_id: specId, tenant_id: scope.tenant, project_id: scope.project, revision: 1, ref: `spec://${scope.project}/${name}@r1`, kind: "ModelSpec", hash: fx.SHA, yaml: draft.yaml, document: doc, valid: true, issues: [], parent_revision: null, message: "The sample project", created_at: now() };
-    const sd: SpecDoc = { id: specId, tenant_id: scope.tenant, project_id: scope.project, name, kind: "ModelSpec", ref: `spec://${scope.project}/${name}`, latest_revision: 1, latest: rev, created_at: now(), updated_at: now() };
-    state.specs.set(specId, { doc: sd, revisions: [rev] });
-    const run = baseRun(state, scope, { spec_id: specId, spec_revision: 1, spec_hash: fx.SHA, labels: { "mapi.sample": "geo_mmm" } });
-    const f: FitRecord = { run, started: 0, specId, revision: 1, cancelled: false };
-    state.fits.set(run.id, f);
-    state.runs.set(run.id, run);
-    const done = finishFit(state, f);
-    state.runs.set(run.id, done);
-    const mvId = done.output_model_version_id;
-    const mrec = [...state.models.values()].find((m) => m.versions.some((v) => v.id === mvId));
-    if (!mrec) return null;
-    return { specId, runId: run.id, modelId: mrec.model.id, modelVersion: mrec.model.latest_version ?? 1 };
+    if (!draft.mapping) return null; // an upload draft always has one
+    const mapping = draft.mapping;
+    return seedFittedSession(state, scope, csv, { name, dataset: name, description: "The sample project's data.", datasetLabels: { guided: tpl.id }, mapping, draft: () => draft, message: "The sample project", runLabels: { "mapi.sample": "geo_mmm" } });
   } finally {
     state.counter = saved;
   }
 }
+
+/**
+ * v0.23: how a dataset ingested in Expert mode can name the sample file's columns: nothing is
+ * called what a Guided upload calls it (`spend` by `channel` is `media` by `media_channel`).
+ */
+export const OWN_NAMES_MAPPING: IngestMapping = {
+  format: "csv",
+  dims: { wk: { column: "week", spec: { kind: "time", policy: "extend" } }, region: { column: "market", spec: { kind: "categorical", policy: "new_levels", new_level_strategy: "pooled" } } },
+  vars: { net_sales: { column: "Revenue (EUR)", role: "target", missing: "forbid" }, avg_price: { column: "avg_price", role: "control", missing: "forbid" } },
+  wide: { media: { dim: "media_channel", columns: { tv: "tv_spend", search: "search_spend", social: "social_spend" }, role: "spend", missing: "forbid" } },
+};
+
+/**
+ * v0.23: a Guided analysis on a stored dataset that names things its own way (the geo marketing
+ * mix on `OWN_NAMES_MAPPING`): the dataset, the spec drafted on it (its `data.bind` maps the
+ * template's names to the dataset's), a finished fit and its model version. The default mock
+ * does not have it: a test (or a demo) that needs every step after "Your data" on such a dataset
+ * seeds it. `null` when the dataset does not fit (it always does).
+ */
+export function seedStoredSession(state: GuidedMockState, scope: { tenant: string; project: string }, csv: Uint8Array, slot = 0): SampleSession | null {
+  const tpl = template("geo_mmm");
+  if (!tpl) return null;
+  const saved = state.counter;
+  state.counter = 41_000_000 + slot * 1000;
+  try {
+    const dataset = "eu-media-own-names";
+    const name = "own-names-geo-mmm";
+    return seedFittedSession(state, scope, csv, {
+      name,
+      dataset,
+      description: "Uploaded in Expert mode: media by media_channel.",
+      datasetLabels: {},
+      mapping: OWN_NAMES_MAPPING,
+      draft: (schema) =>
+        buildDraft(
+          tpl,
+          { template_id: tpl.id, name, stored_dataset: `dataset://${scope.project}/${dataset}@latest`, answers: { kpi: "net_sales", date: "wk", geo: "region", spend: ["media"], controls: ["avg_price"], frequency: "weekly", holdout_periods: 8 } },
+          scope.project,
+          schema,
+        ),
+      message: `Guided: drafted from the ${tpl.title} template (data dataset://${scope.project}/${dataset}@latest)`,
+      runLabels: {},
+    });
+  } finally {
+    state.counter = saved;
+  }
+}
+
+interface SessionSeed {
+  /** The spec (and model) name. */
+  name: string;
+  dataset: string;
+  description: string;
+  datasetLabels: Record<string, string>;
+  /** How the file was ingested. */
+  mapping: IngestMapping;
+  /** The draft of the spec, given the schema the ingest made. */
+  draft: (schema: NonNullable<DatasetVersion["data_schema"]>) => ReturnType<typeof buildDraft>;
+  message: string;
+  runLabels: Record<string, string>;
+}
+
+/** A dataset with one ready version, the Guided spec on it, a finished fit and its model version. */
+function seedFittedSession(state: GuidedMockState, scope: { tenant: string; project: string }, csv: Uint8Array, seed: SessionSeed): SampleSession | null {
+  const { name, mapping } = seed;
+  const outcome = ingest(csv, mapping);
+  const draft = seed.draft(outcome.schema);
+  const ds: Dataset = { id: nid(state, "ds"), tenant_id: scope.tenant, project_id: scope.project, name: seed.dataset, ref: `dataset://${scope.project}/${seed.dataset}`, description: seed.description, labels: seed.datasetLabels, latest_version: 1, created_at: now(), updated_at: now() };
+  const uploadId = nid(state, "upl");
+  state.uploads.set(uploadId, { datasetId: ds.id, bytes: csv });
+  const version: DatasetVersion = {
+    dataset_id: ds.id,
+    tenant_id: ds.tenant_id,
+    project_id: ds.project_id,
+    version: 1,
+    ref: `dataset://${ds.project_id}/${seed.dataset}@v1`,
+    status: "ready",
+    sha256: fx.SHA,
+    size_bytes: csv.length,
+    data_schema: outcome.schema,
+    summary: outcome.summary,
+    profile: null,
+    preview: null,
+    ingest_run_id: nid(state, "run"),
+    issues: [],
+    message: null,
+    created_at: now(),
+    ready_at: now(),
+  };
+  state.datasets.set(ds.id, ds);
+  state.versions.set(ds.id, [{ version, created: 0, mapping, uploadId }]);
+  const doc = draft.spec as Record<string, unknown>;
+  const specId = nid(state, "spc");
+  const rev: SpecRevision = { spec_id: specId, tenant_id: scope.tenant, project_id: scope.project, revision: 1, ref: `spec://${scope.project}/${name}@r1`, kind: "ModelSpec", hash: fx.SHA, yaml: draft.yaml, document: doc, valid: true, issues: [], parent_revision: null, message: seed.message, created_at: now() };
+  const sd: SpecDoc = { id: specId, tenant_id: scope.tenant, project_id: scope.project, name, kind: "ModelSpec", ref: `spec://${scope.project}/${name}`, latest_revision: 1, latest: rev, created_at: now(), updated_at: now() };
+  state.specs.set(specId, { doc: sd, revisions: [rev] });
+  const run = baseRun(state, scope, { spec_id: specId, spec_revision: 1, spec_hash: fx.SHA, labels: seed.runLabels });
+  const f: FitRecord = { run, started: 0, specId, revision: 1, cancelled: false };
+  state.fits.set(run.id, f);
+  state.runs.set(run.id, run);
+  const done = finishFit(state, f);
+  state.runs.set(run.id, done);
+  const mvId = done.output_model_version_id;
+  const mrec = [...state.models.values()].find((m) => m.versions.some((v) => v.id === mvId));
+  if (!mrec) return null;
+  return { specId, runId: run.id, modelId: mrec.model.id, modelVersion: mrec.model.latest_version ?? 1 };
+}
+
+/**
+ * v0.23: the ready dataset version a `dataset://<project>/<name>[@latest|vN]` reference names,
+ * among the datasets Guided sessions made and the generic mock's `eu_media_daily`. `null` when
+ * there is none (the server answers 404), `"no-table"` when it has no table schema.
+ */
+function storedVersion(state: GuidedMockState, ref: string): DatasetVersion | "no-table" | null {
+  const m = /^dataset:\/\/[^/]+\/([^@/]+)(?:@(latest|v?(\d+)))?$/.exec(ref);
+  if (!m) return null;
+  const wanted = m[3] ? Number(m[3]) : null;
+  const ds = [...state.datasets.values()].find((d) => d.name === m[1]);
+  const versions = ds ? (state.versions.get(ds.id) ?? []).map(versionNow) : m[1] === fx.dataset.name ? [fx.datasetVersion] : [];
+  const ready = versions.filter((v) => v.status === "ready" && (wanted === null || v.version === wanted)).sort((a, b) => b.version - a.version)[0];
+  if (!ready) return null;
+  return ready.data_schema ? ready : "no-table";
+}
+
+const NO_TABLE = "Guided mode cannot use this dataset: it is not a table of dimensions and variables. Use another dataset, or upload a file";
 
 // ----------------------------------------------------------------------------- handlers
 
@@ -696,9 +789,15 @@ export function createGuidedHandlers(shared: SharedMockState, state: GuidedMockS
       return t ? HttpResponse.json(t) : problem(404, "NOT_FOUND", "Not found", "no such guided template");
     }),
     http.post(`${API}/v1/guided/detect-roles`, async ({ request }) => {
-      const body = (await request.json()) as { template_id: string; columns?: GuidedAnswers["columns"] };
+      const body = (await request.json()) as { template_id: string; columns?: GuidedAnswers["columns"]; dataset?: string | null; stored?: boolean };
       const t = template(body.template_id);
       if (!t) return problem(404, "NOT_FOUND", "Not found", "no such guided template");
+      if (body.stored && body.dataset && !body.columns) {
+        const v = storedVersion(state, body.dataset);
+        if (v === null) return problem(404, "NOT_FOUND", "Not found", "the dataset does not exist or has no ready version");
+        if (v === "no-table" || !v.data_schema) return problem(422, "SCHEMA_INVALID", "Invalid request", NO_TABLE);
+        return HttpResponse.json(suggestStoredRoles(t, v.data_schema, v.summary));
+      }
       if (!body.columns?.length) return problem(422, "SCHEMA_INVALID", "Invalid request", "give exactly one of 'dataset' or 'columns'");
       return HttpResponse.json(suggestRoles(t, body.columns));
     }),
@@ -706,8 +805,16 @@ export function createGuidedHandlers(shared: SharedMockState, state: GuidedMockS
       const body = (await request.json()) as GuidedAnswers;
       const t = template(body.template_id);
       if (!t) return problem(404, "NOT_FOUND", "Not found", "no such guided template");
+      if ((body.dataset == null) === (body.stored_dataset == null)) return problem(422, "SCHEMA_INVALID", "Invalid request", "give exactly one of 'dataset' or 'stored_dataset'");
+      let stored: DatasetVersion["data_schema"] | undefined;
+      if (body.stored_dataset) {
+        const v = storedVersion(state, body.stored_dataset);
+        if (v === null) return problem(404, "NOT_FOUND", "Not found", "the dataset does not exist or has no ready version");
+        if (v === "no-table" || !v.data_schema) return problem(422, "SCHEMA_INVALID", "Invalid request", NO_TABLE);
+        stored = v.data_schema;
+      }
       try {
-        return HttpResponse.json(buildDraft(t, body, scopeOf(request).project));
+        return HttpResponse.json(buildDraft(t, body, scopeOf(request).project, stored ?? undefined));
       } catch (e) {
         if (e instanceof DraftError) {
           return problem(422, "GUIDED_ANSWERS_INVALID", "The answers do not make a spec", e.message, [{ code: "GUIDED_ANSWERS_INVALID", pointer: e.pointer, message: e.message, severity: "error" }]);

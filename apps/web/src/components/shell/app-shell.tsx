@@ -54,6 +54,13 @@ import { UserMenu } from "./user-menu";
  */
 const TourHost = lazy(() => import("@/features/onboarding/tour-host"));
 
+/**
+ * v0.23 (S5): the finish notice, a lazy signed-in chunk (`run-watcher-*`). It says when a run
+ * that the user started in this browser finishes, on whatever page the user is on. The shell
+ * holds this registration only; share links and the client portal do not use the shell.
+ */
+const RunWatcher = lazy(() => import("@/features/notifications/run-watcher"));
+
 /** The `data-tour` anchors of the nav items the tours point at (v0.18 I-8). */
 const NAV_ANCHOR: Readonly<Record<string, string>> = {
   "/guided": "nav.guided",
@@ -446,6 +453,11 @@ export function AppShell({ children }: { children?: ReactNode }) {
       {ws.mode === "session" ? (
         <Suspense fallback={null}>
           <TourHost />
+        </Suspense>
+      ) : null}
+      {ws.mode === "session" && ws.current ? (
+        <Suspense fallback={null}>
+          <RunWatcher />
         </Suspense>
       ) : null}
     </div>

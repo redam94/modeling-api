@@ -350,7 +350,7 @@ describe("what a caller may find", () => {
       const { user } = await openSearch("rui", "/guided");
       await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Primary", hidden: true })).queryByRole("link", { name: "Datasets", hidden: true })).toBeNull());
       const pages = options("Go to").map(titleOf);
-      expect(pages).toEqual(["Guided", "Help me choose", "Recipes", "Integrations", "Usage", "Members", "Tokens", "Settings"]);
+      expect(pages).toEqual(["Guided", "Help me choose", "Workflows", "Integrations", "Usage", "Members", "Tokens", "Settings"]);
       expect(within(group("Actions")).queryByRole("option", { name: /^New spec/ })).toBeNull();
       seen.length = 0;
       await type(user, "eu_media");
@@ -709,7 +709,7 @@ describe("the list of keyboard shortcuts", () => {
       await screen.findByRole("navigation", { name: "Primary" }, T);
       await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Primary", hidden: true })).queryByRole("link", { name: "Datasets", hidden: true })).toBeNull());
       const lines = (await shortcuts(user)).filter((l) => l.startsWith("g"));
-      expect(lines).toEqual(["gg Go to Guided", "go Go to Help me choose", "gw Go to Recipes", "gi Go to Integrations", "gu Go to Usage", "gp Go to Members", "gt Go to Tokens", "g, Go to Settings"]);
+      expect(lines).toEqual(["gg Go to Guided", "go Go to Help me choose", "gw Go to Workflows", "gi Go to Integrations", "gu Go to Usage", "gp Go to Members", "gt Go to Tokens", "g, Go to Settings"]);
       // each listed shortcut works; one that is not listed does nothing
       await user.keyboard("{Escape}");
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

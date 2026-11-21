@@ -46,6 +46,8 @@ const page = {
   library: () => import("@/routes/library"),
   // v0.19: uploaded code (upload, versions, review; its chunk is `plugins-*`).
   plugins: () => import("@/routes/plugins"),
+  // v0.23: report templates (list, upload, check result; its chunk is `report-templates-*`).
+  reportTemplates: () => import("@/routes/report-templates"),
 };
 
 export interface RouterContext {
@@ -555,6 +557,9 @@ const libraryRoute = createRoute({
   }),
 });
 
+// v0.23: the report templates of the project, a page of Make your own.
+const reportTemplatesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/report-templates", component: lazyRouteComponent(page.reportTemplates, "ReportTemplatesPage") });
+
 const dashboardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/dashboards/$dashboardId",
@@ -637,6 +642,7 @@ export const routeTree = rootRoute.addChildren([
   dashboardsRoute,
   dashboardRoute,
   libraryRoute,
+  reportTemplatesRoute,
   pluginNewRoute,
   pluginRoute,
   pluginVersionRoute,

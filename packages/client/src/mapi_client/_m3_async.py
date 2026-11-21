@@ -195,9 +195,15 @@ class AsyncGuided(_Resource):
         *,
         dataset: str | None = None,
         columns: Sequence[ColumnProfile | Mapping[str, Any]] | None = None,
+        stored: bool = False,
     ) -> RoleSuggestions:
         """Suggest a column for every question, from a stored dataset version
-        (``dataset://project/name@vN``) or column profiles (exactly one)."""
+        (``dataset://project/name@vN``) or column profiles (exactly one).
+
+        ``stored=True`` (with ``dataset``, v0.23) answers in the dataset's own dims and
+        variables, for a draft that uses the stored dataset as it is
+        (``draft(stored_dataset=...)``): each column question lists its ``options``, and an
+        ``error`` issue names a question the dataset cannot answer."""
         body = DetectRolesRequest.model_validate(
             {
                 "template_id": template_id,
@@ -205,6 +211,7 @@ class AsyncGuided(_Resource):
                 "columns": None
                 if columns is None
                 else [as_model(ColumnProfile, c) for c in columns],
+                "stored": stored,
             }
         )
         return await self._c.send(m3.detect_roles(body))
@@ -214,7 +221,11 @@ class AsyncGuided(_Resource):
     ) -> GuidedDraft:
         """The ingest mapping, ``ModelSpec`` and YAML for a template's answers (stores
         nothing). Give a :class:`GuidedAnswers` (or mapping) and/or its fields
-        (``template_id=``, ``name=``, ``dataset=``, ``answers=``, ...)."""
+        (``template_id=``, ``name=``, ``dataset=``, ``answers=``, ...).
+
+        v0.23: ``stored_dataset="dataset://project/name@vN"`` in place of ``dataset`` drafts
+        on a dataset version that is already stored: the answers name its dims and variables
+        and the draft has no mapping (``mapping is None``)."""
         base = (
             body.model_dump(mode="json", by_alias=True, exclude_unset=True)
             if isinstance(body, GuidedAnswers)

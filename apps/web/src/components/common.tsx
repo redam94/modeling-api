@@ -9,7 +9,8 @@ import { signIn } from "@/api/session";
 import type { Issue, Problem, RunState } from "@/api/types";
 import { useWorkspace } from "@/features/auth/workspace";
 import { stripAnsi } from "@/lib/ansi";
-import { adviseProblem, type Advice, type AdviceKind } from "@/lib/problems";
+import { fieldName, plainIssue } from "@/lib/plain-issue";
+import { adviseProblem, explainProblem, type Advice, type AdviceKind } from "@/lib/problems";
 import { STATE_META, TONE_CLASSES } from "@/lib/run-state";
 import { cn } from "@/lib/utils";
 
@@ -287,6 +288,13 @@ export function AdviceNotice({ advice, problem, onRetry }: { advice: Advice; pro
   );
 }
 
+/**
+ * A problem from the API. Sign-in, permission, rate and quota problems get the advice notice.
+ * Every other problem says what happened and what to do next in plain words
+ * (`explainProblem`), then each issue as a plain sentence. The server's code, title and detail,
+ * and each issue's code, JSON pointer and own text, are behind "Details" (closed at first; a
+ * native disclosure, so Tab reaches it and Enter or Space opens it).
+ */
 export function ProblemNotice({
   problem,
   title,
@@ -306,17 +314,37 @@ export function ProblemNotice({
     tenantSuspended: ws.current?.tenant.status === "suspended",
   });
   if (advice) return <AdviceNotice advice={advice} problem={problem} onRetry={onRetry} />;
+  const words = explainProblem(problem);
+  const headline = title ?? words.title;
+  const issues = problem.errors ?? [];
   return (
     <div role="alert" className="grid gap-2 rounded-xl border border-destructive/35 bg-destructive/6 p-4">
       <div className="flex items-start gap-2">
         <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
-        <div className="min-w-0">
-          <p className="font-semibold">{title ?? problem.title}</p>
-          {problem.detail ? <p className="text-muted-foreground">{problem.detail}</p> : null}
-          <p className="mt-1 font-mono text-xs text-muted-foreground">{problem.code}</p>
+        <div className="grid min-w-0 gap-1" data-testid="problem-plain">
+          <p className="font-semibold">{headline}</p>
+          <p className="text-muted-foreground">{words.message}</p>
+          <p>{words.next}</p>
+          {onRetry && words.retry ? (
+            <div className="pt-1">
+              <Button size="sm" variant="outline" onClick={onRetry}>
+                <RefreshCw /> Try again
+              </Button>
+            </div>
+          ) : null}
         </div>
       </div>
-      {problem.errors?.length ? <IssueList issues={problem.errors} /> : null}
+      {issues.length ? <PlainIssues issues={issues} /> : null}
+      <details className="text-xs text-muted-foreground">
+        <summary className="focus-ring w-fit cursor-pointer rounded-sm">Details</summary>
+        <div className="mt-1.5 grid gap-1">
+          <p className="font-mono">{problem.code}</p>
+          {/* each of the server's texts is on the page one time only */}
+          {problem.title !== headline ? <p>{problem.title}</p> : null}
+          {problem.detail ? <p className="[overflow-wrap:anywhere]">{problem.detail}</p> : null}
+          {issues.length ? <RawIssues issues={issues} /> : null}
+        </div>
+      </details>
       {problem.untrusted_text ? (
         <details>
           <summary className="cursor-pointer text-xs text-muted-foreground">Output from the run (untrusted)</summary>
@@ -348,38 +376,99 @@ const SEVERITY_CLASS = {
   info: "text-info",
 } as const;
 
+const SEVERITY_DOT = {
+  error: "bg-destructive",
+  warning: "bg-warning",
+  info: "bg-info",
+} as const;
+
+/** What a reader hears before a finding that is not an error (the colour alone does not say it). */
+const SEVERITY_WORD = { error: null, warning: "Warning: ", info: "Note: " } as const;
+
+const issueKey = (issue: Issue, i: number): string => `${issue.code}-${issue.pointer ?? ""}-${i}`;
+
+/** One issue in plain words: the field's name, what is wrong, and the server's suggestion. */
+function PlainIssue({ issue }: { issue: Issue }) {
+  const field = fieldName(issue.pointer);
+  const sev = issue.severity ?? "error";
+  return (
+    <>
+      <span aria-hidden className={cn("mt-[0.45rem] size-1.5 shrink-0 rounded-full", SEVERITY_DOT[sev])} />
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        {SEVERITY_WORD[sev] ? <span className="sr-only">{SEVERITY_WORD[sev]}</span> : null}
+        {field ? (
+          <span>
+            <span className="font-medium">{field.name}</span>
+            {field.where ? <span className="text-xs text-muted-foreground"> in {field.where}</span> : null}
+          </span>
+        ) : null}
+        <span>{plainIssue(issue)}</span>
+        {issue.suggested_action ? <span className="text-xs text-muted-foreground">{issue.suggested_action}</span> : null}
+      </span>
+    </>
+  );
+}
+
+/** The issues as plain sentences (a button for each when the page can go to the place). */
+function PlainIssues({ issues, onSelect }: { issues: readonly Issue[]; onSelect?: ((issue: Issue) => void) | undefined }) {
+  return (
+    <ul aria-label="What to correct" className="grid gap-1.5">
+      {issues.map((issue, i) => (
+        <li key={issueKey(issue, i)}>
+          {onSelect ? (
+            <button
+              type="button"
+              onClick={() => onSelect(issue)}
+              className="focus-ring flex w-full items-start gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-surface-hover"
+            >
+              <PlainIssue issue={issue} />
+            </button>
+          ) : (
+            <div className="flex items-start gap-2 px-2 py-1 text-sm">
+              <PlainIssue issue={issue} />
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * What support and expert users need of each issue, in the order of the plain list: its code,
+ * its JSON pointer, and the validator's own text where the plain sentence replaced it.
+ */
+function RawIssues({ issues }: { issues: readonly Issue[] }) {
+  return (
+    <div role="group" aria-label="Code and place of each item" className="grid gap-1">
+      {issues.map((issue, i) => (
+        <p key={issueKey(issue, i)} className="flex flex-wrap items-baseline gap-x-2">
+          <span className={cn("font-mono font-semibold", SEVERITY_CLASS[issue.severity ?? "error"])}>{issue.code}</span>
+          {issue.pointer ? <span className="font-mono [overflow-wrap:anywhere]">{issue.pointer}</span> : null}
+          {plainIssue(issue) !== issue.message ? <span>{issue.message}</span> : null}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A list of validation issues. v0.23: each issue is a plain sentence with the name of its
+ * field; the codes and JSON pointers are behind one "Details" under the list.
+ */
 export function IssueList({ issues, onSelect }: { issues: readonly Issue[]; onSelect?: (issue: Issue) => void }) {
   return (
-    <ul className="grid gap-1.5">
-      {issues.map((issue, i) => {
-        const sev = issue.severity ?? "error";
-        const body = (
-          <>
-            <span className={cn("font-mono text-xs font-semibold", SEVERITY_CLASS[sev])}>{issue.code}</span>
-            <span className="min-w-0 flex-1">
-              {issue.message}
-              {issue.pointer ? <span className="ml-2 font-mono text-xs text-muted-foreground">{issue.pointer}</span> : null}
-              {issue.suggested_action ? <span className="block text-xs text-muted-foreground">{issue.suggested_action}</span> : null}
-            </span>
-          </>
-        );
-        return (
-          <li key={`${issue.code}-${issue.pointer ?? ""}-${i}`}>
-            {onSelect ? (
-              <button
-                type="button"
-                onClick={() => onSelect(issue)}
-                className="focus-ring flex w-full items-start gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-surface-hover"
-              >
-                {body}
-              </button>
-            ) : (
-              <div className="flex items-start gap-2 px-2 py-1 text-sm">{body}</div>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+    <div className="grid gap-1.5">
+      <PlainIssues issues={issues} onSelect={onSelect} />
+      {issues.length ? (
+        <details className="px-2 text-xs text-muted-foreground">
+          <summary className="focus-ring w-fit cursor-pointer rounded-sm">Details</summary>
+          <div className="mt-1.5">
+            <RawIssues issues={issues} />
+          </div>
+        </details>
+      ) : null}
+    </div>
   );
 }
 

@@ -6,6 +6,7 @@ import { lazy, Suspense } from "react";
 import { useModel, useModels, useModelVersion, useModelVersions } from "@/api/queries";
 import type { Model, ModelVersion } from "@/api/types";
 import { CopyButton, EmptyState, ErrorNotice, KeyValues, LoadingRows, Mono, PageHeader, QueryView } from "@/components/common";
+import { GlossaryTerm } from "@/components/glossary-term";
 import { DataTable } from "@/components/data-table";
 import { ListNoMatches, ListToolbar, matchesQuery, toolbarShown } from "@/components/list-toolbar";
 import { EmptyArt } from "@/components/brand/empty-art";
@@ -16,6 +17,7 @@ import { ValidationStatusBadge } from "@/features/explore/governance-panel";
 import { DiagnosticsTable, PreprocessViewer, ProvenancePanel, ScorecardView, TreeBrowser } from "@/features/models/inspect";
 import { PlotGallery } from "@/features/plots/plot-gallery";
 import { useRecordRecent } from "@/features/search/use-record-recent";
+import { ExportReportButton } from "@/features/reports/export-button";
 import { formatNumber, relativeTime, shortId } from "@/lib/format";
 
 const modelColumns: ColumnDef<Model, unknown>[] = [
@@ -235,6 +237,8 @@ export function ModelVersionPage() {
                 <ShieldCheck /> Validation
               </Link>
             </Button>
+            {/* v0.23: a PowerPoint or PDF report of this version. */}
+            <ExportReportButton modelId={modelId} version={v} />
             <Button asChild>
               <Link to="/score" search={{ model: modelId, version: v }}>
                 <Gauge /> Score
@@ -269,7 +273,15 @@ export function ModelVersionPage() {
                 </CardHeader>
                 <CardContent>
                   {Object.keys(d.metrics ?? {}).length ? (
-                    <KeyValues items={Object.entries(d.metrics ?? {}).map(([k, x]) => [<Mono key={k}>{k}</Mono>, <span key="v" className="tabular">{formatNumber(x)}</span>])} />
+                    <KeyValues
+                      items={Object.entries(d.metrics ?? {}).map(([k, x]) => [
+                        // v0.23: a known metric name gets a help button with its plain definition
+                        <GlossaryTerm key={k} term={k}>
+                          <Mono>{k}</Mono>
+                        </GlossaryTerm>,
+                        <span key="v" className="tabular">{formatNumber(x)}</span>,
+                      ])}
+                    />
                   ) : (
                     <p className="text-muted-foreground">This version has no holdout metrics.</p>
                   )}
@@ -283,11 +295,11 @@ export function ModelVersionPage() {
                   <CardContent>
                     <KeyValues
                       items={[
-                        ["Score modes", (caps.score_modes ?? []).join(", ")],
-                        ["Representation", caps.representation],
-                        ["Contributions", caps.contribution_scale ?? "none"],
-                        ["Owns", (caps.owns ?? []).join(", ") || "—"],
-                        ["Deterministic", caps.deterministic_given_seed === false ? "no" : "given a seed"],
+                        [<GlossaryTerm key="t" term="capability.score_modes">Score modes</GlossaryTerm>, (caps.score_modes ?? []).join(", ")],
+                        [<GlossaryTerm key="t" term="capability.representation">Representation</GlossaryTerm>, caps.representation],
+                        [<GlossaryTerm key="t" term="capability.contributions">Contributions</GlossaryTerm>, caps.contribution_scale ?? "none"],
+                        [<GlossaryTerm key="t" term="capability.owns">Owns</GlossaryTerm>, (caps.owns ?? []).join(", ") || "—"],
+                        [<GlossaryTerm key="t" term="capability.deterministic">Deterministic</GlossaryTerm>, caps.deterministic_given_seed === false ? "no" : "given a seed"],
                       ]}
                     />
                   </CardContent>

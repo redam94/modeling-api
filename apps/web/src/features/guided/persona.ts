@@ -34,6 +34,8 @@ export interface GuidedLock {
   projectLocked: boolean;
   /** …and the lock applies to this user (below project admin). */
   locked: boolean;
+  /** The project has not answered yet, so `locked` is not known (v0.23). */
+  pending: boolean;
 }
 
 export function useGuidedLock(): GuidedLock {
@@ -41,7 +43,8 @@ export function useGuidedLock(): GuidedLock {
   const current = ws.current;
   const info = useProjectInfo(current?.tenant.id, current?.project.project_id, ws.mode === "session");
   const projectLocked = Boolean(info.data?.guided_locked);
-  return { projectLocked, locked: projectLocked && !atLeast(current?.role, "admin") };
+  const asked = ws.mode === "session" && Boolean(current?.tenant.id && current?.project.project_id);
+  return { projectLocked, locked: projectLocked && !atLeast(current?.role, "admin"), pending: asked && info.isPending };
 }
 
 /**

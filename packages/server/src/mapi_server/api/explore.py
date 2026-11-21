@@ -8,7 +8,10 @@
 * ``POST /v1/models:compare``: several model versions side by side (an explore run on the
   first with the others to compare);
 * ``GET /v1/explorations/{run_id}``: the run, and once done the index and signed links to
-  every view (``ui/explore/<section>.json`` and its plots).
+  every view (``ui/explore/<section>.json`` and its plots);
+* ``GET /v1/models/{model_id}/versions/{version}/explorations`` (v0.23): the finished explore
+  runs of a model version, newest first, each with its index (no links), so the Model Explorer
+  shows what was computed before without a new run.
 
 The cheap Data Explorer sections are also written by every ingest (fetch them with
 ``GET …/versions/{version}/artifacts/ui/explore/index.json``) and the Model Explorer's fit
@@ -22,7 +25,7 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Request, status
 from fastapi.responses import JSONResponse
 from mapi_spec.about import DatasetAbout, DatasetAboutUpdate, describe_dataset
-from mapi_spec.api import Exploration
+from mapi_spec.api import Exploration, Page
 from mapi_spec.audit import AuditAction
 from mapi_spec.coords import DataSummary
 from mapi_spec.explore import DataExploreRequest, ModelCompareRequest, ModelExploreRequest
@@ -31,7 +34,7 @@ from mapi_spec.schema import DataSchema
 from mapi_spec.tenancy import ResourceKind
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mapi_server.api.common import Ctx, Idempotency, IdempotencyKeyHeader, Session
+from mapi_server.api.common import Ctx, Idempotency, IdempotencyKeyHeader, Limit, Session
 from mapi_server.api.models import ModelId, VersionNo, _mv
 from mapi_server.api.prior_translations import problem_responses
 from mapi_server.api.runs import run_view
@@ -40,9 +43,11 @@ from mapi_server.db import models as m
 from mapi_server.errors import NotFoundError
 from mapi_server.services.audit import write_audit
 from mapi_server.services.explore import (
+    SAVED_MAX,
     exploration_parts,
     load_exploration,
     resolve_model_ref,
+    saved_explorations,
     submit_dataset_explore,
     submit_model_explore,
 )
@@ -227,6 +232,35 @@ async def explore_model_version(
     run, cached = await submit_model_explore(session, ctx, mv, body)
     await idem.complete("run", run.id, 200 if cached else 202)
     return await _respond(session, ctx, run, cached)
+
+
+@router.get(
+    "/v1/models/{model_id}/versions/{version}/explorations",
+    response_model=Page[Exploration],
+    operation_id="list_model_explorations",
+    summary="The finished explore runs of a model version, newest first, with their indexes",
+    responses=problem_responses("get_exploration"),  # the same problems: NOT_FOUND
+)
+async def list_model_explorations(
+    ctx: Ctx, session: Session, model_id: ModelId, version: VersionNo, limit: Limit = SAVED_MAX
+) -> Page[Exploration]:
+    """What was computed for this version before (forecasts, backtests, sections computed
+    again with other options): each finished explore run of the caller's project with its
+    ``index``, newest first. One page of at most 24 runs (``limit`` asks for fewer;
+    ``next_cursor`` is always null). ``views`` is empty here; ``GET
+    /v1/explorations/{run_id}`` mints the signed links of one run. Runs of an earlier explorer
+    version and comparison runs are not listed, and neither is a run whose every section has
+    a good result in a newer listed run."""
+    _model, mv = await _mv(ctx, session, model_id, version)
+    saved = await saved_explorations(session, ctx, mv, limit=limit)
+    return Page[Exploration](
+        items=[
+            Exploration(
+                run=await run_view(session, run), done=True, target=target, ref=ref, index=index
+            )
+            for run, target, ref, index in saved
+        ]
+    )
 
 
 @router.post(

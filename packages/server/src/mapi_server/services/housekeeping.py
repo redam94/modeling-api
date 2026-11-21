@@ -144,6 +144,7 @@ class Housekeeper:
         tracking = await self.prune_tracking(now=at)
         plugins = await self.plugin_sweeps(now=at)
         transcripts = await self.purge_transcripts(now=at)
+        reports = await self.expire_reports(now=at)
         async with self.ctx.db.session() as s:
             logins = await sweep_expired_logins(s, at=at)
             # windows that are over are dead weight (failure counters of random token
@@ -155,6 +156,7 @@ class Housekeeper:
             + tracking
             + plugins
             + transcripts
+            + reports
             + int(getattr(stale, "rowcount", 0) or 0)
         )
 
@@ -171,6 +173,18 @@ class Housekeeper:
         if removed:
             log.info("deleted %d expired chat transcript turn(s)", removed)
         return removed
+
+    async def expire_reports(self, *, now: datetime) -> int:
+        """v0.23: delete the files of exported reports past their 30 days, the rows of
+        exports that expired or failed long ago, and report template uploads that were
+        never completed (it logs and skips its own failure)."""
+        from mapi_server.services.reports import expire_reports
+
+        try:
+            return await expire_reports(self.ctx, now)
+        except Exception:
+            log.exception("the report housekeeping pass failed")
+            return 0
 
     async def plugin_sweeps(self, *, now: datetime) -> int:
         """The uploaded-plugin sweeps (each one logs and skips its own failure)."""

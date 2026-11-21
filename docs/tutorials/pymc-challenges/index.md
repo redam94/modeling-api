@@ -21,7 +21,7 @@ Each tutorial tells:
 6. How to read the result in the Model Explorer (**Fields**, **Plots**, **Parameters** and
    **Diagnostics**).
 7. How to score or simulate (**Score**, or **Try it** on an endpoint).
-8. How to run the recipe for the case (**Recipes → Run on my data**).
+8. How to run the recipe for the case (**Workflows → Recipes → Run on my data**).
 9. How the numbers compare with the notebook.
 
 Each tutorial also gives the same steps with the CLI and the Python client, in tabs.

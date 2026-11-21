@@ -186,6 +186,34 @@ test("a geo marketing mix from template to shared endpoint", async ({ page }) =>
   await expect(page).toHaveURL(/\/report$/);
 });
 
+test("an analysis on a dataset that is already in the project", async ({ page }) => {
+  await as(page, "ana");
+  // a dataset that fits: its own dims and variables answer the questions, nothing is uploaded
+  await page.goto("/guided/new/geo_mmm");
+  await page.getByRole("radio", { name: "Use a dataset in this project" }).click();
+  await page.getByLabel("Which dataset?").selectOption("dataset://default/eu_media_daily");
+  await expect(page.getByRole("heading", { name: "A few questions about this dataset" })).toBeVisible();
+  await expect(page.getByLabel("Which column is the result you want to explain?")).toHaveValue("revenue_local");
+  await expect(page.getByLabel("Which column holds the date or week?")).toHaveValue("date");
+  await expect(page.getByLabel("Which column names the market or region?")).toHaveValue("market");
+  await expect(page.getByLabel("Which columns are media spend (one per channel)?")).toHaveValue("spend_local");
+  await expect(page.getByTestId("stored-preview")).toContainText("spend_local");
+  await noSideScroll(page);
+  await page.getByRole("button", { name: "Use this dataset and continue" }).click();
+  await expect(page).toHaveURL(/\/guided\/spc_[0-9a-z]+\/priors$/);
+
+  // a dataset that does not fit is refused with the questions it cannot answer
+  await page.goto("/guided/new/customer_choice");
+  await page.getByRole("radio", { name: "Use a dataset in this project" }).click();
+  await page.getByLabel("Which dataset?").selectOption("dataset://default/eu_media_daily");
+  const refusal = page.getByTestId("dataset-misfit");
+  await expect(refusal).toContainText("This dataset does not fit the Customer choice analysis");
+  await expect(refusal).toContainText('The dataset has no variable with text. It is needed for the question "Which column shows the product that the customer chose?".');
+  await expect(page.getByRole("button", { name: "Use this dataset and continue" })).toBeDisabled();
+  await page.getByRole("radio", { name: "Upload a file" }).click();
+  await expect(page.getByText("Drop your spreadsheet here")).toBeVisible();
+});
+
 test("Edit in Expert switches mode and the edit shows up as advanced settings", async ({ page }) => {
   test.setTimeout(60_000);
   await as(page, "ana");

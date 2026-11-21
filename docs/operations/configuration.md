@@ -138,6 +138,12 @@ Refer to [Sharing plots](../guides/sharing-plots.md).
 |---|---|---|
 | `MAPI_RENDER_TIMEOUT_S` | `300` | The wall-clock limit of a `POST /v1/plots:render` run. The sandbox stops the run after this time |
 | `MAPI_INSPECT_TIMEOUT_S` | `300` | The wall-clock limit of an upload inspect run (`POST /v1/datasets/{dataset_id}/uploads/{upload_id}/inspect`). The run reads only the metadata of the file |
+| `MAPI_TEMPLATE_CHECK_TIMEOUT_S` | `120` | The wall-clock limit of the run that checks an uploaded report template (v0.23). The sandbox stops the run after this time |
+| `MAPI_REPORT_TIMEOUT_S` | `600` | The wall-clock limit of a report export run (`POST /v1/models/{model_id}/versions/{version}/reports`) |
+| `MAPI_REPORT_TEMPLATE_MAX_BYTES` | `20971520` | The largest report template file that a user can upload (20 MiB) |
+| `MAPI_REPORT_TEMPLATES_PER_PROJECT` | `20` | The report templates that one project can keep. Refused and failed uploads do not count |
+| `MAPI_REPORT_EXPORTS_PER_USER_PER_DAY` | `30` | The new report exports that one person can start in each 24 hours. An export that is answered from an earlier identical one does not count |
+| `MAPI_REPORT_EXPORT_TTL_DAYS` | `30` | The days that the platform keeps an exported report file. After that, export the report again |
 | `MAPI_RENDER_PLOTLY_ENABLED` | `false` | Accept Plotly plots for static rendering. This needs kaleido and a Chrome or Chromium in the runner image. The base images do not include them. While this setting is off, the server refuses Plotly renders with `MODE_NOT_SUPPORTED` |
 | `MAPI_EMBED_RATE_PER_MINUTE` | `300` | The public views in each minute for one embed link. More views get `429 RATE_LIMITED` |
 | `MAPI_EMBED_IP_RATE_PER_MINUTE` | `120` | The public embed requests in each minute from one client address, valid or not valid. This makes token guesses slower |
@@ -561,6 +567,9 @@ variables that Terraform sets on the Cloud Run services (the deployment contract
 | `MAPI_E2E_SIGNUP_ACCOUNT` | The address that the M3 trust-lifecycle suite (`tests/e2e/test_m3_trust_stack.py`) uses to sign up. It must be a development-IdP account, so that it can sign in (default `viewer@dev.local`) |
 | `MAPI_E2E_GUIDED_ACCOUNT` | The address that the M3 journey (`tests/e2e/test_m3_guided_stack.py`) uses to sign up. It is a development-IdP account (default `viewer@dev.local`) |
 | `MAPI_E2E_KEEP` | `1` keeps the project that the M3.5 journeys make (`tests/e2e/test_m35_stack.py`, `apps/web/e2e/m35-live.e2e.spec.ts`). It also keeps the project of the forecasts-with-actuals journey (`tests/e2e/test_forecast_actuals_stack.py`). Thus you can look at the project in the app ([M3.5 verification](m35-verification.md)) |
+| `MAPI_V023_OUT` | The directory where the v0.23 live journeys (`apps/web/e2e/v023-live.e2e.spec.ts`) put the reports that they download, their screenshots and their evidence file. The default is a new directory in the temporary directory of the system |
+| `MAPI_V023_SEED` | The path of a JSON file with the seed of an earlier run of the v0.23 live journeys. With it, the journeys use the project and the models of that run again and do not fit them again |
+| `MAPI_V023_ALLOW_DEFAULT_STACK` | `1` lets the v0.23 live journeys run against a stack on port 8000. Without it they refuse that port, because that is where your own development stack runs |
 | `MAPI_E2E_WEBHOOK_TLS_DIR` | The location where the webhook receiver of the M3 journey finds `cert.pem` and `key.pem` (default `$MAPI_DATA_DIR/dev/webhook-tls`) |
 | `MAPI_BUDGET_REPORT` | `1` makes `vite build` print each bundle budget of the web app: the chunk, the bytes that it adds and its budget |
 | `MAPI_UPDATE_SNAPSHOTS` | `1` makes the contract snapshot of `mapi_spec` and the Guided catalog fixture of the server tests again (`make snapshots`) |

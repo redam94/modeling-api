@@ -36,6 +36,9 @@ _CONTENT_TYPES: Final = {
     ".svg": "image/svg+xml",
     ".csv": "text/csv",
     ".txt": "text/plain",
+    # v0.23: report templates and exported reports
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".pdf": "application/pdf",
 }
 _DIR_FLAGS: Final = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
 _FILE_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)

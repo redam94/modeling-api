@@ -25,6 +25,7 @@ from mapi_spec.governance import CheckResult, EvidencePack, GovernancePolicy, Mo
 from mapi_spec.ingest import UploadInspection
 from mapi_spec.optimize import OptimizeRequest, OptimizeResult
 from mapi_spec.plots import PlotSpec
+from mapi_spec.reports import ReportJob, ReportResult, TemplateCheckJob, TemplateInspection
 from mapi_spec.run import BundleManifest, OutputManifest, RunSpec
 from mapi_spec.schema import DataSchema, DataSchemaTemplate
 from mapi_spec.spec import (
@@ -98,6 +99,10 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "dataschematemplate.json": DataSchemaTemplate,
     "treeschema.json": TreeSchema,
     "upload-inspection.json": UploadInspection,
+    "report-job.json": ReportJob,
+    "report-result.json": ReportResult,
+    "template-check-job.json": TemplateCheckJob,
+    "template-inspection.json": TemplateInspection,
     "datasummary.json": DataSummary,
     "schemaeffect.json": SchemaEffect,
     "modelmanifest.json": ModelManifest,

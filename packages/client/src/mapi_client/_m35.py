@@ -285,6 +285,15 @@ class ModelInsightMixin(_ExploreWaiting):
             raise_on_failure=raise_on_failure,
         )
 
+    def explorations(
+        self, model_id: str, version: int, *, limit: int | None = None
+    ) -> list[Exploration]:
+        """What was explored for this version before (v0.23): its finished explore runs,
+        newest first (at most 24), each with its ``index``. ``views`` is empty here:
+        ``client.explorations.get(run_id)`` returns one run with its signed links."""
+        page = self._c.send(m35.list_model_explorations(model_id, version, limit))
+        return list(page.items)
+
     def compare(
         self,
         models: Sequence[str] | None = None,

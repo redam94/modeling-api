@@ -9,6 +9,10 @@
  * the diagnostics page shows the version's diagnostics table. Both come from what the version
  * already has, so a version fitted before v0.22 shows them too, and a section that the fit did
  * not compute but that has stored plots counts as applicable.
+ *
+ * v0.23: the Explorer keeps what it computed. The finished explore runs of the version are read
+ * when the page opens, so a forecast or a backtest from an earlier visit shows without a new
+ * run and without a run in the URL; each section shows its newest good result.
  */
 import { Link } from "@tanstack/react-router";
 import { FlaskConical, GitCompare, Settings2 } from "lucide-react";
@@ -20,14 +24,16 @@ import type { ModelVersion } from "@/api/types";
 import { KeyValues, Spinner } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/overlays";
-import { Field, Input, NativeSelect } from "@/components/ui/primitives";
+import { Field, Input, NativeSelect, Skeleton } from "@/components/ui/primitives";
 import { AboutCard } from "@/features/about/about-card";
 import { useAbout } from "@/features/about/api";
 import { bareId } from "@/features/about/labels";
 import { useGrants } from "@/features/auth/workspace";
+import { ExportReportButton } from "@/features/reports/export-button";
+import { relativeTime } from "@/lib/format";
 import { toast } from "@/stores/toast";
 
-import { mergeSections, useBaseIndex, useExploration, useSectionView, useStartExploration, type ExplorerTarget, type ModelExploreRequest, type SectionState, type SplitPlan } from "./api";
+import { mergeSections, useBaseIndex, useExploration, useSavedExplorations, useSectionView, useStartExploration, type ExplorerTarget, type ModelExploreRequest, type SectionState, type SplitPlan } from "./api";
 import { ExplorerNav, RecipePlots, RunBanner, SectionGate, type NavEntry } from "./explorer-shell";
 import { GovernancePanel } from "./governance-panel";
 import { LineagePanel } from "./lineage-panel";
@@ -191,7 +197,7 @@ function SectionContent({ section, view, expert }: { section: ModelSection; view
   }
 }
 
-function SectionPanel({ mv, target, section, state, plotIndex, runId, expert, onCompute, canRun, running }: { mv: ModelVersion; target: ExplorerTarget; section: ModelSection; state: SectionState | undefined; plotIndex: ModelPlotIndex; runId: string | null; expert: boolean; onCompute: () => void; canRun: boolean; running: boolean }) {
+function SectionPanel({ mv, target, section, state, plotIndex, runId, expert, onCompute, canRun, running, loadingSaved, computedAt }: { mv: ModelVersion; target: ExplorerTarget; section: ModelSection; state: SectionState | undefined; plotIndex: ModelPlotIndex; runId: string | null; expert: boolean; onCompute: () => void; canRun: boolean; running: boolean; loadingSaved: boolean; computedAt: string | null }) {
   const view = useSectionView(target, state, runId, section);
   const meta = MODEL_SECTION_META[section];
   return (
@@ -201,16 +207,29 @@ function SectionPanel({ mv, target, section, state, plotIndex, runId, expert, on
         isPending={view.isPending}
         error={view.error}
         notComputed={
-          <div className="grid justify-items-start gap-3 rounded-lg border border-dashed p-5 text-sm" data-testid="section-missing">
-            <p className="text-muted-foreground">
-              {section === "backtest" ? "A backtest fits the model again on earlier parts of the history. Then it scores each fit on the periods that came next. It runs in the sandbox and can take some minutes." : "The sandbox computes this view when you ask for it."}
-            </p>
-            <Button size="sm" onClick={onCompute} disabled={!canRun || running}>
-              {running ? <Spinner /> : <FlaskConical />} Compute it now
-            </Button>
-          </div>
+          // Not "compute it now" before the saved results arrived: one of them can be this view.
+          loadingSaved ? (
+            <div className="grid gap-3" aria-busy="true" aria-label="Loading the saved results">
+              <Skeleton className="h-16" />
+              <Skeleton className="h-72" />
+            </div>
+          ) : (
+            <div className="grid justify-items-start gap-3 rounded-lg border border-dashed p-5 text-sm" data-testid="section-missing">
+              <p className="text-muted-foreground">
+                {section === "backtest" ? "A backtest fits the model again on earlier parts of the history. Then it scores each fit on the periods that came next. It runs in the sandbox and can take some minutes." : "The sandbox computes this view when you ask for it."}
+              </p>
+              <Button size="sm" onClick={onCompute} disabled={!canRun || running}>
+                {running ? <Spinner /> : <FlaskConical />} Compute it now
+              </Button>
+            </div>
+          )
         }
       >
+        {state?.status === "ok" && computedAt ? (
+          <p className="text-xs text-muted-foreground" data-testid="section-saved">
+            This is a saved result. The sandbox calculated it {relativeTime(computedAt)}.
+          </p>
+        ) : null}
         {view.data ? <SectionContent section={section} view={view.data} expert={expert} /> : null}
         <RecipePlots target={target} state={state} runId={runId} expert={expert} />
       </SectionGate>
@@ -309,13 +328,17 @@ export function ModelExplorer({ mv, modelId, version, tab, onTab, runId, onRun, 
   const target = useMemo((): ExplorerTarget => ({ kind: "model", id: modelId, version }), [modelId, version]);
   const base = useBaseIndex(target);
   const run = useExploration(runId);
+  const saved = useSavedExplorations(target, run.data);
   const start = useStartExploration(target);
   const grants = useGrants();
   const canRun = can(grants, "create", "run");
   const [optionsOpen, setOptionsOpen] = useState(false);
   const plotIndex = useModelPlotIndex(modelId, version);
-  const states = useMemo(() => fitOnlyAbsent(mergeSections(MODEL_ORDER, base.data, run.data), base.data), [base.data, run.data]);
+  const states = useMemo(() => fitOnlyAbsent(mergeSections(MODEL_ORDER, base.data, run.data, saved.data), base.data), [base.data, run.data, saved.data]);
   const byId = new Map(states.map((s) => [s.section, s]));
+  // While the saved results load, a view that looks missing can still arrive: nothing is offered to compute yet.
+  const loading = base.isPending || saved.isLoading;
+  const computedAt = (id: string | undefined): string | null => (id ? ((id === run.data?.run.id ? run.data : saved.data?.find((e) => e.run.id === id))?.run.finished_at ?? null) : null);
   const missing = states.filter((s) => s.status === "missing").map((s) => s.section);
   const running = Boolean(run.data && !run.data.done) || start.isPending;
   const explore = (req: ModelExploreRequest) =>
@@ -374,6 +397,8 @@ export function ModelExplorer({ mv, modelId, version, tab, onTab, runId, onRun, 
         expert={expert}
         canRun={canRun}
         running={running}
+        loadingSaved={saved.isLoading}
+        computedAt={computedAt(byId.get(tab)?.runId)}
         onCompute={() => explore({ ...defaultModelRequest(missing), sections: [...new Set([tab, ...missing.filter((s) => ON_DEMAND.includes(s))])] })}
       />
     );
@@ -382,10 +407,10 @@ export function ModelExplorer({ mv, modelId, version, tab, onTab, runId, onRun, 
     <div className="grid gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
         <p className="text-sm text-muted-foreground">
-          {base.isPending ? "Loading the views…" : missing.length ? `The sandbox computes forecasts and backtests when you ask for them (${missing.map((s) => MODEL_SECTION_META[s].title.toLowerCase()).join(", ")}).` : "Every view is ready."}
+          {loading ? "Loading the views…" : missing.length ? `The sandbox computes forecasts and backtests when you ask for them (${missing.map((s) => MODEL_SECTION_META[s].title.toLowerCase()).join(", ")}).` : "Every view is ready."}
         </p>
         <div className="flex flex-wrap gap-2">
-          {missing.length ? (
+          {missing.length && !loading ? (
             <Button onClick={() => explore(defaultModelRequest(missing))} disabled={!canRun || running}>
               {running ? <Spinner /> : <FlaskConical />} {expert ? "Compute forecast and backtest" : "Check how it forecasts"}
             </Button>
@@ -400,9 +425,20 @@ export function ModelExplorer({ mv, modelId, version, tab, onTab, runId, onRun, 
               <GitCompare /> Compare
             </Link>
           </Button>
+          {/* v0.23: the report of this version as a PowerPoint or PDF file (the dialog loads on click) */}
+          <ExportReportButton modelId={modelId} version={version} />
         </div>
       </div>
       <RunBanner exploration={run.data} error={run.error} title="Computing the views" />
+      {/* The list of saved results did not load: that is not "nothing was computed". */}
+      {saved.isError ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/8 px-4 py-3 text-sm" data-testid="saved-unavailable">
+          <p>The app could not load the saved results. The page shows the views of the fit. A view that you calculated before can be missing.</p>
+          <Button variant="outline" size="sm" onClick={() => void saved.refetch()} disabled={saved.isFetching}>
+            {saved.isFetching ? <Spinner /> : null} Try again
+          </Button>
+        </div>
+      ) : null}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[13rem_minmax(0,1fr)]">
         <ExplorerNav entries={entries} current={tab} onSelect={(id) => onTab(id as ModelTab)} label="Model Explorer sections" />
         <div className="min-w-0">{body}</div>

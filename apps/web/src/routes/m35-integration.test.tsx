@@ -2,7 +2,7 @@
  * How the M3.5 screens fit together (mock API): the workflow run monitor leads to the model it
  * fitted, the Model Explorer to the version's validations and the governance pages, the Data
  * Explorer to the readiness workflow with the data bound, and the navigation of each persona
- * to its own entry points (Guided: Help me choose and Recipes).
+ * to its own entry points (Guided: Help me choose and Workflows, which opens on the recipes).
  */
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -35,7 +35,7 @@ afterAll(() => server.close());
 
 describe("navigation of each persona", () => {
   it("gives Guided users Help me choose and the recipes first, Expert users the workflows", () => {
-    expect(GUIDED_MODE_NAV.slice(0, 3).map((n) => n.label)).toEqual(["Guided", "Help me choose", "Recipes"]);
+    expect(GUIDED_MODE_NAV.slice(0, 3).map((n) => n.label)).toEqual(["Guided", "Help me choose", "Workflows"]);
     expect(GUIDED_MODE_NAV).not.toContain(WORKFLOWS_NAV);
     expect(GUIDED_MODE_NAV.filter((n) => n.to === "/workflows")).toEqual([RECIPES_NAV]);
     expect(EXPERT_NAV).toContain(WORKFLOWS_NAV);
@@ -53,10 +53,12 @@ describe("navigation of each persona", () => {
     useUi.setState({ persona: "guided", personas: {} });
     renderApp("/workflows");
     expect(await screen.findByRole("heading", { name: "Workflows" }, T)).toBeInTheDocument();
-    const nav = screen.getAllByRole("navigation").find((n) => within(n).queryByRole("link", { name: /Recipes/ }));
+    const nav = screen.getAllByRole("navigation").find((n) => within(n).queryByRole("link", { name: /Workflows/ }));
     expect(nav).toBeDefined();
     expect(within(nav!).getByRole("link", { name: /Help me choose/ })).toHaveAttribute("href", "/choose");
-    expect(within(nav!).queryByRole("link", { name: /^Workflows/ })).toBeNull();
+    // v0.23: one item under one name (it was "Recipes" beside the Expert "Workflows").
+    expect(within(nav!).getAllByRole("link", { name: /^Workflows/ })).toHaveLength(1);
+    expect(within(nav!).queryByRole("link", { name: /^Recipes/ })).toBeNull();
   });
 });
 

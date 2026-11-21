@@ -29,6 +29,7 @@ platform-wide ``catalogs`` table.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -38,6 +39,7 @@ from mapi_plots.sanitize import SanitizeError, sanitize_plot
 from mapi_spec._types import MetricName
 from mapi_spec.actuals import DataSpace, data_space_of
 from mapi_spec.api import Lineage, ObjectRef, Scorecard, ScorecardItem, new_id
+from mapi_spec.audit import SYSTEM_ACTOR_ID, AuditAction, AuditOutcome, make_audit_event
 from mapi_spec.calibration import PRIOR_TRANSLATION_OUTPUT
 from mapi_spec.capabilities import Diagnostic
 from mapi_spec.catalog import Catalog
@@ -73,6 +75,7 @@ from mapi_spec.jobs import (
 from mapi_spec.loader import canonical_json, spec_hash
 from mapi_spec.optimize import OPTIMIZE_OUTPUT
 from mapi_spec.plots import MAX_PLOT_EXAMPLES, PlotExamples, PlotSpec
+from mapi_spec.reports import MAX_REPORT_BYTES
 from mapi_spec.run import (
     MANIFEST_OBJECT_NAME,
     Actor,
@@ -98,6 +101,7 @@ from mapi_spec.storage import (
     dataset_prefix,
     run_prefix,
 )
+from mapi_spec.tenancy import PrincipalKind, ResourceKind
 from mapi_spec.tree import MAX_TREE_NODES, NodePath, TreeSchema
 from mapi_spec.validate import ResolvedSpec, ScoreMetadata
 from mapi_spec.views import EXPLORE_PREFIX
@@ -111,6 +115,7 @@ from mapi_server.db import models as m
 from mapi_server.jsonlimits import JsonTooDeep, loads_limited
 from mapi_server.observability import metrics as obs_metrics
 from mapi_server.observability.tracing import run_span
+from mapi_server.services.audit import add_audit
 from mapi_server.services.optimize import parse_optimize_result
 from mapi_server.services.prior_translations import parse_prior_translation
 from mapi_server.services.runs import append_event, apply_transition, now
@@ -408,7 +413,206 @@ class Finalizer:
             return await self._inspect(v)
         if kind is RunKind.PLUGIN_INSPECT or kind is RunKind.PLUGIN_DESCRIBE:
             return await self._plugin_check(v)
+        if kind is RunKind.TEMPLATE_CHECK:
+            return await self._template_check(v)
+        if kind is RunKind.REPORT:
+            return await self._report(v)
         return await self._outputs_only(v)
+
+    # ............................................................ report templates (v0.23)
+    async def _template_check(self, v: _Verified) -> RunState | None:
+        """A ``template_check`` run must upload a valid ``template/inspection.json``
+        (size-capped JSON, validated as :class:`TemplateInspection`). The run decided; this
+        stores its decision on the template in the transaction that marks the run
+        succeeded. For a template without problems the checked copy and the sample report
+        are copied (server side, write-once) from the run's scratch to the data bucket
+        first: the scratch is deleted with the run. The files are never opened here."""
+        from mapi_spec.reports import TEMPLATE_INSPECTION_OUTPUT, TemplateInspection
+
+        from mapi_server.services import reports
+
+        meta = v.objects.get(TEMPLATE_INSPECTION_OUTPUT)
+        if meta is None:
+            if v.partial:
+                return await self._commit(v)
+            raise IntegrityError(f"a template_check run must upload {TEMPLATE_INSPECTION_OUTPUT}")
+        cap = min(self.ctx.settings.max_sidecar_bytes, 1024 * 1024)
+        try:
+            inspection = TemplateInspection.model_validate(
+                await self._read_json(run_bucket(v), meta, cap)
+            )
+        except ValidationError as exc:
+            raise IntegrityError(
+                f"{TEMPLATE_INSPECTION_OUTPUT} does not match the TemplateInspection schema",
+                untrusted_text=str(exc)[:8000],
+            ) from exc
+        run = v.run
+        template_id = (run.labels or {}).get(reports.LABEL_TEMPLATE)
+        # the template may have been deleted while its check ran: then nothing is copied
+        # (a copy in the data bucket that no row names would stay for ever)
+        upload: tuple[str, str] | None = None
+        if isinstance(template_id, str):
+            async with self.ctx.db.session() as session:
+                waiting = await session.get(m.ReportTemplate, template_id)
+                if (
+                    waiting is not None
+                    and waiting.tenant_id == run.tenant_id
+                    and waiting.check_run_id == run.id
+                    and waiting.state == "checking"
+                ):
+                    upload = (waiting.bucket, waiting.object_name)
+        copy: ObjectMeta | None = None
+        sample: ObjectMeta | None = None
+        if inspection.ok and upload is not None and isinstance(template_id, str) and not v.partial:
+            source = v.objects.get(inspection.normalized or "")
+            if source is None or inspection.normalized_sha256 is None:
+                raise IntegrityError("an accepted template must come with its checked copy")
+            if source.size > self.ctx.settings.report_template_max_bytes * 2:
+                raise IntegrityError("the checked copy of the template is too large")
+            fmt = inspection.format
+            data = self.ctx.buckets.data
+            copy = await self._copy(
+                source,
+                data,
+                reports.template_copy_key(run.tenant_id, run.project_id, template_id, fmt),
+            )
+            made = v.objects.get(inspection.sample or "")
+            if made is not None and made.size <= MAX_REPORT_BYTES:
+                sample = await self._copy(
+                    made,
+                    data,
+                    reports.template_sample_key(run.tenant_id, run.project_id, template_id, fmt),
+                )
+        doc = inspection.model_dump(mode="json")
+        codes: list[Any] = sorted({str(p.code) for p in inspection.problems})[:50]
+
+        async def apply(session: AsyncSession, row: m.Run) -> None:
+            # the run names its template (a label set at submit): a primary-key read, and
+            # the template must still point at this run
+            if not isinstance(template_id, str):
+                return
+            template = await session.get(m.ReportTemplate, template_id, with_for_update=True)
+            if (
+                template is None  # deleted meanwhile: nothing to store
+                or template.tenant_id != row.tenant_id
+                or template.check_run_id != row.id
+                or template.state != "checking"
+            ):
+                return
+            template.inspection = doc
+            template.updated_at = now()
+            if copy is not None:
+                template.state = "ready"
+                template.template_object = copy.name
+                template.template_generation = copy.generation
+                template.template_sha256 = inspection.normalized_sha256
+                if sample is not None:
+                    template.sample_object = sample.name
+                    template.sample_generation = sample.generation
+                return
+            template.state = "refused" if inspection.problems else "failed"
+            await add_audit(
+                session,
+                [
+                    make_audit_event(
+                        action=AuditAction.REPORT_TEMPLATE_REFUSE,
+                        resource_kind=ResourceKind.LIBRARY,
+                        outcome=AuditOutcome.SUCCESS,
+                        ts=now(),
+                        fingerprint_key=b"",
+                        tenant_id=template.tenant_id,
+                        project_id=template.project_id,
+                        actor_kind=PrincipalKind.SERVICE,
+                        actor_id=SYSTEM_ACTOR_ID,
+                        resource_id=template.id,
+                        details={
+                            "state": template.state,
+                            "codes": codes,
+                        },
+                    )
+                ],
+            )
+
+        state = await self._commit(v, apply)
+        if state is not None and upload is not None:
+            # the check is over: the upload itself (with its slides and its author details)
+            # is not needed any more. Housekeeping deletes it if this delete fails.
+            with contextlib.suppress(Exception):
+                await self.ctx.store.delete(*upload)
+        return state
+
+    async def _report(self, v: _Verified) -> RunState | None:
+        """A ``report`` run must upload ``report/report.json`` (a :class:`ReportResult`) and
+        the file it names. The file is copied (server side, write-once) from the run's
+        scratch to the data bucket and the export becomes ``ready`` in the transaction that
+        marks the run succeeded. A run that ended partial has no complete report: its export
+        is marked ``failed``, so it is never served and never reused. The file is never
+        opened here."""
+        from mapi_spec.reports import REPORT_RESULT_OUTPUT, ReportJob, ReportResult, report_output
+
+        from mapi_server.services import reports
+
+        run = v.run
+        report_id = (run.labels or {}).get(reports.LABEL_REPORT)
+        result: ReportResult | None = None
+        stored: ObjectMeta | None = None
+        if not v.partial:
+            try:
+                job = ReportJob.model_validate(run.payload)
+            except ValidationError as exc:
+                raise IntegrityError("the report run's job is not a ReportJob") from exc
+            meta = v.objects.get(REPORT_RESULT_OUTPUT)
+            file_meta = v.objects.get(report_output(job.format))
+            if meta is None or file_meta is None:
+                raise IntegrityError(
+                    f"a report run must upload {REPORT_RESULT_OUTPUT} and its report file"
+                )
+            try:
+                result = ReportResult.model_validate(
+                    await self._read_json(run_bucket(v), meta, 1024 * 1024)
+                )
+            except ValidationError as exc:
+                raise IntegrityError(
+                    f"{REPORT_RESULT_OUTPUT} does not match the ReportResult schema",
+                    untrusted_text=str(exc)[:8000],
+                ) from exc
+            if result.format != job.format or len(result.charts) != len(job.charts):
+                raise IntegrityError("the report result does not match the report job")
+            if not 0 < file_meta.size <= MAX_REPORT_BYTES:
+                raise IntegrityError("the report file is empty or larger than the limit")
+            if isinstance(report_id, str):
+                stored = await self._copy(
+                    file_meta,
+                    self.ctx.buckets.data,
+                    reports.report_key(run.tenant_id, run.project_id, report_id, job.format),
+                )
+
+        async def apply(session: AsyncSession, row: m.Run) -> None:
+            if not isinstance(report_id, str):
+                return
+            export = await session.get(m.ReportExport, report_id, with_for_update=True)
+            if (
+                export is None
+                or export.tenant_id != row.tenant_id
+                or export.run_id != row.id
+                or export.state != "running"
+            ):
+                return
+            if result is None or stored is None:
+                export.state = "failed"
+                export.problem = Problem.from_code(
+                    ErrorCode.INTERNAL_ERROR,
+                    "The platform could not write the complete report. Export the report again.",
+                ).model_dump(mode="json")
+                return
+            export.state = "ready"
+            export.object_name = stored.name
+            export.object_generation = stored.generation
+            export.size_bytes = stored.size
+            export.pages = result.pages
+            export.charts = [c.model_dump(mode="json") for c in result.charts]
+
+        return await self._commit(v, apply)
 
     # ................................................................... plugin checks
     async def _plugin_check(self, v: _Verified) -> RunState | None:

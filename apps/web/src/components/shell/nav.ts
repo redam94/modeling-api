@@ -82,11 +82,14 @@ export const WORKFLOWS_NAV: NavItem = {
   description: "Tests, models and checks in one automated graph",
 };
 
-/** …and as Guided users see them: ready-made recipes run on their data (the same route). */
+/**
+ * …and as Guided users see them: the same page under the same name (v0.23; it was "Recipes",
+ * a word that also names model recipes and plot recipes). Only the description differs: the
+ * page opens on the ready-made recipes for them. The constant keeps its name for its importers.
+ */
 export const RECIPES_NAV: NavItem = {
   ...WORKFLOWS_NAV,
-  label: "Recipes",
-  description: "Ready-made analyses that check your data, fit a model and explain each step",
+  description: "Ready-made recipes and your own workflows: check your data, fit a model and explain each step",
 };
 
 /** v0.18 (D1, D23): "Make your own", the team's no-code models, prep presets, chart styles and workflow templates. */
@@ -140,7 +143,7 @@ export const SETTINGS_NAV: NavItem = {
 
 /**
  * Guided mode's navigation (v0.18 D23): seven items an analyst needs first (Guided, Help me
- * choose and the recipes, then dashboards, data, models and Make your own)…
+ * choose and the workflows, then dashboards, data, models and Make your own)…
  */
 export const GUIDED_PRIMARY_NAV: NavItem[] = [GUIDED_NAV, CHOOSE_NAV, RECIPES_NAV, DASHBOARDS_NAV, DATASETS_NAV, MODELS_NAV, LIBRARY_NAV];
 

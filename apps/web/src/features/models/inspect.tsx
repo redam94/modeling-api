@@ -7,6 +7,7 @@ import { modelArtifactLink, qk, useCatalog, useProjectScope } from "@/api/querie
 import type { Capabilities, Diagnostic, ModelVersion, Scorecard } from "@/api/types";
 import { EmptyState, ErrorNotice, JsonBlock, KeyValues, LoadingRows, Mono } from "@/components/common";
 import { DataTable } from "@/components/data-table";
+import { GlossaryTerm } from "@/components/glossary-term";
 import { Badge, Card, CardContent, CardHeader, CardTitle, TBody, TD, TH, THead, TR, Table } from "@/components/ui/primitives";
 import { findModel } from "@/features/editor/spec-hints";
 import { stateArrayPlot } from "@/features/plots/builtin-specs";
@@ -43,7 +44,13 @@ export function ScorecardView({ scorecard }: { scorecard: Scorecard | null | und
             <div className="text-right text-xs tabular">
               <p className="font-mono text-sm">{formatNumber(item.value)}</p>
               {item.threshold != null ? <p className="text-muted-foreground">limit {formatNumber(item.threshold)}</p> : null}
-              {item.metric ? <p className="text-muted-foreground">{item.metric}</p> : null}
+              {item.metric ? (
+                <p className="text-muted-foreground">
+                  <GlossaryTerm term={item.metric} className="justify-end">
+                    {item.metric}
+                  </GlossaryTerm>
+                </p>
+              ) : null}
             </div>
           ) : null}
         </li>
@@ -66,7 +73,14 @@ const diagnosticColumns: ColumnDef<Diagnostic, unknown>[] = [
     accessorFn: (d) => Object.entries(d.coords ?? {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", "),
     cell: ({ getValue }) => <span className="font-mono text-xs text-muted-foreground">{String(getValue()) || "—"}</span>,
   },
-  { accessorKey: "metric", header: "Metric", cell: ({ getValue }) => (getValue() as string | null) ?? "—" },
+  {
+    accessorKey: "metric",
+    header: "Metric",
+    cell: ({ getValue }) => {
+      const metric = getValue() as string | null;
+      return metric ? <GlossaryTerm term={metric}>{metric}</GlossaryTerm> : "—";
+    },
+  },
   { accessorKey: "value", header: "Value", cell: ({ getValue }) => <span className="tabular">{formatNumber(getValue() as number | null)}</span> },
   { accessorKey: "threshold", header: "Threshold", cell: ({ getValue }) => <span className="tabular text-muted-foreground">{formatNumber(getValue() as number | null)}</span> },
   { accessorKey: "message_expert", header: "Message", cell: ({ getValue }) => <span className="line-clamp-2">{String(getValue())}</span> },

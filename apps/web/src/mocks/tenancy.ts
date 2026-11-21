@@ -169,6 +169,8 @@ const CLIENT_ROUTES: readonly (readonly [string, RegExp])[] = [
 const DASHBOARD_RUN = /^\/v1\/dashboards\/[^/:]+\/(?:whatif:evaluate|scenarios|actuals|predictions|batch|readouts\/\d+:keep)$/;
 /** v0.18 library reads that are POSTs (`:use`, `charts:preview`): open to viewers. */
 const LIBRARY_READ_POST = /^\/v1\/library(?:\/[^/:]+:use|\/charts:preview)$/;
+/** v0.23: any project member may export a report of a model version they can read. */
+const REPORT_EXPORT_POST = /^\/v1\/models\/[^/:]+\/versions\/\d+\/reports$/;
 /** v0.20 chat turns and read tokens are (dashboard, read): open to viewers. */
 const DASHBOARD_READ_POST = /^\/v1\/dashboards\/[^/:]+\/(?:chat|read-tokens(?:\/[^/:]+)?)$/;
 
@@ -637,7 +639,7 @@ export function createTenancyHandlers(state: TenancyState = createTenancyState()
         return problem(403, "FORBIDDEN", "Not allowed", "the tenant is suspended");
       }
       const tokenRoute = url.pathname.startsWith("/v1/tokens");
-      if (request.method !== "GET" && !tokenRoute && role === "viewer" && !/:validate$/.test(url.pathname) && !DASHBOARD_RUN.test(url.pathname) && !LIBRARY_READ_POST.test(url.pathname) && !DASHBOARD_READ_POST.test(url.pathname)) {
+      if (request.method !== "GET" && !tokenRoute && role === "viewer" && !/:validate$/.test(url.pathname) && !DASHBOARD_RUN.test(url.pathname) && !LIBRARY_READ_POST.test(url.pathname) && !REPORT_EXPORT_POST.test(url.pathname) && !DASHBOARD_READ_POST.test(url.pathname)) {
         return problem(403, "FORBIDDEN", "Not allowed", "the viewer role cannot change or run anything here");
       }
       if (EMPTY_PROJECTS.has(header) && request.method === "GET" && LIST_RE.test(url.pathname)) return page([]);

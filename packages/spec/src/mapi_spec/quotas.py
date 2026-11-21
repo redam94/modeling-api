@@ -111,13 +111,16 @@ _INTERACTIVE_KINDS = frozenset(
         RunKind.TRANSLATE_PRIORS,  # M3: a guided user waits for it while drafting
         RunKind.EXPLORE,  # M3.5: someone is looking at the explorer
         RunKind.INSPECT,  # M4: someone is mapping an HDF5 upload in the wizard
+        RunKind.TEMPLATE_CHECK,  # v0.23: someone waits for the check in the upload dialog
+        RunKind.REPORT,  # v0.23: someone waits for the file after "Export report"
     }
 )
 
 
 def default_priority(kind: RunKind | str) -> PriorityClass:
     """Interactive for short, user-facing kinds (score, render, derive, validate, describe,
-    translate_priors); batch for fits, ingest, evaluate, optimise and fan-out parents."""
+    translate_priors, explore, inspect, template_check, report); batch for fits, ingest,
+    evaluate, optimise and fan-out parents."""
     return PriorityClass.INTERACTIVE if RunKind(kind) in _INTERACTIVE_KINDS else PriorityClass.BATCH
 
 

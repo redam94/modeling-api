@@ -48,6 +48,7 @@ from mapi_spec.capabilities import Diagnostic
 from mapi_spec.guided import GUIDED_TEMPLATES
 from mapi_spec.schema import Role
 from mapi_spec.scorecard import (
+    PERCENT_METRICS,
     SCORECARD_CHECKS,
     CheckThresholds,
     Scorecard,
@@ -154,9 +155,10 @@ _HOLDOUT_METRICS: Final = tuple(
 )
 """Every metric a holdout check reads from ``metrics.json``."""
 
-_PERCENT_METRICS: Final = frozenset({"mape", "smape", "wape"})
+_PERCENT_METRICS: Final = PERCENT_METRICS
 """Metrics ``mapi_sdk.metrics`` reports in percent; the scorecard's thresholds and its ``pct``
-messages are fractions (``holdout.mape`` warns above 0.10), so these are divided by 100."""
+messages are fractions (``holdout.mape`` warns above 0.10), so these are divided by 100. The
+set lives in ``mapi_spec.scorecard`` because the server's reports read the same metrics."""
 
 
 def _holdout(bundle: Bundle, out: dict[str, Measured], why: dict[str, str]) -> None:

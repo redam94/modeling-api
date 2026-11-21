@@ -238,6 +238,19 @@ def compare_model_versions(
     )
 
 
+def list_model_explorations(
+    model_id: str, version: int, limit: int | None
+) -> Call[Page[Exploration]]:
+    """v0.23: the finished explore runs of a model version, newest first, with their indexes:
+    one page (``views`` is empty: :func:`get_exploration` mints the links of one run)."""
+    return Call(
+        "GET",
+        f"{_mv(model_id, version)}/explorations",
+        parse_model(Page[Exploration]),
+        params=page_params(limit),
+    )
+
+
 def optimize_model_version(
     model_id: str,
     version: int,

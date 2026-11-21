@@ -10,7 +10,7 @@ import { qk, useProjectScope, useSpec, useSpecRevision, useSpecRevisions } from 
 import type { DatasetVersion, Dataset, ModelVersion, Run, SpecDoc, SpecRevision } from "@/api/types";
 
 import { useDatasetByName, useFitRuns, useGuidedTemplate, useLatestDatasetVersion, useModelVersionForRun } from "./api";
-import { advancedChanges, datasetNameOf, GUIDED_MESSAGE, guidedTemplateOf, specName } from "./session";
+import { advancedChanges, datasetNameOf, datasetVersionOf, GUIDED_MESSAGE, guidedTemplateOf, specName } from "./session";
 import type { GuidedTemplate, SpecDocument } from "./types";
 
 export interface GuidedSession {
@@ -54,7 +54,8 @@ export function useGuidedSession(specId: string): SessionState {
   const templateId = guidedTemplateOf(document);
   const template = useGuidedTemplate(templateId);
   const dataset = useDatasetByName(datasetNameOf(document));
-  const version = useLatestDatasetVersion(dataset.data?.id);
+  // the newest version, or the one the spec names (an analysis on a stored dataset)
+  const version = useLatestDatasetVersion(dataset.data?.id, datasetVersionOf(document));
   const fits = useFitRuns(specId);
   const runs = useMemo(() => fits.data ?? [], [fits.data]);
   const lastGoodFit = runs.find((r) => r.state === "succeeded" && r.output_model_version_id) ?? null;

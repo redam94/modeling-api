@@ -305,6 +305,52 @@ each draw** to float precision. The reason is that the grid comes from the same 
 Also, linear preprocessing does not change the multiplier. `packages/runner/tests/test_guided.py`
 checks this.
 
+### Saved answers <span class="mapi-badge">v0.23</span> { #saved-answers }
+
+The "What if…" step keeps the answers of the full model: "Run exact", the quick scenarios and
+the forecast.
+
+- **The same question is not calculated again.** A score request from Guided mode goes to
+  `POST /v1/models/{id}/versions/{n}:score` with the `guided` label. If an earlier run of
+  your project answered the identical call for the same model version, the server gives that
+  run and its outputs. It starts no new run.
+- **The call must be the same in all its parts.** The earlier run must have the same request,
+  the same data, the same resource class, the same timeout and the same labels. If one of
+  these is different, the server starts a run with the options of the call. The server does
+  not ignore an option.
+- **The answer must still be there.** The platform keeps the output files of a run for a
+  limited time. If one output file of the earlier run is gone, the server starts a new run.
+  A run that is in progress answers the call. A run that is being cancelled does not.
+- **You must be permitted to read the run.** The server gives you an earlier run only if you
+  can read the runs of the project (`GET /v1/runs/{run_id}`). A token that can only score
+  (`score:*`) always gets its own run.
+- **The answer stays on the page.** Each card keeps its last answer for the browser tab.
+  After you load the page again, the card shows the answer with the question: the positions
+  of the sliders, the scenario or the horizon. The page sends no request for this. When you
+  close the tab, the browser removes the kept answers. In a new tab, click the button again:
+  the answer comes from the earlier run.
+- **Other callers do not change.** A score request without the `guided` label starts a run
+  each time, as before. A request with inline data always starts a run. A score through an
+  endpoint (`POST /v1/endpoints/{alias}/score`) and a run from `POST /v1/runs` also always
+  start a run, with or without the label.
+
+The instant answer of the sliders is calculated in the browser from the grid. It needs no run.
+
+## When a fit ends <span class="mapi-badge">v0.23</span> { #when-a-fit-ends }
+
+You can leave the "Fit the model" step while the fit runs. When the fit ends, a notice at the
+top right of the page that you are on tells you the result. Its link opens the results of the
+analysis, or the "Fit the model" step if the fit did not finish. See
+[Finish notices](web-ui.md#finish-notices) for the rules and for browser notifications.
+
+If the fit did not finish, the step tells you the reason in plain words and what to do next.
+For example: "The work was too large for the resource class that it ran on. Try again with a
+larger resource class, or use less data, fewer draws or fewer chains." **Details** below the
+text has the error code and the text that the server sent. **Technical details** opens the
+run page with the logs. **Fit again** starts a new fit.
+
+A start that the server refuses (a quota, a missing dataset) shows in the same way.
+
 ## Future covariates
 
 A forecast needs the future values of its covariates, for example spend and prices. Guided
@@ -350,3 +396,33 @@ precise, also when the totals are uncertain.
 
 The two views exist only for models with outputs that are posterior draws. The platform cannot
 add other representations across geos.
+
+## Export a report <span class="mapi-badge">v0.23</span> { #export-a-report }
+
+You can give the results of a Guided analysis to other persons as a file. On the Results
+step, click **Export report**. Then select PowerPoint or PDF, and select a template.
+
+The report holds these pages, in this sequence:
+
+1. A cover.
+2. The headline: the result of the scorecard as one plain sentence.
+3. The key numbers.
+4. The checks of the scorecard.
+5. One chart on each page.
+6. The method notes.
+7. The caveats.
+8. A closing page.
+
+These rules apply:
+
+- **Templates.** **Light** and **Midnight** come with the platform. Your team can also
+  upload its own templates. See [Make a report template](report-templates.md).
+- **Interactive charts.** Your browser draws each interactive chart, and the web app puts
+  it in the report as a picture.
+- **A chart that cannot be drawn.** The chart becomes a note that gives the reason. The
+  Caveats page lists each of these charts. The report never drops a chart silently.
+- **Limits.** Each user can start 30 exports in 24 hours. The platform keeps an exported
+  file for 30 days.
+
+[Export a report](model-explorer.md#export-a-report) in the Model Explorer guide gives the
+full rules and the API call.

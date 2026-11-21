@@ -12,7 +12,7 @@ are compiled into the web app and the plot sandbox, so their licence texts (wher
 the package ships one) are reproduced at the end of this file. NOTICE files are
 reproduced verbatim.
 
-## Python packages (171)
+## Python packages (176)
 
 Shipped in the runner, worker, API and GCS-shim images (`uv.lock`).
 
@@ -81,6 +81,7 @@ Shipped in the runner, worker, API and GCS-shim images (`uv.lock`).
 | `lightgbm` | 4.7.0 | MIT |
 | `llvmlite` | 0.49.0 | BSD-2-Clause AND Apache-2.0 WITH LLVM-exception |
 | `loguru` | 0.7.3 | MIT |
+| `lxml` | 6.1.3 | BSD-3-Clause |
 | `mako` | 1.4.3 | MIT |
 | `markdown-it-py` | 4.2.0 | MIT |
 | `markupsafe` | 3.0.4 | BSD-3-Clause |
@@ -149,12 +150,15 @@ Shipped in the runner, worker, API and GCS-shim images (`uv.lock`).
 | `pymc` | 6.3.2 | Apache-2.0 |
 | `pymc-extras` | 0.12.1 | Apache-2.0 |
 | `pyparsing` | 3.3.3 | MIT |
+| `pypdf` | 7.1.1 | BSD-3-Clause |
 | `pytensor` | 3.3.3 | BSD-3-Clause |
 | `pytensor-distributions` | 0.2.0 | Apache-2.0 |
 | `python-dateutil` | 2.9.0.post0 | Apache-2.0 AND BSD-3-Clause |
 | `python-dotenv` | 1.2.4 | BSD-3-Clause |
+| `python-pptx` | 1.0.2 | MIT |
 | `pyyaml` | 6.0.3 | MIT |
 | `referencing` | 0.37.0 | MIT |
+| `reportlab` | 5.1.0 | BSD-3-Clause |
 | `requests` | 2.34.2 | Apache-2.0 |
 | `rich` | 15.0.0 | MIT |
 | `rpds-py` | 2026.9.1 | MIT |
@@ -187,6 +191,7 @@ Shipped in the runner, worker, API and GCS-shim images (`uv.lock`).
 | `xarray` | 2026.9.0 | Apache-2.0 |
 | `xarray-einstats` | 0.11.0 | Apache-2.0 |
 | `xgboost` | 3.4.1 | Apache-2.0 |
+| `xlsxwriter` | 3.3.3 | BSD-2-Clause |
 | `zarr` | 3.4.1 | MIT |
 | `zipp` | 4.1.1 | MIT |
 

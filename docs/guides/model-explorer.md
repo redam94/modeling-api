@@ -47,6 +47,39 @@ calculates forecasts and backtests only when you ask:
 As in the Data Explorer, Guided mode shows the plain reading first. Expert mode shows all the
 numbers.
 
+### Saved results <span class="mapi-badge">v0.23</span> { #saved-results }
+
+The explorer keeps the views that it calculates. When you open the explorer of a model
+version, the page shows each view that an explore run calculated before. You do not click a
+button, and the address does not need a run. Thus a forecast or a backtest from last week is
+on the page immediately.
+
+- **The newest good result shows.** If more than one explore run calculated a section, the
+  page shows the newest result that is good. A newer result that failed, or that the run
+  skipped, does not hide an older good result.
+- **An explore run is newer than the fit.** If you calculated a section of the fit again (for
+  example the parameters with 95% intervals), the page shows that result.
+- **A run in the address comes first.** An address with `run=<run id>` shows the results of
+  that run, as before. The other sections come from the saved results.
+- **The page tells you.** A section from an explore run has the line "This is a saved result"
+  and tells you when the sandbox calculated it.
+- **The same request starts no new run.** If you ask for the same views with the same options,
+  the answer comes from the earlier run. To calculate a view with other options, use
+  **Explore with options** (Expert mode).
+
+The saved results are those of your project. The page shows only the results that the current
+version of the explorer views made. After an upgrade that changes the views, the page does
+not show the older results. Calculate them again. The runs of **Compare** stay on the Compare
+page.
+
+The platform keeps the files of a run for a limited time. When the files of an explore run
+are gone, its result does not show. The results of the other runs stay on the page. Calculate
+the view again: the same request then starts a new run, and the page shows the new result.
+
+If the page cannot load the saved results, it tells you: "The app could not load the saved
+results". It then shows the views of the fit. It does not tell you that no view was
+calculated. Click **Try again**, or load the page again.
+
 ![At a glance: the plain readings, the holdout metrics and the model's About card](../assets/screenshots/explorer-model-summary.png){ .mapi-shot }
 
 ![Parameters: estimates with their 90% intervals, R-hat and ESS](../assets/screenshots/explorer-model-params.png){ .mapi-shot }
@@ -179,6 +212,57 @@ are the request and result of
 
 ![A budget plan: the allocation, the expected result and the efficient frontier](../assets/screenshots/explorer-optimize.png){ .mapi-shot }
 
+### Export a report <span class="mapi-badge">v0.23</span> { #export-a-report }
+
+You can export the results of a model version as a report file: a PowerPoint file (`.pptx`)
+or a PDF file. All members of the project can export, viewers too.
+
+1. Open the page of the model version, or open its Model Explorer.
+2. Click **Export report**.
+3. Select the format: PowerPoint or PDF.
+4. Select a template.
+5. Start the export and wait until the file is ready.
+6. Download the file.
+
+The report holds these pages, in this sequence:
+
+| Page | What it holds |
+|---|---|
+| Cover | The title, the model, the data and the date |
+| Headline | The result of the scorecard as one plain sentence |
+| Key numbers | A maximum of six metrics |
+| Checks | The checks of the scorecard, by category |
+| Charts | One chart on each page, with its title and its caption |
+| Method notes | How the platform made the model |
+| Caveats | The checks that need attention, and each chart that is a note |
+| Closing | A closing line |
+
+These rules apply:
+
+- **Templates.** The built-in templates **Light** and **Midnight** make PowerPoint reports
+  and PDF reports. A PowerPoint template that your team uploaded makes only PowerPoint
+  reports. An uploaded PDF template makes only PDF reports.
+  [Make a report template](report-templates.md) tells how to make and upload a template.
+- **Interactive charts.** The platform draws the Vega-Lite charts itself. Your browser draws
+  each interactive chart, and the web app puts it in the report as a picture.
+- **A chart that cannot be drawn.** The chart becomes a note on its page. The note gives
+  the title, the caption and the reason. The Caveats page lists each of these charts. The
+  report never drops a chart silently.
+- **More than 24 charts.** A report holds a maximum of 24 charts. The Caveats page lists
+  the charts that are not in the report.
+- **The limit for a day.** Each user can start 30 exports in 24 hours. If you export the
+  same report again, you get the stored file, and this does not count.
+- **How long the file stays.** The platform keeps an exported file for 30 days. After that
+  time, export the report again.
+- **Who sees it.** A share link or a client portal cannot export a report.
+
+A program exports with `POST /v1/models/{model_id}/versions/{version}/reports` and then
+downloads the file from `GET /v1/reports/{report_id}/download`. A program has no browser.
+Thus each interactive chart becomes a note, unless the program sends a PNG picture of the
+chart in `images`. In the Python client, `client.reports.export(...)` starts the export and
+waits, and `client.reports.download(...)` gets the file. See the
+[HTTP API reference](../reference/http-api.md#v023).
+
 ## From Python and the command line
 
 ```python
@@ -216,7 +300,41 @@ api -X POST "$API/v1/models/$MODEL_ID/versions/3/explore" -d '{
 
 The answer (`202`) is an `Exploration`. Poll `GET /v1/explorations/{run_id}` to get the index
 and the signed view links. If you send the same request again, the answer is `200` from the
-last run.
+last run. This is also true for a dataset and for a comparison.
+
+The last run answers only while its index file is there. The platform keeps the files of a
+run for a limited time. If the index file is gone, the same request starts a new run (`202`).
+`GET /v1/explorations/{run_id}` of the old run stays `404`. A run that is in progress answers
+the request. A run that is being cancelled does not: the request starts a new run.
+
+### List the saved results <span class="mapi-badge">v0.23</span> { #list-the-saved-results }
+
+`GET /v1/models/{id}/versions/{n}/explorations` gives the finished explore runs of a model
+version, newest first. This is the list that the web app reads when the explorer opens.
+
+```bash
+api "$API/v1/models/$MODEL_ID/versions/3/explorations"
+```
+
+In Python, `client.models.explorations(model_id, 3)` gives the same list.
+
+- The answer is one page (`items`, and a `next_cursor` that is always `null`). Each item is an
+  `Exploration` with its `index`. Its `views` list is empty. Get the signed view links of one
+  run from `GET /v1/explorations/{run_id}`.
+- The list has only the runs of your project, and a maximum of 24 runs. `?limit=` asks for
+  fewer.
+- The list does not have the runs of an earlier version of the explorer views, and it does not
+  have comparison runs.
+- The list has only the runs that can show. For each section, this is the run with the newest
+  good result. If a section has no good result, it is the run with the newest result. The
+  number of newer runs does not change this.
+- The list does not have a run whose index file is gone. The other runs stay in the list.
+- To get one state for each section, read the items in sequence. Use the first good result of
+  each section. If a section has no good result, use its first result: it tells why.
+- One request reads a maximum of 64 index files. The server reads an index only for a run that
+  asked for a section with no good result in a newer run. Thus the limit applies only when
+  64 newer runs gave such a section no good result. The list then has the results that the
+  server found.
 
 ### Error by horizon <span class="mapi-badge">v0.11</span> { #error-by-horizon }
 

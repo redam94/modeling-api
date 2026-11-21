@@ -433,8 +433,8 @@ image. It fits the model, makes a table of the parameters with R-hat and ESS, re
 residual maps (`sci.image_residuals`) and the predictive image grid (`sci.ppc_image_grid`),
 does a predictive check, and writes a report.
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and then the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Image model check** and click **Run on my data**.
 3. In **1. Your data**, select `e61_turing_early_images` in **Dataset**.
 4. In **2. What the recipe needs to know**, type `sci.turing_pattern@^1` in **Model**.

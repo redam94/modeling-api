@@ -224,7 +224,7 @@ describe("the v0.18 budgets (vite.config.ts)", () => {
     const budgets: [string, number, string][] = [
       ["tour-host-", 48, "features\\/onboarding\\/tour-host"],
       ["playground-", 84, "features\\/onboarding\\/playground"], // 72 in I-8; raised by E1 (measured 83,203 B)
-      ["recipe-playground-", 32, "features\\/plots\\/recipe-playground"],
+      ["recipe-playground-", 36, "features\\/plots\\/recipe-playground"], // 32 in I-8; raised in v0.23 (tuple fields in the shared form, measured 33,540 B)
       ["library-", 160, "routes\\/library"],
       ["checklist)-", 48, "features\\/onboarding\\/(?:start-here|checklist)"],
       ["plugins-", 96, "routes\\/plugins"], // v0.19 (I-8)

@@ -80,6 +80,12 @@ export const SIGNED_IN_ONLY: RegExp[] = [
   /\/src\/features\/plugins\//,
   // v0.21: the global search, its recent items and the visits the detail pages record.
   /\/src\/features\/search\//,
+  // v0.23: the notice when a run finishes, and the help on metric and diagnostic names.
+  /\/src\/features\/notifications\//,
+  /\/src\/features\/models\/terms\.ts$/,
+  /\/src\/components\/glossary-term\.tsx$/,
+  // v0.23: report export and report templates.
+  /\/src\/features\/reports\//,
 ];
 
 /**

@@ -152,6 +152,7 @@ from mapi_client._tracking import AsyncRunTracker
 from mapi_client._v014_async import AsyncExperiments, AsyncRunsV014Mixin, AsyncRunViews
 from mapi_client._v015_async import AsyncDatasetsV015Mixin
 from mapi_client._v016_async import AsyncDashboards
+from mapi_client._v023_async import AsyncReports, AsyncReportTemplates
 from mapi_client.auth import default_auth
 from mapi_client.config import ClientConfig, check_project, load_config
 from mapi_client.errors import TransportError, raise_for_response, unexpected
@@ -242,6 +243,8 @@ class AsyncClient:
         self.experiments = AsyncExperiments(self)
         self.run_views = AsyncRunViews(self)
         self.dashboards = AsyncDashboards(self)
+        self.report_templates = AsyncReportTemplates(self)
+        self.reports = AsyncReports(self)
 
     async def aclose(self) -> None:
         await self._http.aclose()

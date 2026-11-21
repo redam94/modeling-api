@@ -1,10 +1,15 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { GUIDED_MORE_NAV, navForMode, RECIPES_NAV, WORKFLOWS_NAV, type NavMode } from "@/components/shell/nav";
+import { env } from "@/env";
 import { createHandlers } from "@/mocks/handlers";
+import { MOCK_GUIDED_LOCK_KEY } from "@/mocks/tenancy";
 import { CANONICAL_RUN_ID, WORKFLOW_ID } from "@/mocks/workflows";
+import { useUi } from "@/stores/ui";
 import { renderApp } from "@/test/render-app";
 
 const server = setupServer(...createHandlers());
@@ -28,9 +33,15 @@ beforeAll(() => {
 });
 beforeEach(() => {
   seen.length = 0;
+  localStorage.setItem("mapi.noTour", "1");
+  useUi.setState({ persona: null, personas: {} });
   server.resetHandlers(...createHandlers());
 });
-afterEach(() => server.resetHandlers());
+afterEach(() => {
+  localStorage.removeItem("mapi.noTour");
+  localStorage.removeItem(MOCK_GUIDED_LOCK_KEY);
+  server.resetHandlers();
+});
 afterAll(() => server.close());
 
 describe("Workflows", () => {
@@ -146,5 +157,125 @@ describe("Workflows", () => {
     await user.click(within(form).getByRole("button", { name: "Add schedule" }));
     await waitFor(() => expect(seen.some((r) => r.method === "POST" && r.path.endsWith("/schedules"))).toBe(true));
     expect(seen.find((r) => r.method === "POST" && r.path.endsWith("/schedules"))?.body).toMatchObject({ cron: "0 6 * * 1", timezone: "UTC" });
+  });
+});
+
+/**
+ * v0.23 (S4): the way to make a workflow is on the page for each person who may make one.
+ * Rui is a runner of acme/growth (an editor may create a workflow), so the role is the same in
+ * each test: only the mode and the Guided lock change.
+ */
+describe("Workflows: making your own", () => {
+  const T = { timeout: 5000 };
+
+  it("gives an Expert user New workflow, blank or from a template", async () => {
+    renderApp("/workflows", "rui");
+    expect(await screen.findByRole("heading", { name: "Workflows" }, T)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "New workflow" })).toHaveAttribute("href", "/workflows/new");
+    expect(screen.getByRole("link", { name: "Start from a template" })).toHaveAttribute("href", "/workflows?tab=templates");
+  });
+
+  it("gives a Guided user who is not locked the same way in, beside the recipes", async () => {
+    useUi.setState({ persona: "guided", personas: {} });
+    renderApp("/workflows", "rui");
+    expect(await screen.findByRole("heading", { name: "Workflows" }, T)).toBeInTheDocument();
+    // the page still opens on the ready-made recipes, under their own label
+    expect(screen.getByRole("tab", { name: "Recipes" })).toHaveAttribute("aria-selected", "true");
+    // it shows once the project has said that it is not locked to Guided mode
+    expect(await screen.findByRole("link", { name: "New workflow" }, T)).toHaveAttribute("href", "/workflows/new");
+    const gallery = await screen.findByTestId("template-gallery", undefined, T);
+    expect(within(gallery).getAllByRole("link", { name: "Run on my data" }).length).toBeGreaterThan(0);
+    expect(within(gallery).getAllByRole("link", { name: "Use this template" })[0]).toHaveAttribute("href", expect.stringContaining("/workflows/new?template="));
+  });
+
+  it("gives a user under the Guided lock no New workflow", async () => {
+    localStorage.setItem(MOCK_GUIDED_LOCK_KEY, "acme/growth");
+    server.resetHandlers(...createHandlers());
+    // Expert is what Rui chose: only the lock keeps the builder away.
+    useUi.setState({ persona: "expert", personas: {} });
+    renderApp("/workflows", "rui");
+    expect(await screen.findByRole("heading", { name: "Workflows" }, T)).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    await waitFor(() => expect(within(nav).queryByRole("link", { name: "Datasets" })).toBeNull(), T);
+    const gallery = await screen.findByTestId("template-gallery", undefined, T);
+    expect(within(gallery).getAllByRole("link", { name: "Run on my data" }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: "New workflow" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Start from a template" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Use this template" })).toBeNull();
+  });
+
+  it("never shows a locked Guided user the way to make a workflow, not even while the project loads", async () => {
+    localStorage.setItem(MOCK_GUIDED_LOCK_KEY, "acme/growth");
+    server.resetHandlers(...createHandlers());
+    useUi.setState({ persona: "guided", personas: {} });
+    // every link to the builder that is on the page at any moment, from the first render on
+    const shown = new Set<string>();
+    const look = () => document.querySelectorAll('a[href^="/workflows/new"]').forEach((a) => shown.add(`${a.textContent} → ${a.getAttribute("href")}`));
+    const watch = new MutationObserver(look);
+    watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["href"] });
+    try {
+      renderApp("/workflows", "rui");
+      expect(await screen.findByRole("heading", { name: "Workflows" }, T)).toBeInTheDocument();
+      const nav = screen.getByRole("navigation", { name: "Primary" });
+      await waitFor(() => expect(within(nav).queryByRole("link", { name: "Datasets" })).toBeNull(), T);
+      look();
+    } finally {
+      watch.disconnect();
+    }
+    expect([...shown]).toEqual([]);
+  });
+
+  it("says what a workflow is for when the project has none", async () => {
+    server.use(http.get(`${env.apiBase}/v1/workflows`, () => HttpResponse.json({ items: [], next_cursor: null })));
+    renderApp("/workflows", "rui");
+    const title = await screen.findByText("No workflows yet", undefined, T);
+    const empty = title.closest<HTMLElement>('[data-slot="empty-state"]')!;
+    expect(empty).toHaveTextContent("A workflow does the same steps on your data each time");
+    expect(within(empty).getByRole("link", { name: "New workflow" })).toHaveAttribute("href", "/workflows/new");
+    expect(within(empty).getByRole("link", { name: "Start from a template" })).toHaveAttribute("href", "/workflows?tab=templates");
+  });
+
+  it("offers a viewer the templates to read, and no New workflow", async () => {
+    server.use(http.get(`${env.apiBase}/v1/workflows`, () => HttpResponse.json({ items: [], next_cursor: null })));
+    renderApp("/workflows", "vic");
+    expect(await screen.findByText("No workflows yet", undefined, T)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Browse the templates" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "New workflow" })).toBeNull();
+  });
+});
+
+/**
+ * v0.23 (S4): one name. Guided mode and a Guided-locked project called the nav item "Recipes"
+ * while the page said "Workflows". (These checks are here and not in `shell/nav.test.tsx`: a
+ * `nav.test.ts` beside that file takes it out of the TypeScript project.)
+ */
+describe("Workflows: one name for the nav item and the page", () => {
+  const MODES: NavMode[] = ["expert", "guided", "locked"];
+
+  it.each(MODES)("calls the nav item Workflows in %s navigation", (mode) => {
+    expect(navForMode(mode).filter((n) => n.to === "/workflows").map((n) => n.label)).toEqual(["Workflows"]);
+    expect(navForMode(mode).map((n) => n.label)).not.toContain("Recipes");
+  });
+
+  it("keeps the address, the shortcut and the place of the item in Guided mode", () => {
+    expect(RECIPES_NAV).toMatchObject({ to: "/workflows", chord: "w" });
+    expect(WORKFLOWS_NAV).toMatchObject({ to: "/workflows", chord: "w", label: "Workflows" });
+    expect(navForMode("guided").map((n) => n.to).slice(0, 3)).toEqual(["/guided", "/choose", "/workflows"]);
+    // one entry only: the Expert item does not come back behind "More"
+    expect(GUIDED_MORE_NAV.some((n) => n.to === "/workflows")).toBe(false);
+    // the Guided description says what the page holds for them
+    expect(RECIPES_NAV.description).toMatch(/recipes/i);
+    expect(RECIPES_NAV.description).toMatch(/your own/i);
+  });
+
+  it("shows a Guided user the same name in the sidebar and on the page", async () => {
+    useUi.setState({ persona: "guided", personas: {} });
+    renderApp("/workflows", "rui");
+    expect(await screen.findByRole("heading", { name: "Workflows", level: 1 }, { timeout: 5000 })).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(nav).getByRole("link", { name: "Workflows" })).toHaveAttribute("aria-current", "page");
+    expect(within(nav).queryByRole("link", { name: "Recipes" })).toBeNull();
+    // the ready-made recipes are a labelled part of the page
+    expect(screen.getByRole("tab", { name: "Recipes" })).toBeInTheDocument();
   });
 });
