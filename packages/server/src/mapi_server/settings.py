@@ -1181,9 +1181,10 @@ class Settings(BaseSettings):
     # Each person brings their own model API key (stored sealed, per person and tenant).
     # Nothing here reads MAPI_GEMINI_API_KEY: that key is the dashboard chat's only.
     assistant_provider: Literal["off", "gemini", "fake"] = Field(
-        "off",
-        description="The assistant's model: off (no assistant; every task takes its "
-        "template path), gemini (each person enters their own Gemini API key) or fake (a "
+        "gemini",
+        description="The assistant's model: gemini (the default: each person enters their "
+        "own Gemini API key, and a person with no key gets the template path of every "
+        "task), off (no assistant; every task takes its template path) or fake (a "
         "fixed local model for development and tests; refused in the multi-tenant profile, "
         "with cloudrun-jobs, with gcs and on Cloud Run)",
     )

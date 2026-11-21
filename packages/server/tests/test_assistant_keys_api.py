@@ -918,7 +918,9 @@ class TestFakeProvider:
 
 
 def test_the_validator_is_built_from_the_assistant_settings_only() -> None:
-    assert validate.build_key_validator(Settings()) is None
+    assert validate.build_key_validator(Settings(assistant_provider="off")) is None
+    # on by default: the default settings build the real validator
+    assert isinstance(validate.build_key_validator(Settings()), validate.GeminiKeyValidator)
     assert isinstance(
         validate.build_key_validator(Settings(assistant_provider="fake")),
         validate.FakeKeyValidator,

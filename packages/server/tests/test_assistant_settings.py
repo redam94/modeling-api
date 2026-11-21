@@ -29,7 +29,9 @@ def multi_tenant(**kwargs: Any) -> Settings:
 
 def test_defaults() -> None:
     s = Settings()
-    assert s.assistant_provider == "off"
+    # on by default (the owner's choice): it costs the platform nothing, because each person
+    # brings their own key, and a person with no key gets the template path of every task
+    assert s.assistant_provider == "gemini"
     # D5 and the owner's choice: a separate setting, pinned to Gemini 4 Neon; the dashboard
     # chat keeps its own model
     assert s.assistant_model == "gemini-4-neon"
