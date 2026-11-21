@@ -4,7 +4,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createHandlers } from "@/mocks/handlers";
-import { RUN_DONE, RUN_RUNNING } from "@/mocks/fixtures";
+import { RUN_DONE, RUN_FAILED, RUN_RUNNING } from "@/mocks/fixtures";
 import { renderApp } from "@/test/render-app";
 
 const server = setupServer(...createHandlers());
@@ -60,5 +60,35 @@ describe("Run page (v0.11)", () => {
     const ids = boxes.map((b) => b.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) expect(container.querySelectorAll(`label[for="${CSS.escape(id)}"]`).length).toBe(1);
+  });
+});
+
+describe("Run page: plain words (v0.23)", () => {
+  it("says why a run failed and what to do next, with the server's text behind Details", async () => {
+    renderApp(`/runs/${RUN_FAILED}`);
+    const plain = await screen.findByTestId("problem-plain", {}, { timeout: 10_000 });
+    expect(within(plain).getByText("The run needed more resources than it had")).toBeTruthy();
+    expect(within(plain).getByText("Try again with a larger resource class, or use less data, fewer draws or fewer chains.")).toBeTruthy();
+    expect(plain.textContent).not.toContain("RESOURCE_EXHAUSTED");
+    expect(plain.textContent).not.toContain("exit 137");
+    const alert = plain.closest('[role="alert"]') as HTMLElement;
+    const details = within(alert).getByText("Details").closest("details")!;
+    expect(details.open).toBe(false);
+    expect(within(details).getByText("RESOURCE_EXHAUSTED")).toBeTruthy();
+    expect(within(details).getByText("Run exhausted its resources")).toBeTruthy();
+    expect(within(details).getByText("the worker was killed (exit 137); retry at class L")).toBeTruthy();
+    // the run's own output stays where it was
+    expect(within(alert).getByText("Output from the run (untrusted)")).toBeTruthy();
+  });
+
+  it("explains a metric name that it knows on the Metrics tab", async () => {
+    const user = userEvent.setup();
+    renderApp(`/runs/${RUN_RUNNING}?tab=metrics`);
+    const help = await screen.findAllByRole("button", { name: "What does Divergences mean?" }, { timeout: 10_000 });
+    await user.click(help[0]!);
+    expect(screen.getByRole("note").textContent).toContain("The number of times that the sampler could not follow the shape of the model.");
+    // a name without a definition has no help button
+    expect(screen.queryByRole("button", { name: /What does step_size mean/ })).toBeNull();
+    expect(screen.getAllByText("step_size").length).toBeGreaterThan(0);
   });
 });

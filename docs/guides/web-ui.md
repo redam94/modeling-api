@@ -27,6 +27,7 @@ This page shows each page in the sequence of the navigation. The screenshots com
 | **Search** (++cmd+k++, ++ctrl+k++ on Windows and Linux, or ++slash++) | The search of the app <span class="mapi-badge">v0.21</span>. Find a page, an action, one of your items by name or a page of the docs, or paste an id to open it. See [Search](#search). |
 | List toolbar | On a list page, a search field and the filters of the page <span class="mapi-badge">v0.21</span>. The text of the search is in the address (`?q=`), so you can copy the address and the Back button keeps your search. A line counts the results while you search. **Clear the search** shows the full list again. The search looks in the items that the page loaded. The filters of Catalog (`?kind=`, `?difficulty=`) and **Show archived** on Make your own (`?archived=true`) are in the address too. |
 | Breadcrumbs | On a detail page, the path above the title, for example Models, then the model, then the version <span class="mapi-badge">v0.21</span>. Select a part to go up. |
+| Finish notice | When a fit or a different long run that you started in this browser ends, a notice shows at the top right of the page that you are on <span class="mapi-badge">v0.23</span>. It tells you if the run is finished, did not finish or was stopped, and it has a link to the result. See [Finish notices](#finish-notices). |
 | **API connected** | Polls `GET /readyz`. It is green when PostgreSQL, the object store and the catalog are ready. Otherwise, it is amber (*API degraded*) or red (*API unreachable*). It links to **Settings**, which shows each check. |
 | **Guided / Expert** | The persona switch. This browser remembers it for each user. Until you make a selection, a self-service (`public` tier) workspace starts in Guided mode. All other workspaces (and platform operators) start in Expert mode. In Guided mode, `/` opens the Guided start page. If a project is locked to Guided mode, members below admin do not see the switch. |
 | **Theme** | The menu with the sun or moon icon: **System**, **Light** or **Dark**. From v0.21, the controls of the app are monochrome and colour is for data, in the two themes (see [Theme](../reference/web-app.md#theme)). |
@@ -61,6 +62,50 @@ The app always shows text from a run or a plugin as plain text. This text includ
 tracebacks, warning messages and plot captions. The app removes ANSI escapes, control
 characters and bidi characters from it. The label **untrusted output** shows next to this
 text.
+
+### Error messages <span class="mapi-badge">v0.23</span> { #error-messages }
+
+An error message has three parts:
+
+1. What happened, in plain words.
+2. What to do next: try again, change a value, or ask an admin.
+3. **Details**. This part is closed at first. It has the error code, the text that the server
+   sent and, for a validation problem, the code and the JSON pointer of each item. Give these
+   details to support, or use them to find the place in a spec.
+
+A validation problem shows one sentence for each item. The sentence starts with the name of the
+field, for example "Seasonal order, item 2" for `/model/settings/seasonal_order/1`. If the
+server sent a suggestion, the suggestion shows below the sentence.
+
+To open **Details** with the keyboard, press ++tab++ until it has focus. Then press ++enter++
+or ++space++. Each error code of the API has its own message. See
+[Error codes](../reference/generated/error-codes.md) for the list of codes.
+
+Short messages at the bottom of the page (toasts) still show the text of the server.
+
+### Finish notices <span class="mapi-badge">v0.23</span> { #finish-notices }
+
+You can go to a different page while a run is active. When the run ends, a notice at the top
+right of the page tells you the result:
+
+- The notice gives the kind of work, its name if it has one, and how it ended: finished, did
+  not finish, stopped, or stopped before the end.
+- The link opens the result: the Guided analysis of a Guided fit, the run monitor of a
+  workflow run, or the run page. The reason for a failure is on that page.
+- The notice stays until you close it or open its link.
+
+The app follows the runs that **you** started in **this browser**: a new run, a retry, a
+resume, a workflow run and a score that continues in the background. It does not follow the
+runs of other users or of other projects. The browser keeps the ids of these runs, so the
+notice also shows after you load the page again. An exploration, a dry run and a dashboard
+refresh have no notice, because their pages show the result.
+
+**Browser notifications.** The first time that you start a run, the app asks one time if you
+also want a browser notification for when the tab is in the background. Click **Turn on
+browser notifications**. Then your browser asks for permission. The app never asks when a page
+loads. If you click **No, thank you**, the notices in the app continue to work. A browser
+notification has the same sentence as the notice. It has no data values. To change your
+answer later, use the site settings of your browser.
 
 ## Home
 
@@ -188,9 +233,11 @@ you type (and when you push ++cmd+enter++), the app sends the spec to
 3. It propagates the data schema through the pipeline. For this, it uses the exported schema
    effect of each step.
 
-Problems show as squiggles at the exact YAML path and in the **Issues** tab. Each problem has
-its error code (`LEAKAGE_RISK`, `SCHEMA_INVALID`, …). The badge below the title shows `valid`
-or the number of errors.
+Problems show as squiggles at the exact YAML path and in the **Issues** tab. From v0.23, each
+problem in the tab is a plain sentence with the name of its field. Click a problem to go to its
+place in the YAML. **Details** below the list shows the error code (`LEAKAGE_RISK`,
+`SCHEMA_INVALID`, …) and the JSON pointer of each problem. The badge below the title shows
+`valid` or the number of errors.
 
 **The right-hand panel:**
 
@@ -283,6 +330,9 @@ The **Metrics** tab shows the metrics that the run logged (see
 [Track metrics, params and tags](tracking.md)). The charts update while the run is active.
 
 - The **Values** table shows the metrics that have no steps, for example `rmse`.
+- A metric name that the app knows (for example `rmse`, `loss` or `divergences`) has a help
+  button <span class="mapi-badge">v0.23</span>. Click it to read what the metric means. A name
+  that you made up shows as before.
 - Each key with steps has a card with a chart, the latest value, the minimum and the maximum.
 - **Colour by** gives each value of a label its own colour. The default is `chain` when the
   series have that label.
@@ -344,6 +394,17 @@ them before the refit. It scores the holdout through the normal score path. **Ca
 come from the plugin. They are the score modes, the representation (`draws`, `quantiles`,
 `interval`, `point`, `moments`) and how contributions combine. They also tell which
 preprocessing the model owns, and if results are deterministic for a seed.
+
+From v0.23, a help button (a question mark) is next to each metric name that the app knows and
+next to each row of **Capabilities**. Click it, or move to it with ++tab++ and press
+++enter++, to read a definition in plain words. The definition tells you if a higher or a lower
+value is better, when that is true. It does not give a pass or fail limit: the scorecard shows
+the limits. The same button is in the scorecard and in the **Metric** column of
+**Diagnostics**. The definitions cover the forecast errors (MAPE, sMAPE, WAPE, MASE, RMSE,
+MAE, CRPS, R squared, bias), the coverage of the ranges, the scores for classes (accuracy, AUC,
+Brier score, log loss, precision, recall, F1), the loss of a training run, and the checks of a
+Bayesian fit (R-hat, effective sample size, divergences, tree depth, BFMI, ELPD, WAIC,
+Pareto k).
 
 ### Diagnostics
 

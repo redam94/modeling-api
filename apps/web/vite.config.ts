@@ -111,6 +111,8 @@ const ENTRY_BUDGET = {
     // v0.21: the global search loads its remote result groups and the docs index only when
     // the overlay opens (5 KiB and 67 KiB at v0.21). Neither may slip into the entry.
     { match: /(?:^|\/)remote-sources-[^/]*\.js$/, maxBytes: 16 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/search\/remote-sources\.tsx$/ },
+    // v0.23: the watcher that tells the user a run finished loads after the shell (7.7 KiB).
+    { match: /(?:^|\/)run-watcher-[^/]*\.js$/, maxBytes: 16 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/notifications\/run-watcher\.tsx$/ },
     { match: /(?:^|\/)docs-index\.gen-[^/]*\.js$/, maxBytes: 120 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/search\/docs-index\.gen\.json$/ },
     // Make your own: Monaco stays its own lazy chunk (the YAML tab loads it with import()).
     { match: /(?:^|\/)library-[^/]*\.js$/, maxBytes: 160 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/routes\/library\.tsx$/ },

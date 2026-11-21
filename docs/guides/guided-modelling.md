@@ -327,6 +327,21 @@ the forecast.
 
 The instant answer of the sliders is calculated in the browser from the grid. It needs no run.
 
+## When a fit ends <span class="mapi-badge">v0.23</span> { #when-a-fit-ends }
+
+You can leave the "Fit the model" step while the fit runs. When the fit ends, a notice at the
+top right of the page that you are on tells you the result. Its link opens the results of the
+analysis, or the "Fit the model" step if the fit did not finish. See
+[Finish notices](web-ui.md#finish-notices) for the rules and for browser notifications.
+
+If the fit did not finish, the step tells you the reason in plain words and what to do next.
+For example: "The work was too large for the resource class that it ran on. Try again with a
+larger resource class, or use less data, fewer draws or fewer chains." **Details** below the
+text has the error code and the text that the server sent. **Technical details** opens the
+run page with the logs. **Fit again** starts a new fit.
+
+A start that the server refuses (a quota, a missing dataset) shows in the same way.
+
 ## Future covariates
 
 A forecast needs the future values of its covariates, for example spend and prices. Guided

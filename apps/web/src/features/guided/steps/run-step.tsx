@@ -8,15 +8,15 @@ import { ArrowRight, Check, CircleStop, Play, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { can } from "@/api/access";
-import { errorMessage, newIdempotencyKey } from "@/api/client";
+import { newIdempotencyKey } from "@/api/client";
 import { qk, useCancelRun, useCreateRun, useProjectScope, useRun } from "@/api/queries";
 import type { Run } from "@/api/types";
-import { Spinner } from "@/components/common";
+import { ErrorNotice, Spinner } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, Progress } from "@/components/ui/primitives";
 import { useGrants } from "@/features/auth/workspace";
 import { useRunEvents } from "@/hooks/use-run-events";
-import { adviseProblem } from "@/lib/problems";
+import { adviseProblem, explainProblem } from "@/lib/problems";
 import { formatMicros } from "@/lib/cost";
 import { emitOnboarding } from "@/lib/onboarding-events";
 import { isTerminal } from "@/lib/run-state";
@@ -57,6 +57,47 @@ function PhaseChecklist({ phase, done }: { phase: string | null; done: boolean }
   );
 }
 
+/**
+ * v0.23: why a fit did not finish and what to do next, in plain words. The server's code, title
+ * and detail are behind "Details" (the run page, one link below, has the rest).
+ */
+function FitProblem({ run }: { run: Run }) {
+  const problem = run.problem;
+  if (!problem) {
+    return (
+      <p className="max-w-[60ch] text-sm text-muted-foreground">
+        {run.state === "cancelled" ? "The fit was cancelled before it finished. Start it again when you are ready." : "You can start it again."}
+      </p>
+    );
+  }
+  // sign-in, permission, rate and quota problems keep their fuller advice
+  const advice = adviseProblem(problem);
+  // the step shows no list of items: they are in Details, and the next step says so
+  const words = explainProblem({ code: problem.code });
+  const next = advice ? (advice.steps[0] ?? null) : words.next;
+  return (
+    <div data-testid="fit-problem" className="grid max-w-[60ch] gap-1 text-sm">
+      <p className="text-muted-foreground">{advice ? `${advice.title}. ${advice.message}` : words.message}</p>
+      {next ? <p>{next}</p> : null}
+      <details className="text-xs text-muted-foreground">
+        <summary className="focus-ring w-fit cursor-pointer rounded-sm">Details</summary>
+        <div className="mt-1 grid gap-1">
+          <p className="font-mono">{problem.code}</p>
+          <p>{problem.title}</p>
+          {problem.detail ? <p className="[overflow-wrap:anywhere]">{problem.detail}</p> : null}
+          {(problem.errors ?? []).map((issue, i) => (
+            <p key={`${issue.code}-${issue.pointer ?? ""}-${i}`} className="flex flex-wrap items-baseline gap-x-2">
+              <span className="font-mono font-semibold">{issue.code}</span>
+              {issue.pointer ? <span className="font-mono [overflow-wrap:anywhere]">{issue.pointer}</span> : null}
+              <span>{issue.message}</span>
+            </p>
+          ))}
+        </div>
+      </details>
+    </div>
+  );
+}
+
 function LiveRun({ run, session }: { run: Run; session: GuidedSession }) {
   const live = useRun(run.id);
   const current = live.data ?? run;
@@ -68,7 +109,6 @@ function LiveRun({ run, session }: { run: Run; session: GuidedSession }) {
   const terminal = isTerminal(current.state);
   const text = phaseText(p?.phase);
   const eta = etaText(p?.eta_seconds);
-  const advice = current.problem ? adviseProblem(current.problem) : null;
   const succeeded = current.state === "succeeded" ? current.id : null;
   useEffect(() => {
     // v0.18 D25: a finished fit ticks "Fit a model" (the sample's fit counts too).
@@ -107,9 +147,7 @@ function LiveRun({ run, session }: { run: Run; session: GuidedSession }) {
           <div className="grid gap-1" aria-live="polite">
             <p className="text-xs font-medium text-muted-foreground">{stateText(current.state, p !== null)}</p>
             <h2 className="text-[17px] font-semibold tracking-tight">{terminal ? (current.state === "cancelled" ? "The fit was stopped" : "The fit did not finish") : text.title}</h2>
-            <p className="max-w-[60ch] text-sm text-muted-foreground">
-              {terminal ? (advice ? `${advice.title}. ${advice.message}` : (current.problem?.detail ?? current.problem?.title ?? "You can start it again.")) : text.body}
-            </p>
+            {terminal ? <FitProblem run={current} /> : <p className="max-w-[60ch] text-sm text-muted-foreground">{text.body}</p>}
           </div>
           {!terminal ? (
             <Button variant="outline" size="sm" disabled={current.state === "cancelling" || cancel.isPending || !can(grants, "cancel", "run")} onClick={() => cancel.mutate(current.id)}>
@@ -145,7 +183,7 @@ export function RunStep({ session }: { session: GuidedSession }) {
   const grants = useGrants();
   const navigate = useNavigate();
   const key = useRef(newIdempotencyKey());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [started, setStarted] = useState<Run | null>(null);
   const run = started ?? session.currentFit;
   const dataReady = session.datasetVersion?.status === "ready";
@@ -163,7 +201,7 @@ export function RunStep({ session }: { session: GuidedSession }) {
       setStarted(r);
       await qc.invalidateQueries({ queryKey: qk.runLists(scope.key) });
     } catch (e) {
-      setError(errorMessage(e));
+      setError(e);
     }
   };
 
@@ -185,11 +223,8 @@ export function RunStep({ session }: { session: GuidedSession }) {
               </Button>
               {!canRun ? <span className="text-xs text-muted-foreground">You need the runner role to start a fit.</span> : null}
             </div>
-            {error ? (
-              <p role="alert" className="text-sm text-destructive">
-                {error}
-              </p>
-            ) : null}
+            {/* v0.23: a refused start in plain words (the server's text is behind Details) */}
+            {error ? <ErrorNotice error={error} /> : null}
           </CardContent>
         </Card>
       ) : null}
