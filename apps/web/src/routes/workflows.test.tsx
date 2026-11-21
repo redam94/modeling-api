@@ -181,7 +181,8 @@ describe("Workflows: making your own", () => {
     expect(await screen.findByRole("heading", { name: "Workflows" }, T)).toBeInTheDocument();
     // the page still opens on the ready-made recipes, under their own label
     expect(screen.getByRole("tab", { name: "Recipes" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("link", { name: "New workflow" })).toHaveAttribute("href", "/workflows/new");
+    // it shows once the project has said that it is not locked to Guided mode
+    expect(await screen.findByRole("link", { name: "New workflow" }, T)).toHaveAttribute("href", "/workflows/new");
     const gallery = await screen.findByTestId("template-gallery", undefined, T);
     expect(within(gallery).getAllByRole("link", { name: "Run on my data" }).length).toBeGreaterThan(0);
     expect(within(gallery).getAllByRole("link", { name: "Use this template" })[0]).toHaveAttribute("href", expect.stringContaining("/workflows/new?template="));
@@ -201,6 +202,27 @@ describe("Workflows: making your own", () => {
     expect(screen.queryByRole("link", { name: "New workflow" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Start from a template" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Use this template" })).toBeNull();
+  });
+
+  it("never shows a locked Guided user the way to make a workflow, not even while the project loads", async () => {
+    localStorage.setItem(MOCK_GUIDED_LOCK_KEY, "acme/growth");
+    server.resetHandlers(...createHandlers());
+    useUi.setState({ persona: "guided", personas: {} });
+    // every link to the builder that is on the page at any moment, from the first render on
+    const shown = new Set<string>();
+    const look = () => document.querySelectorAll('a[href^="/workflows/new"]').forEach((a) => shown.add(`${a.textContent} → ${a.getAttribute("href")}`));
+    const watch = new MutationObserver(look);
+    watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["href"] });
+    try {
+      renderApp("/workflows", "rui");
+      expect(await screen.findByRole("heading", { name: "Workflows" }, T)).toBeInTheDocument();
+      const nav = screen.getByRole("navigation", { name: "Primary" });
+      await waitFor(() => expect(within(nav).queryByRole("link", { name: "Datasets" })).toBeNull(), T);
+      look();
+    } finally {
+      watch.disconnect();
+    }
+    expect([...shown]).toEqual([]);
   });
 
   it("says what a workflow is for when the project has none", async () => {

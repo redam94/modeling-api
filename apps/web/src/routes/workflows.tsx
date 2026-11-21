@@ -77,7 +77,9 @@ export function WorkflowsPage() {
   // Making a workflow is for each person whose role allows it, in Guided mode too. The Guided
   // lock is the one exception: a project admin set it, and it keeps the builder away.
   const lock = useGuidedLock();
-  const mayMake = can(ws.grants, "create", "workflow") && !lock.locked;
+  // In Guided mode the way to make a workflow waits for the lock's answer: a locked user must
+  // never see it, not even while the project is loading.
+  const mayMake = can(ws.grants, "create", "workflow") && !lock.locked && !(guided && lock.pending);
   const items = workflows.data?.items;
   const more = Boolean(workflows.data?.next_cursor);
   const rows = q && items ? items.filter((w) => matchesQuery(q, [w.name], [w.description, w.template])) : (items ?? []);

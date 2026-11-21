@@ -25,8 +25,8 @@ import type { Middleware } from "openapi-fetch";
 import { Bell, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api, ApiError, PROJECT_HEADER } from "@/api/client";
-import { runQuery, useProjectScope } from "@/api/queries";
+import { api, ApiError, PROJECT_HEADER, unwrap } from "@/api/client";
+import { qk, useProjectScope } from "@/api/queries";
 import { runName } from "@/api/tracking";
 import type { Run } from "@/api/types";
 import { useWorkspace } from "@/features/auth/workspace";
@@ -114,7 +114,11 @@ function endOf(run: Run | undefined, readAt: number, entry: TrackedRun): Run | n
 function WatchRun({ entry, pollMs, onEnd, onGone }: { entry: TrackedRun; pollMs: number; onEnd: (run: Run) => void; onGone: (id: string) => void }) {
   const scope = useProjectScope();
   const q = useQuery({
-    ...runQuery(scope, entry.id),
+    // The watcher reads through its own query, never the run page's (`runQuery`). Two observers
+    // of one key share the options of whichever starts the fetch, so with the page's key this
+    // `retry: false` put the run page into its error state after one failed poll.
+    queryKey: [...qk.run(scope.key, entry.id), "finish-notice"] as const,
+    queryFn: ({ signal }) => unwrap(api.GET("/v1/runs/{run_id}", { params: { path: { run_id: entry.id } }, headers: scope.headers, signal })),
     retry: false,
     refetchInterval: (query) => {
       if (endOf(query.state.data, query.state.dataUpdatedAt, entry)) return false;
