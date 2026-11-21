@@ -31,6 +31,12 @@ words.
   `MAPI Closing`. A PDF template is one to three background pages with margins that you
   set. The guide [Make a report template](docs/guides/report-templates.md) has three sample
   files.
+- Reports: the check of an uploaded template refuses a file that carries an embedded file,
+  content from a location outside the file, a script or a program action, a picture that
+  is linked and not embedded, and a reference to a part that the file does not contain. It
+  also refuses a PowerPoint file with more than 20 slide masters, 200 slide layouts, 100
+  placeholders or 500 shapes in one layout, and a PDF file with a picture or drawing larger
+  than 64 MB when a program opens it. Each refusal has a plain sentence in the guide.
 - Reports, API: nine endpoints (`/v1/report-templates…`,
   `POST /v1/models/{model_id}/versions/{version}/reports`, `/v1/reports/{report_id}…`), the
   run kinds `report` and `template_check`, migration `0025_reports` and the Python client
@@ -56,6 +62,12 @@ words.
   turn on a browser notification for a tab that is in the background.
 
 #### Changed
+- Model and Data Explorer: a request for a view that was computed before starts a new run
+  when the files of the earlier run are gone, or when the earlier run is being cancelled.
+  Before, the request was answered from the earlier run and the page showed "not found"
+  each time.
+- Reports, API: a picture in `images` must be for an interactive (Plotly) chart that is in
+  the report. Other ids get `422`.
 - Workflows: the sidebar item is **Workflows** in each mode. For Guided users it was
   "Recipes". The ready-made recipes are a tab of that page. **New workflow** and **Start
   from a template** are in the page header and in the empty state for each person who can
@@ -72,6 +84,14 @@ words.
   was sent as text (`["1", "1", "1"]`) and the server refused it. The form now sends each
   value with its declared type, checks the number of values and tells you how many values
   it needs.
+
+#### To do when you upgrade
+- Build the runner images again together with the server. A runner image from before this
+  release does not know the limits of the template check.
+- Add the six new settings to your environment file if you keep one: the variables
+  `MAPI_TEMPLATE_CHECK_TIMEOUT_S`, `MAPI_REPORT_TIMEOUT_S`, `MAPI_REPORT_TEMPLATE_MAX_BYTES`,
+  `MAPI_REPORT_TEMPLATES_PER_PROJECT`, `MAPI_REPORT_EXPORTS_PER_USER_PER_DAY` and
+  `MAPI_REPORT_EXPORT_TTL_DAYS`. The defaults are in the configuration reference.
 
 #### Known limits
 - The Data Explorer does not yet show results that were computed before. Only the Model
