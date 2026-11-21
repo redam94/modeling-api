@@ -6532,7 +6532,7 @@ export interface components {
          * @description Audited actions (``<resource>.<verb>``). New actions are additive.
          * @enum {string}
          */
-        AuditAction: "auth.login" | "auth.login_failed" | "auth.logout" | "tenant.create" | "tenant.update" | "tenant.suspend" | "tenant.reactivate" | "tenant.delete" | "project.create" | "project.update" | "project.delete" | "member.add" | "member.update" | "member.remove" | "token.create" | "token.revoke" | "token.auth_failed" | "quota.update" | "quota.delete" | "quota.denied" | "kill_switch.update" | "executor.evidence_update" | "executor.update" | "run.create" | "run.cancel" | "run.integrity_failure" | "dataset.download" | "model.artifact_link" | "endpoint.promote" | "plugin.publish" | "plugin.yank" | "event.rejected" | "auth.signup" | "auth.signup_rejected" | "auth.email_verified" | "auth.signup_flagged" | "auth.signup_review" | "tenant.verification_update" | "tenant.deletion_request" | "tenant.deletion_cancel" | "tenant.deletion_retry" | "tenant.purged" | "tenant.export" | "project.guided_lock" | "endpoint.create" | "endpoint.promote_override" | "endpoint.rollback" | "endpoint.delete" | "webhook.create" | "webhook.update" | "webhook.delete" | "webhook.secret_rotate" | "webhook.replay" | "webhook.disabled" | "webhook.url_blocked" | "plot.embed_create" | "plot.embed_revoke" | "workflow.create" | "workflow.revision" | "workflow.update" | "workflow.delete" | "workflow.run" | "workflow.run_cancel" | "workflow.schedule_create" | "workflow.schedule_update" | "workflow.schedule_delete" | "workflow.trigger_create" | "workflow.trigger_delete" | "policy.create" | "policy.update" | "policy.delete" | "model.validation_request" | "model.validation_transition" | "model.approve" | "model.reject" | "model.deprecate" | "model.evidence_export" | "endpoint.promote_not_validated" | "dataset.about_update" | "run.update" | "run.log" | "experiment.create" | "experiment.update" | "experiment.delete" | "run_view.save" | "run_view.delete" | "dashboard.create" | "dashboard.publish" | "dashboard.archive" | "dashboard.grant" | "dashboard.ungrant" | "dashboard.share_create" | "dashboard.share_revoke" | "dashboard.share_unlock_failed" | "dashboard.actuals_submit" | "dashboard.readout_review" | "dashboard.refit_request" | "dashboard.refit_decide" | "dashboard.upgraded" | "dashboard.readout_keep" | "dashboard.batch_download" | "library.create" | "library.revise" | "library.archive" | "library.promote" | "catalog.describe" | "sample.install" | "sample.join" | "sample.retry" | "sample.retire" | "plugin.claim" | "plugin.approval_request" | "plugin.approve" | "plugin.reject" | "plugin.purge" | "plugin.settings_update" | "plugin.uploader_attest" | "plugin.uploader_revoke" | "dashboard.chat_settings" | "dashboard.chat_transcript_delete" | "dashboard.read_token_create" | "dashboard.read_token_revoke" | "report_template.upload" | "report_template.refuse" | "report_template.delete" | "report.export" | "report.download";
+        AuditAction: "auth.login" | "auth.login_failed" | "auth.logout" | "tenant.create" | "tenant.update" | "tenant.suspend" | "tenant.reactivate" | "tenant.delete" | "project.create" | "project.update" | "project.delete" | "member.add" | "member.update" | "member.remove" | "token.create" | "token.revoke" | "token.auth_failed" | "quota.update" | "quota.delete" | "quota.denied" | "kill_switch.update" | "executor.evidence_update" | "executor.update" | "run.create" | "run.cancel" | "run.integrity_failure" | "dataset.download" | "model.artifact_link" | "endpoint.promote" | "plugin.publish" | "plugin.yank" | "event.rejected" | "auth.signup" | "auth.signup_rejected" | "auth.email_verified" | "auth.signup_flagged" | "auth.signup_review" | "tenant.verification_update" | "tenant.deletion_request" | "tenant.deletion_cancel" | "tenant.deletion_retry" | "tenant.purged" | "tenant.export" | "project.guided_lock" | "endpoint.create" | "endpoint.promote_override" | "endpoint.rollback" | "endpoint.delete" | "webhook.create" | "webhook.update" | "webhook.delete" | "webhook.secret_rotate" | "webhook.replay" | "webhook.disabled" | "webhook.url_blocked" | "plot.embed_create" | "plot.embed_revoke" | "workflow.create" | "workflow.revision" | "workflow.update" | "workflow.delete" | "workflow.run" | "workflow.run_cancel" | "workflow.schedule_create" | "workflow.schedule_update" | "workflow.schedule_delete" | "workflow.trigger_create" | "workflow.trigger_delete" | "policy.create" | "policy.update" | "policy.delete" | "model.validation_request" | "model.validation_transition" | "model.approve" | "model.reject" | "model.deprecate" | "model.evidence_export" | "endpoint.promote_not_validated" | "dataset.about_update" | "run.update" | "run.log" | "experiment.create" | "experiment.update" | "experiment.delete" | "run_view.save" | "run_view.delete" | "dashboard.create" | "dashboard.publish" | "dashboard.archive" | "dashboard.grant" | "dashboard.ungrant" | "dashboard.share_create" | "dashboard.share_revoke" | "dashboard.share_unlock_failed" | "dashboard.actuals_submit" | "dashboard.readout_review" | "dashboard.refit_request" | "dashboard.refit_decide" | "dashboard.upgraded" | "dashboard.readout_keep" | "dashboard.batch_download" | "library.create" | "library.revise" | "library.archive" | "library.promote" | "catalog.describe" | "sample.install" | "sample.join" | "sample.retry" | "sample.retire" | "plugin.claim" | "plugin.approval_request" | "plugin.approve" | "plugin.reject" | "plugin.purge" | "plugin.settings_update" | "plugin.uploader_attest" | "plugin.uploader_revoke" | "dashboard.chat_settings" | "dashboard.chat_transcript_delete" | "dashboard.read_token_create" | "dashboard.read_token_revoke" | "report_template.upload" | "report_template.refuse" | "report_template.delete" | "report.export" | "report.download" | "assistant.key_set" | "assistant.key_delete" | "assistant.key_refused";
         /**
          * AuditEvent
          * @description One audit row. ``tenant_id`` is ``None`` for platform-level actions.
@@ -12952,7 +12952,7 @@ export interface components {
          * @description Stable error codes. See :data:`ERROR_INFO` for HTTP status and titles.
          * @enum {string}
          */
-        ErrorCode: "SCHEMA_INVALID" | "SPEC_PARSE_ERROR" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_API_VERSION" | "REF_UNRESOLVED" | "SETTINGS_INVALID" | "BINDING_INVALID" | "SPLIT_INVALID" | "LEAKAGE_RISK" | "DIM_POLICY_LOOSENED" | "SCHEMA_DYNAMIC" | "SIDE_TABLE_COVERAGE" | "PLOT_UNSAFE" | "UNSEEN_LEVELS" | "COORD_NOT_ALLOWED" | "HORIZON_EXCEEDS_FIT" | "MISSING_FUTURE_COVARIATE" | "NON_CONTIGUOUS_EXTENSION" | "CAPABILITY_UNSUPPORTED" | "RECURSIVE_UNSUPPORTED" | "MODE_NOT_SUPPORTED" | "QUOTA_EXCEEDED" | "RATE_LIMITED" | "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "IDEMPOTENCY_CONFLICT" | "PRECONDITION_FAILED" | "USER_CODE_ERROR" | "RESOURCE_EXHAUSTED" | "INFRA_ERROR" | "INTEGRITY_FAILURE" | "TIMEOUT" | "SANDBOX_VIOLATION" | "CANCELLED" | "INTERNAL_ERROR" | "GUIDED_ANSWERS_INVALID" | "BUSINESS_PRIORS_INVALID" | "CALIBRATION_UNSUPPORTED" | "IMPORT_UNSUPPORTED" | "SCENARIO_OUT_OF_RANGE" | "PROMOTION_BLOCKED" | "OVERRIDE_REQUIRED" | "WEBHOOK_URL_BLOCKED" | "WEBHOOK_SIGNATURE_INVALID" | "EMBED_NOT_ALLOWED" | "LINK_EXPIRED" | "EMAIL_NOT_ALLOWED" | "TERMS_NOT_ACCEPTED" | "EMAIL_NOT_VERIFIED" | "IDENTITY_VERIFICATION_REQUIRED" | "ABOUT_INCOMPLETE" | "CHOOSER_ANSWER_INVALID" | "WORKFLOW_INVALID" | "EXPRESSION_INVALID" | "EXPRESSION_ERROR" | "NODE_UNKNOWN" | "SCHEDULE_INVALID" | "WORKFLOW_NOT_RUNNABLE" | "POLICY_INVALID" | "VALIDATION_TRANSITION_INVALID" | "SELF_APPROVAL_FORBIDDEN" | "NOT_VALIDATED" | "EXPLORE_INVALID" | "OPTIMIZE_INFEASIBLE" | "ACTUALS_NOT_SUPPORTED" | "ACTUALS_INVALID" | "NOT_READY" | "INGEST_UNSAFE_FILE" | "DASHBOARD_NOT_PUBLISHED" | "DASHBOARD_INPUT_DISABLED" | "DASHBOARD_LIVE_PAUSED" | "DASHBOARD_RUN_LIMIT" | "DASHBOARD_SPEC_STALE" | "SHARE_PASSCODE_REQUIRED" | "SHARE_PASSCODE_INVALID" | "SHARE_LOCKED" | "INVALID_ROLE_SCOPE" | "DASHBOARD_INPUT_INVALID" | "DASHBOARD_BATCH_TOO_LARGE" | "DASHBOARD_DOWNLOAD_GONE" | "DASHBOARD_LAYOUT_RETIRED" | "LIBRARY_INVALID" | "LIBRARY_DATA_SHAPE" | "SCHEMA_UNSAFE" | "EXTENSION_UNAVAILABLE" | "SAMPLES_DISABLED" | "PREVIEW_DISABLED" | "PLUGIN_REFUSED" | "PLUGIN_NAMESPACE_TAKEN" | "PLUGIN_VERSION_EXISTS" | "PLUGIN_STATE_CONFLICT" | "PLUGIN_UNAVAILABLE" | "UPLOADED_CODE_NOT_SHAREABLE" | "UNTRUSTED_PLACEMENT_UNAVAILABLE" | "REAUTH_REQUIRED" | "CHAT_DISABLED" | "CHAT_UNAVAILABLE" | "CHAT_BUDGET_EXHAUSTED" | "CHAT_HISTORY_INVALID" | "READ_TOKEN_LIMIT";
+        ErrorCode: "SCHEMA_INVALID" | "SPEC_PARSE_ERROR" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_API_VERSION" | "REF_UNRESOLVED" | "SETTINGS_INVALID" | "BINDING_INVALID" | "SPLIT_INVALID" | "LEAKAGE_RISK" | "DIM_POLICY_LOOSENED" | "SCHEMA_DYNAMIC" | "SIDE_TABLE_COVERAGE" | "PLOT_UNSAFE" | "UNSEEN_LEVELS" | "COORD_NOT_ALLOWED" | "HORIZON_EXCEEDS_FIT" | "MISSING_FUTURE_COVARIATE" | "NON_CONTIGUOUS_EXTENSION" | "CAPABILITY_UNSUPPORTED" | "RECURSIVE_UNSUPPORTED" | "MODE_NOT_SUPPORTED" | "QUOTA_EXCEEDED" | "RATE_LIMITED" | "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "IDEMPOTENCY_CONFLICT" | "PRECONDITION_FAILED" | "USER_CODE_ERROR" | "RESOURCE_EXHAUSTED" | "INFRA_ERROR" | "INTEGRITY_FAILURE" | "TIMEOUT" | "SANDBOX_VIOLATION" | "CANCELLED" | "INTERNAL_ERROR" | "GUIDED_ANSWERS_INVALID" | "BUSINESS_PRIORS_INVALID" | "CALIBRATION_UNSUPPORTED" | "IMPORT_UNSUPPORTED" | "SCENARIO_OUT_OF_RANGE" | "PROMOTION_BLOCKED" | "OVERRIDE_REQUIRED" | "WEBHOOK_URL_BLOCKED" | "WEBHOOK_SIGNATURE_INVALID" | "EMBED_NOT_ALLOWED" | "LINK_EXPIRED" | "EMAIL_NOT_ALLOWED" | "TERMS_NOT_ACCEPTED" | "EMAIL_NOT_VERIFIED" | "IDENTITY_VERIFICATION_REQUIRED" | "ABOUT_INCOMPLETE" | "CHOOSER_ANSWER_INVALID" | "WORKFLOW_INVALID" | "EXPRESSION_INVALID" | "EXPRESSION_ERROR" | "NODE_UNKNOWN" | "SCHEDULE_INVALID" | "WORKFLOW_NOT_RUNNABLE" | "POLICY_INVALID" | "VALIDATION_TRANSITION_INVALID" | "SELF_APPROVAL_FORBIDDEN" | "NOT_VALIDATED" | "EXPLORE_INVALID" | "OPTIMIZE_INFEASIBLE" | "ACTUALS_NOT_SUPPORTED" | "ACTUALS_INVALID" | "NOT_READY" | "INGEST_UNSAFE_FILE" | "DASHBOARD_NOT_PUBLISHED" | "DASHBOARD_INPUT_DISABLED" | "DASHBOARD_LIVE_PAUSED" | "DASHBOARD_RUN_LIMIT" | "DASHBOARD_SPEC_STALE" | "SHARE_PASSCODE_REQUIRED" | "SHARE_PASSCODE_INVALID" | "SHARE_LOCKED" | "INVALID_ROLE_SCOPE" | "DASHBOARD_INPUT_INVALID" | "DASHBOARD_BATCH_TOO_LARGE" | "DASHBOARD_DOWNLOAD_GONE" | "DASHBOARD_LAYOUT_RETIRED" | "LIBRARY_INVALID" | "LIBRARY_DATA_SHAPE" | "SCHEMA_UNSAFE" | "EXTENSION_UNAVAILABLE" | "SAMPLES_DISABLED" | "PREVIEW_DISABLED" | "PLUGIN_REFUSED" | "PLUGIN_NAMESPACE_TAKEN" | "PLUGIN_VERSION_EXISTS" | "PLUGIN_STATE_CONFLICT" | "PLUGIN_UNAVAILABLE" | "UPLOADED_CODE_NOT_SHAREABLE" | "UNTRUSTED_PLACEMENT_UNAVAILABLE" | "REAUTH_REQUIRED" | "CHAT_DISABLED" | "CHAT_UNAVAILABLE" | "CHAT_BUDGET_EXHAUSTED" | "CHAT_HISTORY_INVALID" | "READ_TOKEN_LIMIT" | "ASSISTANT_NO_KEY" | "ASSISTANT_KEY_INVALID" | "ASSISTANT_UNAVAILABLE" | "ASSISTANT_BUDGET_EXHAUSTED";
         /**
          * ErrorPayload
          * @description ``error``: the run failed; ``message`` is platform-authored, plugin text is untrusted.
@@ -16072,8 +16072,17 @@ export interface components {
          *       "chat_enabled": false,
          *       "reason": "model provider incident"
          *     }
+         * @example {
+         *       "assistant_enabled": false,
+         *       "reason": "model provider incident"
+         *     }
          */
         KillSwitchUpdate: {
+            /**
+             * Assistant Enabled
+             * @description v0.24: turn the assistant off (or on again) for every tenant
+             */
+            assistant_enabled?: boolean | null;
             /**
              * Cancel Untrusted Runs
              * @description Also cancel every unfinished run of tenant-uploaded code, queued or already placed on an executor. Requires untrusted_execution_enabled=false in the same update. Without it, pausing only holds new work and in-flight runs continue
@@ -16114,6 +16123,12 @@ export interface components {
          *     }
          */
         KillSwitches: {
+            /**
+             * Assistant Enabled
+             * @description v0.24. Off: no assistant task reaches a model (each task takes its deterministic path)
+             * @default true
+             */
+            assistant_enabled?: boolean;
             /**
              * Chat Enabled
              * @description Off: no dashboard chat turn reaches a model
@@ -22237,8 +22252,16 @@ export interface components {
          * @example {
          *       "guided_locked": true
          *     }
+         * @example {
+         *       "assistant_data": "summaries"
+         *     }
          */
         ProjectUpdate: {
+            /**
+             * Assistant Data
+             * @description v0.24: what the assistant may send to the model provider about this project: off (catalog text and the person's own words only), summaries (also names, schema, metrics, scorecard, problems and captions) or details (also column profiles, the end of a run log and spec text). Never raw rows
+             */
+            assistant_data?: ("off" | "summaries" | "details") | null;
             /** Description */
             description?: string | null;
             /**
@@ -23080,6 +23103,20 @@ export interface components {
             png_base64: string;
         };
         /**
+         * ReportChartNote
+         * @description What one chart shows, for a business reader: ``finding`` is the chart's title in the
+         *     report (a sentence that states the finding) and ``so_what`` is what it means for the
+         *     reader.
+         */
+        ReportChartNote: {
+            /** Chart Id */
+            chart_id: string;
+            /** Finding */
+            finding: string;
+            /** So What */
+            so_what?: string | null;
+        };
+        /**
          * ReportChartOutcome
          * @description What became of one chart of the job: a picture (``drawn``) or a visible note.
          */
@@ -23213,8 +23250,77 @@ export interface components {
             format: "pptx" | "pdf";
             /** Images */
             images?: components["schemas"]["ReportChartImage"][];
+            /** @description v0.24: the narrative to draw, as the person read and changed it (from the report-narrative route). A chart id that is not a chart of the report is refused with 422 */
+            narrative?: components["schemas"]["ReportNarrative"] | null;
             /** Template */
             template?: components["schemas"]["BuiltinTemplateRef"] | components["schemas"]["UploadedTemplateChoice"];
+        };
+        /**
+         * ReportNarrative
+         * @description The words of a report that tell its story: a summary, a finding and a "so what" for
+         *     each chart, the order of the charts, the charts to leave out and recommendations.
+         *
+         *     The deterministic writer and a language model fill the same fields, and one renderer
+         *     draws both (``source`` says who wrote it). A chart id is the ``id`` of a chart of the
+         *     report. ``order`` lists charts in reading order (a chart it does not name keeps its place
+         *     after them); ``leave_out`` lists charts the file does not show. Each list names a chart
+         *     at most once, and no chart is in both ``order`` and ``leave_out``. Every text is cut to
+         *     its limit and cleaned of control characters; the run draws it as plain text.
+         * @example {
+         *       "audience": "business",
+         *       "chart_notes": [
+         *         {
+         *           "chart_id": "contribution_by_channel",
+         *           "finding": "TV adds the most sales",
+         *           "so_what": "Moving budget away from TV costs more sales than any other cut."
+         *         }
+         *       ],
+         *       "leave_out": [
+         *         "trace"
+         *       ],
+         *       "length": "executive",
+         *       "order": [
+         *         "contribution_by_channel",
+         *         "response_curves"
+         *       ],
+         *       "recommendations": [
+         *         "Keep the TV budget and test a higher search budget."
+         *       ],
+         *       "source": "template",
+         *       "summary": [
+         *         "Sales grew 4% in the last quarter, and TV explains most of the growth.",
+         *         "The model's checks passed, so you can plan with these numbers."
+         *       ]
+         *     }
+         */
+        ReportNarrative: {
+            /**
+             * Audience
+             * @default business
+             * @enum {string}
+             */
+            audience?: "business" | "analyst";
+            /** Chart Notes */
+            chart_notes?: components["schemas"]["ReportChartNote"][];
+            /** Leave Out */
+            leave_out?: string[];
+            /**
+             * Length
+             * @default full
+             * @enum {string}
+             */
+            length?: "executive" | "full";
+            /** Order */
+            order?: string[];
+            /** Recommendations */
+            recommendations?: string[];
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "template" | "assistant";
+            /** Summary */
+            summary?: string[];
         };
         /**
          * ReportTemplate

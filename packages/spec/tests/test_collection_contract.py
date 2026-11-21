@@ -278,6 +278,7 @@ def test_v015_endpoints_and_access() -> None:
         + len(api.V019_ENDPOINTS)
         + len(api.V020_ENDPOINTS)
         + len(api.V023_ENDPOINTS)
+        + len(api.V024_SERVED_ENDPOINTS)
     )
     assert api.ENDPOINTS[-len(V015_ENDPOINTS) - v016 : -v016] == V015_ENDPOINTS
     by_op = {e.operation_id: e for e in V015_ENDPOINTS}

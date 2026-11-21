@@ -57,6 +57,7 @@ __all__ = [
     "MAX_REPORT_INPUTS",
     "MAX_REPORT_JOB_BYTES",
     "MAX_REPORT_METRICS",
+    "MAX_REPORT_NARRATIVE_POINTS",
     "MAX_TEMPLATES_PER_PROJECT",
     "REPORT_CHART_INPUT_PREFIX",
     "REPORT_CONTENT_TYPES",
@@ -78,8 +79,10 @@ __all__ = [
     "ChartOmitReason",
     "PdfMargins",
     "PdfOptions",
+    "ReportAudience",
     "ReportChart",
     "ReportChartImage",
+    "ReportChartNote",
     "ReportChartOutcome",
     "ReportContent",
     "ReportExport",
@@ -88,8 +91,11 @@ __all__ = [
     "ReportFormat",
     "ReportJob",
     "ReportLayoutRole",
+    "ReportLength",
     "ReportMethod",
     "ReportMetric",
+    "ReportNarrative",
+    "ReportNarrativeSource",
     "ReportResult",
     "ReportTemplate",
     "ReportTemplateChoice",
@@ -122,10 +128,11 @@ __all__ = [
 
 _MIB: Final = 1024 * 1024
 
-REPORT_RENDERER_VERSION: Final = "0.23.0"
+REPORT_RENDERER_VERSION: Final = "0.24.0"
 """The version of the report layout, hashed with each request (:func:`report_request_hash`):
 an export from before a change of the layout is not reused. Change it when the runner
-changes what a report looks like."""
+changes what a report looks like. ``0.24.0``: a report carries a narrative
+(:class:`ReportNarrative`)."""
 
 ReportFormat = Literal["pptx", "pdf"]
 TextTone = Literal["dark", "light"]
@@ -147,6 +154,8 @@ MAX_REPORT_CHARTS: Final = 24
 """Charts in one report, one per page. The control plane names the charts it leaves out in
 ``ReportJob.charts_left_out``; the runner never cuts the list."""
 MAX_REPORT_METRICS: Final = 6
+MAX_REPORT_NARRATIVE_POINTS: Final = 5
+"""Most summary points, and most recommendations, of a report's narrative."""
 """Metrics on the "Key numbers" page (the first ones of ``ReportContent.metrics``)."""
 MAX_REPORT_INPUTS: Final = 200
 """Run inputs of one report (pinned plot data, attached pictures, the template): a run takes
@@ -723,6 +732,117 @@ class ReportMethod(StrictModel):
         return v
 
 
+_CHART_ID_RE: Final = r"^[A-Za-z0-9_.\-]{1,128}$"
+_POINT_CHARS: Final = 400
+_FINDING_CHARS: Final = 200
+
+ReportAudience = Literal["business", "analyst"]
+"""Who a report's narrative is written for: ``business`` (plain words, what it means and what
+to do) or ``analyst`` (the same, with the method and the numbers named)."""
+ReportLength = Literal["executive", "full"]
+"""``executive``: the summary and the few charts that matter. ``full``: every chart."""
+ReportNarrativeSource = Literal["template", "assistant"]
+"""Who wrote a narrative: the deterministic writer, or a language model (the report then says
+that it was written with an AI model)."""
+
+
+def _clean_each(max_len: int) -> Any:
+    """As :func:`_clean`, for each text of a list."""
+
+    def check(v: Any) -> Any:
+        if isinstance(v, list):
+            return [
+                normalize_untrusted_text(x, max_len=max_len) if isinstance(x, str) else x for x in v
+            ]
+        return v
+
+    return check
+
+
+class ReportChartNote(StrictModel):
+    """What one chart shows, for a business reader: ``finding`` is the chart's title in the
+    report (a sentence that states the finding) and ``so_what`` is what it means for the
+    reader."""
+
+    chart_id: str = Field(..., pattern=_CHART_ID_RE)
+    finding: str = Field(..., min_length=1, max_length=_FINDING_CHARS)
+    so_what: str | None = Field(None, min_length=1, max_length=_POINT_CHARS)
+
+    _finding = field_validator("finding", mode="before")(_clean(_FINDING_CHARS))
+    _so_what = field_validator("so_what", mode="before")(_clean(_POINT_CHARS))
+
+
+class ReportNarrative(StrictModel):
+    """The words of a report that tell its story: a summary, a finding and a "so what" for
+    each chart, the order of the charts, the charts to leave out and recommendations.
+
+    The deterministic writer and a language model fill the same fields, and one renderer
+    draws both (``source`` says who wrote it). A chart id is the ``id`` of a chart of the
+    report. ``order`` lists charts in reading order (a chart it does not name keeps its place
+    after them); ``leave_out`` lists charts the file does not show. Each list names a chart
+    at most once, and no chart is in both ``order`` and ``leave_out``. Every text is cut to
+    its limit and cleaned of control characters; the run draws it as plain text."""
+
+    audience: ReportAudience = "business"
+    length: ReportLength = "full"
+    summary: list[Annotated[str, Field(min_length=1, max_length=_POINT_CHARS)]] = Field(
+        default_factory=list, max_length=MAX_REPORT_NARRATIVE_POINTS
+    )
+    chart_notes: list[ReportChartNote] = Field(default_factory=list, max_length=MAX_REPORT_CHARTS)
+    order: list[Annotated[str, Field(pattern=_CHART_ID_RE)]] = Field(
+        default_factory=list, max_length=MAX_REPORT_CHARTS
+    )
+    leave_out: list[Annotated[str, Field(pattern=_CHART_ID_RE)]] = Field(
+        default_factory=list, max_length=MAX_REPORT_CHARTS
+    )
+    recommendations: list[Annotated[str, Field(min_length=1, max_length=_POINT_CHARS)]] = Field(
+        default_factory=list, max_length=MAX_REPORT_NARRATIVE_POINTS
+    )
+    source: ReportNarrativeSource
+
+    model_config = dto_examples(
+        {
+            "audience": "business",
+            "length": "executive",
+            "summary": [
+                "Sales grew 4% in the last quarter, and TV explains most of the growth.",
+                "The model's checks passed, so you can plan with these numbers.",
+            ],
+            "chart_notes": [
+                {
+                    "chart_id": "contribution_by_channel",
+                    "finding": "TV adds the most sales",
+                    "so_what": "Moving budget away from TV costs more sales than any other cut.",
+                }
+            ],
+            "order": ["contribution_by_channel", "response_curves"],
+            "leave_out": ["trace"],
+            "recommendations": ["Keep the TV budget and test a higher search budget."],
+            "source": "template",
+        }
+    )
+
+    _summary = field_validator("summary", mode="before")(_clean_each(_POINT_CHARS))
+    _recommendations = field_validator("recommendations", mode="before")(_clean_each(_POINT_CHARS))
+
+    @model_validator(mode="after")
+    def _once(self) -> ReportNarrative:
+        for name, ids in (
+            ("chart_notes", [note.chart_id for note in self.chart_notes]),
+            ("order", self.order),
+            ("leave_out", self.leave_out),
+        ):
+            if len(set(ids)) != len(ids):
+                raise ValueError(f"{name} names each chart at most once")
+        if set(self.order) & set(self.leave_out):
+            raise ValueError("a chart is in 'order' or in 'leave_out', not in both")
+        return self
+
+    def chart_ids(self) -> set[str]:
+        """Every chart this narrative names."""
+        return {note.chart_id for note in self.chart_notes} | set(self.order) | set(self.leave_out)
+
+
 class ReportContent(StrictModel):
     """Everything a report says that is not a chart. The control plane fills it from the
     model version (``scorecard``, ``diagnostics`` and ``metrics`` as stored), so the run
@@ -756,6 +876,12 @@ class ReportContent(StrictModel):
     )
     method: ReportMethod = Field(default_factory=ReportMethod)
     closing_note: str | None = Field(None, max_length=500)
+    narrative: ReportNarrative | None = Field(
+        None,
+        description="v0.24: the story of the report. A content without one says what it "
+        "said before, and its JSON is unchanged (the field is left out of a dump)",
+        exclude_if=lambda v: v is None,
+    )
 
     _title = field_validator("title", mode="before")(_clean(200))
     _subtitle = field_validator("subtitle", mode="before")(_clean(300))
@@ -825,6 +951,11 @@ class ReportJob(StrictModel):
         ids = [c.id for c in self.charts]
         if len(set(ids)) != len(ids):
             raise ValueError("chart ids must be unique")
+        narrative = self.content.narrative
+        if narrative is not None and (unknown := sorted(narrative.chart_ids() - set(ids))):
+            raise ValueError(
+                f"the narrative names charts that are not in the report: {unknown[:5]}"
+            )
         if len(self.input_names()) > MAX_REPORT_INPUTS:
             raise ValueError(f"a report run takes at most {MAX_REPORT_INPUTS} inputs")
         if len(self.model_dump_json().encode("utf-8")) > MAX_REPORT_JOB_BYTES:
@@ -1047,6 +1178,13 @@ class ReportExportRequest(RequestModel):
     format: ReportFormat
     template: ReportTemplateChoice = Field(default_factory=lambda: BuiltinTemplateRef(name="light"))
     images: list[ReportChartImage] = Field(default_factory=list, max_length=MAX_REPORT_CHARTS)
+    narrative: ReportNarrative | None = Field(
+        None,
+        description="v0.24: the narrative to draw, as the person read and changed it (from "
+        "the report-narrative route). A chart id that is not a chart of the report is "
+        "refused with 422",
+        exclude_if=lambda v: v is None,
+    )
 
     model_config = dto_examples(
         {"format": "pptx", "template": {"kind": "builtin", "name": "midnight"}},

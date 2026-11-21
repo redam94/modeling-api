@@ -83,6 +83,24 @@ from mapi_spec.admin import (
     KillSwitches,
     KillSwitchUpdate,
 )
+from mapi_spec.assistant import (
+    AssistantAvailability,
+    AssistantData,
+    AssistantFallback,
+    AssistantKeyView,
+    AssistantMessage,
+    AssistantTurnRequest,
+    AssistantTurnResponse,
+    AssistantUsage,
+    ChooserPlan,
+    Explanation,
+    PageContext,
+    Proposal,
+    ReportNarrativePlan,
+    ReportNarrativeRequest,
+    SetupPlan,
+)
+from mapi_spec.assistant import AssistantKeySet as AssistantKeySet  # a secret: not in __all__
 from mapi_spec.audit import AuditEvent
 from mapi_spec.auth import PubSubPushEnvelope, SessionInfo
 from mapi_spec.calibration import (
@@ -240,6 +258,7 @@ from mapi_spec.quotas import QuotaLimitStatus, QuotaPolicy, QuotaPolicyUpsert
 from mapi_spec.reports import (
     ReportExport,
     ReportExportRequest,
+    ReportNarrative,
     ReportTemplate,
     ReportTemplateCreate,
     ReportTemplateUploadRequest,
@@ -400,6 +419,10 @@ __all__ = [
     "V019_ENDPOINTS",
     "V020_ENDPOINTS",
     "V023_ENDPOINTS",
+    "V024_ENDPOINTS",
+    "V024_SERVED_ENDPOINTS",
+    "V024_SERVED_OPERATIONS",
+    "V024_SESSION_ONLY_OPERATIONS",
     "V03_ENDPOINTS",
     "V04_ENDPOINTS",
     "About",
@@ -411,6 +434,14 @@ __all__ = [
     "ApprovalCreate",
     "ArtifactLink",
     "AssemblySource",
+    "AssistantAvailability",
+    "AssistantData",
+    "AssistantFallback",
+    "AssistantKeyView",
+    "AssistantMessage",
+    "AssistantTurnRequest",
+    "AssistantTurnResponse",
+    "AssistantUsage",
     "AuditEvent",
     "BatchSubmit",
     "BatchTemplate",
@@ -429,6 +460,7 @@ __all__ = [
     "ChatTranscript",
     "ChatTranscriptSummary",
     "CheckResult",
+    "ChooserPlan",
     "ChooserQuestionnaire",
     "ChooserResult",
     "ClientDashboard",
@@ -487,6 +519,7 @@ __all__ = [
     "ExperimentPatch",
     "ExperimentRunsResult",
     "ExperimentRunsWrite",
+    "Explanation",
     "Exploration",
     "ExplorerIndex",
     "GdprExport",
@@ -550,6 +583,7 @@ __all__ = [
     "OptimizeResult",
     "OverlayPin",
     "Page",
+    "PageContext",
     "ParamsWrite",
     "ParamsWriteResult",
     "PlotEmbed",
@@ -580,6 +614,7 @@ __all__ = [
     "ProjectCreate",
     "ProjectUpdate",
     "PromotionGateDecision",
+    "Proposal",
     "PubSubPushEnvelope",
     "QuotaLimitStatus",
     "QuotaPolicy",
@@ -593,6 +628,9 @@ __all__ = [
     "RefitRequestDecision",
     "ReportExport",
     "ReportExportRequest",
+    "ReportNarrative",
+    "ReportNarrativePlan",
+    "ReportNarrativeRequest",
     "ReportTemplate",
     "ReportTemplateCreate",
     "ReportTemplateUploadRequest",
@@ -630,6 +668,7 @@ __all__ = [
     "Scorecard",
     "ScorecardItem",
     "SessionInfo",
+    "SetupPlan",
     "ShareSession",
     "ShareSessionCreate",
     "SignupAccepted",
@@ -2513,8 +2552,19 @@ class ProjectUpdate(_Request):
     guided_locked: bool | None = Field(
         None, description="M3: persona lock (audited as project.guided_lock)"
     )
+    assistant_data: AssistantData | None = Field(
+        None,
+        description="v0.24: what the assistant may send to the model provider about this "
+        "project: off (catalog text and the person's own words only), summaries (also names, "
+        "schema, metrics, scorecard, problems and captions) or details (also column "
+        "profiles, the end of a run log and spec text). Never raw rows",
+    )
 
-    model_config = _examples({"description": "EU and UK media mix models"}, {"guided_locked": True})
+    model_config = _examples(
+        {"description": "EU and UK media mix models"},
+        {"guided_locked": True},
+        {"assistant_data": "summaries"},
+    )
 
     @model_validator(mode="after")
     def _some(self) -> ProjectUpdate:
@@ -5442,6 +5492,83 @@ V023_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
 """The v0.23 endpoint table (report templates and report export; part of :data:`ENDPOINTS`).
 The two file routes answer with the file itself, never with a link to storage."""
 
+# ================================================================== v0.24: the assistant
+# DTOs: mapi_spec.assistant, re-exported here (the tool declarations are in
+# mapi_spec.assistant_tools). Each person brings their own model API key; a key is accepted in
+# one request body and never returned. Every route here needs a signed-in web session (API
+# tokens answer 403), and none is open to a client user, a share link or a read token.
+
+_AKEY = _TEN + "/assistant/key"
+_ASSISTANT_PROBLEMS = (_E.ASSISTANT_UNAVAILABLE, _E.RATE_LIMITED)
+
+V024_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
+    # your own key in this workspace (per user, per tenant)
+    EndpointDecl(
+        "GET", _AKEY, "get_assistant_key",
+        "Whether you stored a model API key in this workspace: its last four characters, "
+        "its status and when it was checked (never the key)", "AssistantKeyView", 200,
+        errors=(*_NF, *_FB),
+    ),
+    EndpointDecl(
+        "PUT", _AKEY, "put_assistant_key",
+        "Store your own model API key, sealed (it replaces the one before; the provider "
+        "checks it first, and a refused key is not stored)", "AssistantKeyView", 200,
+        request="AssistantKeySet",
+        errors=(*_BODY, *_NF, *_FB, _E.ASSISTANT_KEY_INVALID, *_ASSISTANT_PROBLEMS),
+    ),
+    EndpointDecl(
+        "DELETE", _AKEY, "delete_assistant_key", "Delete your stored model API key", None, 204,
+        errors=(*_NF, *_FB),
+    ),
+    # the assistant in a project
+    EndpointDecl(
+        "GET", "/v1/assistant", "get_assistant",
+        "May you use the assistant in this project, and if not, why", "AssistantAvailability",
+        200, errors=(*_NF, *_FB), headers=_PH,
+    ),
+    EndpointDecl(
+        "POST", "/v1/assistant/turns", "post_assistant_turn",
+        "One turn of one task (one answer per request; a task that cannot use the model "
+        "answers 200 with a fallback)", "AssistantTurnResponse", 200,
+        request="AssistantTurnRequest",
+        errors=(*_BODY, *_NF, *_FB, _E.CHAT_HISTORY_INVALID, _E.RATE_LIMITED), headers=_PH,
+    ),
+    EndpointDecl(
+        "POST", _MV + "/report-narrative", "create_report_narrative",
+        "Plan the narrative of the report of a model version: the summary, a finding for "
+        "each chart and recommendations (the template's narrative when the model path is "
+        "not taken)", "ReportNarrativePlan", 200, request="ReportNarrativeRequest",
+        errors=(*_BODY, *_NF, *_FB, _E.RATE_LIMITED), headers=_PH,
+    ),
+)  # fmt: skip
+"""The v0.24 endpoint table (the assistant). A row joins :data:`ENDPOINTS` when the server
+serves it: see :data:`V024_SERVED_OPERATIONS`."""
+
+_V024_SERVED: Final[tuple[str, ...]] = (
+    # Each server unit of v0.24 adds its own line here, in the commit that serves the routes
+    # (as v0.23 added its rows with its routes). Nothing else has to change in this module.
+    # keys:    "get_assistant_key", "put_assistant_key", "delete_assistant_key",
+    # loop:    "get_assistant", "post_assistant_turn",
+    # reports: "create_report_narrative",
+)
+V024_SERVED_OPERATIONS: Final[frozenset[str]] = frozenset(_V024_SERVED)
+"""The v0.24 operations this version of the server serves. :data:`ENDPOINTS`,
+:data:`ROUTE_ACCESS` and :data:`SESSION_ONLY_OPERATIONS` hold a v0.24 row only when it is
+here, so every table that is tested against the served routes stays true while the routes
+are built one unit at a time."""
+
+V024_SERVED_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = tuple(
+    e for e in V024_ENDPOINTS if e.operation_id in V024_SERVED_OPERATIONS
+)
+"""The rows of :data:`V024_ENDPOINTS` that are part of :data:`ENDPOINTS`, in table order."""
+
+V024_SESSION_ONLY_OPERATIONS: Final[frozenset[str]] = frozenset(
+    e.operation_id for e in V024_ENDPOINTS
+)
+"""Every v0.24 operation needs a signed-in web session. A key is a person's own credential
+and a turn spends it: an API token is a credential for programs, it may be shared, and its
+scopes are narrower than its owner's role, so no token reaches these routes."""
+
 V04_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = V03_ENDPOINTS + M3_ENDPOINTS
 """Every endpoint of the v0.4 API (M1 + M2 + M3)."""
 
@@ -5458,9 +5585,11 @@ ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
     + V019_ENDPOINTS
     + V020_ENDPOINTS
     + V023_ENDPOINTS
+    + V024_SERVED_ENDPOINTS
 )
 """Every endpoint of the API (M1 + M2 + M3 + M3.5 + M4 + v0.11 + v0.14 + v0.15 + v0.16 +
-v0.17 + v0.18 + v0.19 + v0.20 + v0.23); the server serves every row."""
+v0.17 + v0.18 + v0.19 + v0.20 + v0.23 + the served rows of v0.24); the server serves every
+row."""
 
 ALL_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = ENDPOINTS
 """Every endpoint of the contract (an alias of :data:`ENDPOINTS`, kept for the components
@@ -5788,6 +5917,22 @@ project member (viewer and up) may export, read and download the report of a mod
 Clients reach none of them (:data:`CLIENT_OPERATIONS` is unchanged), and no share link or
 dashboard read token does."""
 
+_V024_ACCESS: Final[dict[str, RouteAccess]] = {
+    # your own key: any member of the tenant (the handler takes the user from the session)
+    "get_assistant_key": _t(),
+    "put_assistant_key": _t(),
+    "delete_assistant_key": _t(),
+    # any member of the project, viewer and up. Each tool call then passes the access rule
+    # of the operation it mirrors (mapi_spec.assistant_tools), as the signed-in person
+    "get_assistant": _p(_RK.PROJECT, _AC.READ),
+    "post_assistant_turn": _p(_RK.PROJECT, _AC.READ),
+    # as the export itself: a model version the caller can read
+    "create_report_narrative": _p(_RK.MODEL, _AC.READ),
+}
+"""Access rules of :data:`V024_ENDPOINTS` (part of :data:`ROUTE_ACCESS` for the served rows).
+Clients reach none of them (:data:`CLIENT_OPERATIONS` is unchanged), no share link or read
+token does, and no API token does (:data:`V024_SESSION_ONLY_OPERATIONS`)."""
+
 _V020_ACCESS: Final[dict[str, RouteAccess]] = {
     # a chat turn reads what the caller could read by clicking: clients too (with a grant)
     "get_dashboard_chat": _dash(_AC.READ),
@@ -5981,6 +6126,8 @@ ROUTE_ACCESS: Final[dict[str, RouteAccess]] = {
     **_V020_ACCESS,
     # v0.23 report templates and report export
     **_V023_ACCESS,
+    # v0.24 the assistant: the rows the server serves
+    **{op: acc for op, acc in _V024_ACCESS.items() if op in V024_SERVED_OPERATIONS},
 }
 """Tenant/project scoping and the permission checked for every operation in
 :data:`ALL_ENDPOINTS` (keyed by ``operation_id``; M3.5 rows from :data:`_M35_ACCESS`).
@@ -6063,11 +6210,12 @@ SESSION_ONLY_OPERATIONS: Final[frozenset[str]] = frozenset(
         "list_dashboard_read_tokens",
         "revoke_dashboard_read_token",
     }
-)
+) | (V024_SESSION_ONLY_OPERATIONS & V024_SERVED_OPERATIONS)
 """Operations that need a signed-in web session (v0.20): any API token, whatever its scopes,
 gets ``403 FORBIDDEN``. A chat turn spends model tokens on behalf of a person, kept
 conversations hold their words, and read tokens are credentials (a token must not mint or
-manage another)."""
+manage another). v0.24 adds the served assistant routes
+(:data:`V024_SESSION_ONLY_OPERATIONS`)."""
 
 
 def route_access(operation_id: str) -> RouteAccess:

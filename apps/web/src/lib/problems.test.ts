@@ -75,6 +75,22 @@ describe("explainProblem", () => {
     expect(explainProblem(problem("SCHEMA_INVALID")).retry).toBe(false);
     expect(explainProblem(problem("NOT_FOUND")).retry).toBe(false);
   });
+
+  it("says what to do when the assistant cannot answer (v0.24)", () => {
+    for (const code of ["ASSISTANT_NO_KEY", "ASSISTANT_KEY_INVALID", "ASSISTANT_UNAVAILABLE", "ASSISTANT_BUDGET_EXHAUSTED"]) expect(CODES).toContain(code);
+    // a missing or refused key: the next step is where the key is entered
+    expect(explainProblem(problem("ASSISTANT_NO_KEY")).next).toMatch(/Settings/);
+    expect(explainProblem(problem("ASSISTANT_KEY_INVALID")).next).toMatch(/Settings/);
+    // the app works without the assistant, and the words say so
+    expect(explainProblem(problem("ASSISTANT_UNAVAILABLE")).next).toMatch(/without the assistant/);
+    expect(explainProblem(problem("ASSISTANT_BUDGET_EXHAUSTED")).next).toMatch(/tomorrow/);
+    // only "not available now" is worth a second try
+    expect(explainProblem(problem("ASSISTANT_UNAVAILABLE")).retry).toBe(true);
+    for (const code of ["ASSISTANT_NO_KEY", "ASSISTANT_KEY_INVALID", "ASSISTANT_BUDGET_EXHAUSTED"]) expect(explainProblem(problem(code)).retry).toBe(false);
+    // the words never show a key, even when the server's detail held one by mistake
+    const words = explainProblem(problem("ASSISTANT_KEY_INVALID", "key AIzaTEST-not-a-real-key was refused"));
+    expect([words.title, words.message, words.next].join(" ")).not.toContain("AIzaTEST");
+  });
 });
 
 describe("adviseProblem keeps what it said before v0.23", () => {

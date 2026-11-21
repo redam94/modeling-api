@@ -58,7 +58,8 @@ def test_the_v023_table_is_the_design() -> None:
     assert {
         e.operation_id: (e.method, e.path, e.response, e.success) for e in V023_ENDPOINTS
     } == ROWS
-    assert api.ENDPOINTS[-len(V023_ENDPOINTS) :] == V023_ENDPOINTS  # the last group
+    end = len(api.ENDPOINTS) - len(api.V024_SERVED_ENDPOINTS)  # the served v0.24 rows follow
+    assert api.ENDPOINTS[end - len(V023_ENDPOINTS) : end] == V023_ENDPOINTS
     assert "V023_ENDPOINTS" in api.__all__
     keys = [(e.method, e.path) for e in api.ENDPOINTS]
     assert len(keys) == len(set(keys))

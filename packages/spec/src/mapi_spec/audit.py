@@ -270,6 +270,17 @@ class AuditAction(StrEnum):
     name or id, "model_version_id": id, "reused": bool, "images": n}``)."""
     REPORT_DOWNLOAD = "report.download"
     """An exported report was downloaded (details ``{"format": f, "bytes": n}``)."""
+    # --- v0.24 (additive). The details hold the key's status only: never the key, its hint
+    # or the provider's text. Assistant turns are not audited (usage rows and rate counters)
+    ASSISTANT_KEY_SET = "assistant.key_set"
+    """A person stored or replaced their own model API key (details ``{"status": "ok" |
+    "unchecked"}``)."""
+    ASSISTANT_KEY_DELETE = "assistant.key_delete"
+    """A person deleted their own model API key, or it went with their membership (details
+    ``{"status": s}``, the status it had)."""
+    ASSISTANT_KEY_REFUSED = "assistant.key_refused"
+    """The model provider refused a key at entry; nothing was stored (details ``{"status":
+    "invalid"}``)."""
 
 
 class AuditEvent(ResponseModel):

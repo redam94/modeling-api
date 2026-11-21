@@ -130,7 +130,8 @@ def test_a_tenant_admin_token_cannot_approve() -> None:
 
 
 def test_v019_table() -> None:
-    v020 = len(api.V020_ENDPOINTS) + len(api.V023_ENDPOINTS)  # the later rows follow
+    # the later rows follow
+    v020 = len(api.V020_ENDPOINTS) + len(api.V023_ENDPOINTS) + len(api.V024_SERVED_ENDPOINTS)
     assert api.ENDPOINTS[-len(V019_ENDPOINTS) - v020 : -v020] == V019_ENDPOINTS
     ops = [e.operation_id for e in V019_ENDPOINTS]
     assert len(ops) == len(set(ops)) == 18

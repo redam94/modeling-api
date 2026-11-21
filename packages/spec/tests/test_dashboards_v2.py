@@ -676,6 +676,7 @@ def test_v017_table_conventions_and_access() -> None:
         + len(api.V019_ENDPOINTS)
         + len(api.V020_ENDPOINTS)
         + len(api.V023_ENDPOINTS)
+        + len(api.V024_SERVED_ENDPOINTS)
     )
     assert api.ENDPOINTS[-len(V017_ENDPOINTS) - v018 : -v018] == V017_ENDPOINTS
     ops = {e.operation_id for e in V017_ENDPOINTS}

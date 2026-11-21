@@ -362,10 +362,15 @@ const WORDS: Readonly<Record<Problem["code"], Words>> = {
   CHAT_BUDGET_EXHAUSTED: ["The chat is used up for today", "This dashboard used all of its chat allowance for today.", "Try again tomorrow."],
   CHAT_HISTORY_INVALID: ["The app cannot continue this conversation", "The conversation history changed, or it is from a different chat.", "Start a new conversation."],
   READ_TOKEN_LIMIT: ["You have the maximum number of read tokens", "A dashboard permits only a limited number of active read tokens for each person.", "Delete a token that you do not use, then create a new one."],
+  // --- the assistant (each person brings their own API key)
+  ASSISTANT_NO_KEY: ["The assistant needs your API key", "You did not add a Gemini API key yet, so the assistant cannot answer.", "Add your key in Settings, or continue without the assistant."],
+  ASSISTANT_KEY_INVALID: ["Google did not accept your API key", "Google refused the Gemini API key. A key stops working when it is deleted or blocked.", "Copy a key from Google AI Studio, then enter it in Settings."],
+  ASSISTANT_UNAVAILABLE: ["The assistant is not available now", "The assistant could not answer this time.", "Continue without the assistant, or try again later."],
+  ASSISTANT_BUDGET_EXHAUSTED: ["The assistant is used up for today", "You used all of your assistant allowance for today.", "Try again tomorrow. The rest of the app works as usual."],
 };
 
 /** `mapi_spec.errors.ERROR_INFO[...].retryable`: a second try can help. */
-const RETRYABLE: ReadonlySet<string> = new Set(["RATE_LIMITED", "INFRA_ERROR", "INTERNAL_ERROR", "NOT_READY", "DASHBOARD_RUN_LIMIT", "SHARE_LOCKED", "CHAT_UNAVAILABLE"]);
+const RETRYABLE: ReadonlySet<string> = new Set(["RATE_LIMITED", "INFRA_ERROR", "INTERNAL_ERROR", "NOT_READY", "DASHBOARD_RUN_LIMIT", "SHARE_LOCKED", "CHAT_UNAVAILABLE", "ASSISTANT_UNAVAILABLE"]);
 
 /** A code from a newer server than this build of the app. */
 const UNKNOWN_WORDS: Words = ["The request did not work", "The server refused the request, and this version of the app has no explanation for the reason.", "Open Details to read what the server said, or load the page again and try again."];

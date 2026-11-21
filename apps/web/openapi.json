@@ -1500,7 +1500,10 @@
           "report_template.refuse",
           "report_template.delete",
           "report.export",
-          "report.download"
+          "report.download",
+          "assistant.key_set",
+          "assistant.key_delete",
+          "assistant.key_refused"
         ],
         "title": "AuditAction",
         "type": "string"
@@ -13823,7 +13826,11 @@
           "CHAT_UNAVAILABLE",
           "CHAT_BUDGET_EXHAUSTED",
           "CHAT_HISTORY_INVALID",
-          "READ_TOKEN_LIMIT"
+          "READ_TOKEN_LIMIT",
+          "ASSISTANT_NO_KEY",
+          "ASSISTANT_KEY_INVALID",
+          "ASSISTANT_UNAVAILABLE",
+          "ASSISTANT_BUDGET_EXHAUSTED"
         ],
         "title": "ErrorCode",
         "type": "string"
@@ -19561,9 +19568,25 @@
           {
             "chat_enabled": false,
             "reason": "model provider incident"
+          },
+          {
+            "assistant_enabled": false,
+            "reason": "model provider incident"
           }
         ],
         "properties": {
+          "assistant_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "v0.24: turn the assistant off (or on again) for every tenant",
+            "title": "Assistant Enabled"
+          },
           "cancel_untrusted_runs": {
             "default": false,
             "description": "Also cancel every unfinished run of tenant-uploaded code, queued or already placed on an executor. Requires untrusted_execution_enabled=false in the same update. Without it, pausing only holds new work and in-flight runs continue",
@@ -19653,6 +19676,12 @@
           }
         ],
         "properties": {
+          "assistant_enabled": {
+            "default": true,
+            "description": "v0.24. Off: no assistant task reaches a model (each task takes its deterministic path)",
+            "title": "Assistant Enabled",
+            "type": "boolean"
+          },
           "chat_enabled": {
             "default": true,
             "description": "Off: no dashboard chat turn reaches a model",
@@ -32204,9 +32233,29 @@
           },
           {
             "guided_locked": true
+          },
+          {
+            "assistant_data": "summaries"
           }
         ],
         "properties": {
+          "assistant_data": {
+            "anyOf": [
+              {
+                "enum": [
+                  "off",
+                  "summaries",
+                  "details"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "v0.24: what the assistant may send to the model provider about this project: off (catalog text and the person's own words only), summaries (also names, schema, metrics, scorecard, problems and captions) or details (also column profiles, the end of a run log and spec text). Never raw rows",
+            "title": "Assistant Data"
+          },
           "description": {
             "anyOf": [
               {
@@ -34222,6 +34271,42 @@
         "title": "ReportChartImage",
         "type": "object"
       },
+      "ReportChartNote": {
+        "additionalProperties": false,
+        "description": "What one chart shows, for a business reader: ``finding`` is the chart's title in the\nreport (a sentence that states the finding) and ``so_what`` is what it means for the\nreader.",
+        "properties": {
+          "chart_id": {
+            "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
+            "title": "Chart Id",
+            "type": "string"
+          },
+          "finding": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Finding",
+            "type": "string"
+          },
+          "so_what": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "So What"
+          }
+        },
+        "required": [
+          "chart_id",
+          "finding"
+        ],
+        "title": "ReportChartNote",
+        "type": "object"
+      },
       "ReportChartOutcome": {
         "additionalProperties": false,
         "description": "What became of one chart of the job: a picture (``drawn``) or a visible note.",
@@ -34506,6 +34591,17 @@
             "title": "Images",
             "type": "array"
           },
+          "narrative": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportNarrative"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "v0.24: the narrative to draw, as the person read and changed it (from the report-narrative route). A chart id that is not a chart of the report is refused with 422"
+          },
           "template": {
             "discriminator": {
               "mapping": {
@@ -34529,6 +34625,117 @@
           "format"
         ],
         "title": "ReportExportRequest",
+        "type": "object"
+      },
+      "ReportNarrative": {
+        "additionalProperties": false,
+        "description": "The words of a report that tell its story: a summary, a finding and a \"so what\" for\neach chart, the order of the charts, the charts to leave out and recommendations.\n\nThe deterministic writer and a language model fill the same fields, and one renderer\ndraws both (``source`` says who wrote it). A chart id is the ``id`` of a chart of the\nreport. ``order`` lists charts in reading order (a chart it does not name keeps its place\nafter them); ``leave_out`` lists charts the file does not show. Each list names a chart\nat most once, and no chart is in both ``order`` and ``leave_out``. Every text is cut to\nits limit and cleaned of control characters; the run draws it as plain text.",
+        "examples": [
+          {
+            "audience": "business",
+            "chart_notes": [
+              {
+                "chart_id": "contribution_by_channel",
+                "finding": "TV adds the most sales",
+                "so_what": "Moving budget away from TV costs more sales than any other cut."
+              }
+            ],
+            "leave_out": [
+              "trace"
+            ],
+            "length": "executive",
+            "order": [
+              "contribution_by_channel",
+              "response_curves"
+            ],
+            "recommendations": [
+              "Keep the TV budget and test a higher search budget."
+            ],
+            "source": "template",
+            "summary": [
+              "Sales grew 4% in the last quarter, and TV explains most of the growth.",
+              "The model's checks passed, so you can plan with these numbers."
+            ]
+          }
+        ],
+        "properties": {
+          "audience": {
+            "default": "business",
+            "enum": [
+              "business",
+              "analyst"
+            ],
+            "title": "Audience",
+            "type": "string"
+          },
+          "chart_notes": {
+            "items": {
+              "$ref": "#/components/schemas/ReportChartNote"
+            },
+            "maxItems": 24,
+            "title": "Chart Notes",
+            "type": "array"
+          },
+          "leave_out": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Leave Out",
+            "type": "array"
+          },
+          "length": {
+            "default": "full",
+            "enum": [
+              "executive",
+              "full"
+            ],
+            "title": "Length",
+            "type": "string"
+          },
+          "order": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Order",
+            "type": "array"
+          },
+          "recommendations": {
+            "items": {
+              "maxLength": 400,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Recommendations",
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "template",
+              "assistant"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "summary": {
+            "items": {
+              "maxLength": 400,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Summary",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "ReportNarrative",
         "type": "object"
       },
       "ReportTemplate": {
