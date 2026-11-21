@@ -72,6 +72,13 @@ version of the explorer views made. After an upgrade that changes the views, the
 not show the older results. Calculate them again. The runs of **Compare** stay on the Compare
 page.
 
+The platform keeps the files of a run for a limited time. When the files of an explore run
+are gone, its result does not show. The results of the other runs stay on the page.
+
+If the page cannot load the saved results, it tells you: "The app could not load the saved
+results". It then shows the views of the fit. It does not tell you that no view was
+calculated. Click **Try again**, or load the page again.
+
 ![At a glance: the plain readings, the holdout metrics and the model's About card](../assets/screenshots/explorer-model-summary.png){ .mapi-shot }
 
 ![Parameters: estimates with their 90% intervals, R-hat and ESS](../assets/screenshots/explorer-model-params.png){ .mapi-shot }
@@ -312,10 +319,16 @@ In Python, `client.models.explorations(model_id, 3)` gives the same list.
   fewer.
 - The list does not have the runs of an earlier version of the explorer views, and it does not
   have comparison runs.
-- The list does not have a run if each of its sections has a good result in a newer run of the
-  list. Such a run cannot show.
+- The list has only the runs that can show. For each section, this is the run with the newest
+  good result. If a section has no good result, it is the run with the newest result. The
+  number of newer runs does not change this.
+- The list does not have a run whose index file is gone. The other runs stay in the list.
 - To get one state for each section, read the items in sequence. Use the first good result of
-  each section.
+  each section. If a section has no good result, use its first result: it tells why.
+- One request reads a maximum of 64 index files. The server reads an index only for a run that
+  asked for a section with no good result in a newer run. Thus the limit applies only when
+  64 newer runs gave such a section no good result. The list then has the results that the
+  server found.
 
 ### Error by horizon <span class="mapi-badge">v0.11</span> { #error-by-horizon }
 

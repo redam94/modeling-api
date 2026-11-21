@@ -311,10 +311,19 @@ The "What if…" step keeps the answers of the full model: "Run exact", the quic
 the forecast.
 
 - **The same question is not calculated again.** A score request from Guided mode goes to
-  `POST /v1/models/{id}/versions/{n}:score` with the `guided` label. If an earlier Guided run
-  of your project answered the identical request for the same model version, the server gives
-  that run and its outputs. It starts no new run. The earlier run must have read the same
-  data, and it must be a run that succeeded or that is in progress.
+  `POST /v1/models/{id}/versions/{n}:score` with the `guided` label. If an earlier run of
+  your project answered the identical call for the same model version, the server gives that
+  run and its outputs. It starts no new run.
+- **The call must be the same in all its parts.** The earlier run must have the same request,
+  the same data, the same resource class, the same timeout and the same labels. If one of
+  these is different, the server starts a run with the options of the call. The server does
+  not ignore an option.
+- **The answer must still be there.** The platform keeps the output files of a run for a
+  limited time. If one output file of the earlier run is gone, the server starts a new run.
+  A run that is in progress answers the call. A run that is being cancelled does not.
+- **You must be permitted to read the run.** The server gives you an earlier run only if you
+  can read the runs of the project (`GET /v1/runs/{run_id}`). A token that can only score
+  (`score:*`) always gets its own run.
 - **The answer stays on the page.** Each card keeps its last answer for the browser tab.
   After you load the page again, the card shows the answer with the question: the positions
   of the sliders, the scenario or the horizon. The page sends no request for this. When you

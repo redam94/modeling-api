@@ -8,10 +8,11 @@ RunSpec built later signs exactly what was validated.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from collections.abc import Sequence
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from mapi_spec._types import Duration
 from mapi_spec.api import RunCreate, RunRetry
@@ -68,7 +69,8 @@ from mapi_spec.refs import DatasetRef
 from mapi_spec.resources import RESOURCE_CLASSES, ResourceClass
 from mapi_spec.run import Actor, RunState, RunTrigger
 from mapi_spec.spec import DEFAULT_FIT_SEED, FutureCovariates, ModelSpec, ScoreRequest
-from mapi_spec.tenancy import ResourceKind, TrustTier, untrusted_placement_problem
+from mapi_spec.storage import NotFound as StorageNotFound
+from mapi_spec.tenancy import Action, ResourceKind, TrustTier, untrusted_placement_problem
 from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -717,18 +719,25 @@ async def submit_model_run(
             sdk_manifest.bucket, sdk_manifest.key, sdk_manifest.generation
         )
     digest = spec_hash(payload)
+    # what a run of this call is created with, and so what an earlier run must have to answer it
+    made = _Made(
+        resource_class=resource_class or ResourceClass.S,
+        timeout_s=timeout.seconds if timeout else DEFAULT_TIMEOUT_S,
+        labels=dict(labels or {}),
+        inputs=inputs,
+    )
     if kind is RunKind.SCORE and not extra_inputs and _asks_for_a_saved_score(ctx, labels):
-        saved = await _saved_guided_score(session, scope, digest, mv.id, inputs)
+        saved = await _saved_guided_score(session, ctx, digest, mv.id, made)
         if saved is not None:
             return saved
     run = await create_run(
         session,
         scope,
         kind=kind,
-        resource_class=resource_class or ResourceClass.S,
-        timeout_s=(timeout.seconds if timeout else DEFAULT_TIMEOUT_S),
+        resource_class=made.resource_class,
+        timeout_s=made.timeout_s,
         payload=payload,
-        inputs=inputs,
+        inputs=made.inputs,
         labels=labels,
         spec_hash=digest,
         model_version_id=mv.id,
@@ -741,6 +750,15 @@ async def submit_model_run(
     return await _accept(session, ctx, run, overlays=pins)
 
 
+class _Made(NamedTuple):
+    """The options a model run is created with (what :func:`create_run` records of the call)."""
+
+    resource_class: ResourceClass
+    timeout_s: int
+    labels: dict[str, str]
+    inputs: dict[str, Any]
+
+
 GUIDED_SCORE_OPERATION: Final = "score_model"
 """``POST /v1/models/{model_id}/versions/{version}:score``, the one operation that may answer a
 Guided score request from an earlier run."""
@@ -750,20 +768,28 @@ def _asks_for_a_saved_score(ctx: ServerContext, labels: dict[str, str] | None) -
     """A score call opts in to the answer of an earlier run with the ``guided`` label, and only
     on ``…:score`` of a model version. An endpoint call, ``POST /v1/runs`` and a dashboard
     readout always start a run: each hangs its own record on the run it gets (the endpoint
-    run, the experiment, the readout), so a run of another call is never theirs."""
+    run, the experiment, the readout), so a run of another call is never theirs.
+
+    The caller must also be one who could read the earlier run directly. ``GET
+    /v1/runs/{run_id}`` asks for ``read`` on runs in the project, and whoever has it reads
+    every run of the project; a caller who may score but may not read runs (a ``score:*``
+    token) is handed no run of somebody else: its call starts a run, as before."""
+    auth = ctx.request
     return (
         GUIDED_LABEL in (labels or {})
-        and ctx.request is not None
-        and ctx.request.operation_id == GUIDED_SCORE_OPERATION
+        and auth is not None
+        and auth.operation_id == GUIDED_SCORE_OPERATION
+        and auth.context is not None
+        and auth.context.allows(Action.READ, ResourceKind.RUN)
     )
 
 
 async def _saved_guided_score(
     session: AsyncSession,
-    scope: Scope,
+    ctx: ServerContext,
     digest: str,
     model_version_id: str,
-    inputs: dict[str, Any],
+    made: _Made,
 ) -> m.Run | None:
     """v0.23: the earlier run of an identical Guided score request ("Run exact", a scenario or
     a forecast from a Guided analysis), so the same question is not computed twice.
@@ -772,21 +798,64 @@ async def _saved_guided_score(
     other score call (endpoints, dashboards, ``POST /v1/runs``, ``:score`` without the label)
     starts a run as before. The lookup is the one explore runs use
     (:func:`mapi_server.services.explore._cached`: the caller's tenant and project, this model
-    version, the same request hash, a run that succeeded or is still going), narrowed to runs
-    that carry the label. A request names data by reference (``@latest`` may move), so the run
-    must also have read exactly the objects this one would."""
+    version, the same request hash, a run that succeeded or is still going), and the earlier
+    run must be what this call would create in every respect (``made``):
+
+    * the same pinned ``inputs``: a request names data by reference (``@latest`` may move), so
+      the run must have read exactly the objects this one would;
+    * the same ``resource_class``, ``timeout_s`` and ``labels``: no option of a call is
+      accepted and then ignored. (A run's priority follows from its kind; it is not an option.)
+
+    A run that is being cancelled answers nobody, and a finished run answers only while its
+    result can still be served (:func:`_result_is_kept`). In each of these cases the call
+    starts a run, as it did before reuse existed."""
     from mapi_server.services.explore import _cached
 
     hit = await _cached(
         session,
-        scope,
+        ctx.scope,
         digest,
         dataset=None,
         model_version_id=model_version_id,
         kind=RunKind.SCORE,
-        label=GUIDED_LABEL,
+        also=(
+            m.Run.state != RunState.CANCELLING.value,
+            m.Run.resource_class == made.resource_class.value,
+            m.Run.timeout_s == made.timeout_s,
+            m.Run.labels == made.labels,
+            m.Run.inputs == made.inputs,
+        ),
     )
-    return hit if hit is not None and hit.inputs == inputs else None
+    if hit is None:
+        return None
+    if hit.state == RunState.SUCCEEDED.value and not await _result_is_kept(session, ctx, hit):
+        return None
+    return hit
+
+
+async def _result_is_kept(session: AsyncSession, ctx: ServerContext, run: m.Run) -> bool:
+    """Whether the result of a finished score run can still be served: every object its score
+    response links (the outputs of its attempt) exists at its generation.
+
+    The runs bucket deletes objects after a time while the run row stays ``succeeded``. The
+    check is one metadata request for each output object (a Guided score run writes a handful),
+    sent together, and only when an earlier finished run was found."""
+    att = await session.get(m.RunAttempt, (run.id, run.attempt))
+    outputs = [meta for meta in ((att.outputs if att else None) or {}).values()]
+    if not outputs:
+        return False
+    try:
+        await asyncio.gather(
+            *(
+                ctx.store.stat(
+                    str(meta["bucket"]), str(meta["name"]), generation=int(meta["generation"])
+                )
+                for meta in outputs
+            )
+        )
+    except (StorageNotFound, KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 def _needs_history(request: ScoreRequest) -> bool:

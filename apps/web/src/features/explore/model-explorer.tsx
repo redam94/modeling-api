@@ -430,6 +430,15 @@ export function ModelExplorer({ mv, modelId, version, tab, onTab, runId, onRun, 
         </div>
       </div>
       <RunBanner exploration={run.data} error={run.error} title="Computing the views" />
+      {/* The list of saved results did not load: that is not "nothing was computed". */}
+      {saved.isError ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/8 px-4 py-3 text-sm" data-testid="saved-unavailable">
+          <p>The app could not load the saved results. The page shows the views of the fit. A view that you calculated before can be missing.</p>
+          <Button variant="outline" size="sm" onClick={() => void saved.refetch()} disabled={saved.isFetching}>
+            {saved.isFetching ? <Spinner /> : null} Try again
+          </Button>
+        </div>
+      ) : null}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[13rem_minmax(0,1fr)]">
         <ExplorerNav entries={entries} current={tab} onSelect={(id) => onTab(id as ModelTab)} label="Model Explorer sections" />
         <div className="min-w-0">{body}</div>

@@ -12,7 +12,8 @@ so the Model Explorer shows what was computed before without asking again.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from collections.abc import Sequence
+from typing import Any, Final, get_args
 
 from mapi_spec.api import ArtifactLink
 from mapi_spec.errors import ErrorCode, MapiError
@@ -32,9 +33,10 @@ from mapi_spec.loader import spec_hash
 from mapi_spec.refs import ModelVersionRef
 from mapi_spec.resources import ResourceClass
 from mapi_spec.run import RunState
-from mapi_spec.views import EXPLORE_INDEX, EXPLORE_PREFIX, ExplorerIndex
+from mapi_spec.storage import NotFound as StorageNotFound
+from mapi_spec.views import EXPLORE_INDEX, EXPLORE_PREFIX, ExplorerIndex, ModelSection
 from pydantic import ValidationError
-from sqlalchemy import Select, select
+from sqlalchemy import ColumnElement, Select, and_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mapi_server.context import ServerContext
@@ -68,10 +70,18 @@ INDEX_MAX_BYTES: Final = 256 * 1024
 MAX_VIEW_LINKS: Final = 200
 FIT_METRICS: Final = "metrics.json"
 """The fit sidecar pinned next to each bundle input (``<input>.metrics``)."""
-SAVED_SCAN: Final = 200
-"""How many finished explore runs of a model version the saved list looks at (newest first)."""
 SAVED_MAX: Final = 24
-"""How many of them it returns at most (one index read each)."""
+"""How many runs the saved list returns at most. A listed run holds the result that shows for
+one section or more, so the list is never longer than the sections of a model."""
+SAVED_PAGE: Final = 500
+"""How many run rows the saved list reads from the database at a time (every finished explore
+run of the version is looked at, newest first)."""
+SAVED_READS: Final = 64
+"""How many indexes one request for the saved list reads from the object store at most. An
+index is read only for a run that asked for a section with no good result yet, so the bound
+is met only when that many newer runs gave such a section no good result."""
+MODEL_SECTIONS: Final = frozenset(str(s) for s in get_args(ModelSection)) - {"comparison"}
+"""The sections of the Model Explorer (the comparison has its own page and its own runs)."""
 
 
 def _explore_hash(payload: dict[str, Any]) -> str:
@@ -108,18 +118,17 @@ async def _cached(
     dataset: tuple[str, int] | None,
     model_version_id: str | None,
     kind: RunKind = RunKind.EXPLORE,
-    label: str | None = None,
+    also: Sequence[ColumnElement[bool]] = (),
 ) -> m.Run | None:
     """The newest run of ``kind`` that answered (or is still answering) the same request for
     the same target in the caller's tenant and project. v0.23: Guided score runs are looked up
-    here too (:func:`mapi_server.services.submit.submit_model_run`), among the runs that carry
-    ``label``."""
+    here too (:func:`mapi_server.services.submit.submit_model_run`), among the runs that meet
+    the further conditions ``also`` (the options of the call; explore requests have none)."""
     stmt = _runs_of(scope, kind, dataset=dataset, model_version_id=model_version_id).where(
         m.Run.spec_hash == payload_hash,
         m.Run.state.in_([RunState.SUCCEEDED.value, *(s.value for s in RunState if not s.terminal)]),
+        *also,
     )
-    if label is not None:
-        stmt = stmt.where(m.Run.labels[label].astext.is_not(None))
     return (await session.execute(stmt.limit(1))).scalars().first()
 
 
@@ -311,8 +320,14 @@ def _job(run: m.Run) -> tuple[str, str]:
         return "dataset", "dataset://unknown/unknown@latest"
 
 
-async def _read_index(ctx: ServerContext, outputs: dict[str, Any]) -> ExplorerIndex | None:
-    """The index a finished explore run wrote (``None``: missing, too large or malformed)."""
+async def _read_index(
+    ctx: ServerContext, outputs: dict[str, Any], *, gone_ok: bool = False
+) -> ExplorerIndex | None:
+    """The index a finished explore run wrote (``None``: missing, too large or malformed).
+
+    ``gone_ok``: an index object that no longer exists in the store is ``None`` too (the
+    saved list leaves such a run out); else the store's "not found" is the caller's answer,
+    as it always was for one exploration."""
     meta = outputs.get(EXPLORE_INDEX)
     if not isinstance(meta, dict) or int(meta.get("size") or 0) > INDEX_MAX_BYTES:
         return None
@@ -326,6 +341,10 @@ async def _read_index(ctx: ServerContext, outputs: dict[str, Any]) -> ExplorerIn
         return ExplorerIndex.model_validate(loads_limited(raw))
     except (JsonTooDeep, ValueError, ValidationError, KeyError):
         return None
+    except StorageNotFound:
+        if gone_ok:
+            return None
+        raise
 
 
 async def exploration_parts(
@@ -357,15 +376,15 @@ async def exploration_parts(
     return target, ref, index, views
 
 
-def _asked(run: m.Run) -> set[str]:
+def _asked(payload: Any) -> set[str]:
     """The sections an explore run of a model was asked for."""
-    model = run.payload.get("model") if isinstance(run.payload, dict) else None
+    model = payload.get("model") if isinstance(payload, dict) else None
     sections = model.get("sections") if isinstance(model, dict) else None
     return {str(s) for s in sections} if isinstance(sections, list) else set()
 
 
-def _is_comparison(run: m.Run) -> bool:
-    model = run.payload.get("model") if isinstance(run.payload, dict) else None
+def _is_comparison(payload: Any) -> bool:
+    model = payload.get("model") if isinstance(payload, dict) else None
     return isinstance(model, dict) and bool(model.get("compare_with"))
 
 
@@ -373,36 +392,81 @@ async def saved_explorations(
     session: AsyncSession, ctx: ServerContext, mv: m.ModelVersion, *, limit: int = SAVED_MAX
 ) -> list[tuple[m.Run, str, str, ExplorerIndex]]:
     """``(run, target, ref, index)`` of the finished explore runs of a model version in the
-    caller's tenant and project, newest first: what the Model Explorer shows without a new run.
+    caller's tenant and project that hold a result the Model Explorer shows, newest first.
 
+    The reader shows, for each section, the first good result in list order and, with no good
+    result, the first result (it says why). So the list has exactly the runs that hold the
+    newest good result of a section or, for a section with no good result, its newest result;
+    a run that could not show is left out. Which result shows stays the reader's decision
+    (it also has the run in the address and the views of the fit).
+
+    * Every finished explore run of the version is looked at, newest first, however many
+      there are. An index is read from the store only for a run that asked for a section
+      with no good result so far, and at most :data:`SAVED_READS` are read: past that the
+      list is what was found (the newest results).
     * Only runs of the current :data:`EXPLORER_VERSION` (a run's request is hashed with the
       version, so a run whose stored hash is no longer the hash of its request was made by
       another version): a view of an older shape is never listed.
     * No comparison runs (``compare_with``): they belong to the comparison page.
-    * A run is left out when every section it was asked for already has a good result in a
-      newer listed run (it could not be shown), so few indexes are read. Which result a
-      section shows stays the reader's decision; at most ``limit`` runs are listed, and
-      never more than :data:`SAVED_MAX`.
+    * A run whose index is gone from the store (the runs bucket deletes objects after a
+      time; the run row stays), or cannot be read, is left out; the others are listed.
+    * At most ``limit`` runs, the newest of them, and never more than :data:`SAVED_MAX`.
     """
-    most = max(1, min(limit, SAVED_MAX))
-    stmt = _runs_of(ctx.scope, RunKind.EXPLORE, dataset=None, model_version_id=mv.id).where(
-        m.Run.state == RunState.SUCCEEDED.value
+    rows_of = (
+        _runs_of(ctx.scope, RunKind.EXPLORE, dataset=None, model_version_id=mv.id)
+        .where(m.Run.state == RunState.SUCCEEDED.value)
+        .with_only_columns(
+            m.Run.id,
+            m.Run.created_at,
+            m.Run.spec_hash,
+            m.Run.payload,
+            m.RunAttempt.outputs[EXPLORE_INDEX],
+        )
+        .join(
+            m.RunAttempt,
+            and_(m.RunAttempt.run_id == m.Run.id, m.RunAttempt.attempt == m.Run.attempt),
+            isouter=True,
+        )
+        .limit(SAVED_PAGE)
     )
-    runs = (await session.execute(stmt.limit(SAVED_SCAN))).scalars().all()
+    shows: dict[str, tuple[str, bool]] = {}  # section -> (the run whose result shows, good)
+    indexes: dict[str, ExplorerIndex] = {}  # in the order read: newest first
     good: set[str] = set()
-    out: list[tuple[m.Run, str, str, ExplorerIndex]] = []
-    for run in runs:
-        if len(out) >= most:
+    reads = 0
+    page = rows_of
+    while reads < SAVED_READS and not good.issuperset(MODEL_SECTIONS):
+        rows = (await session.execute(page)).all()
+        for run_id, _created, digest, payload, meta in rows:
+            asked = _asked(payload)
+            if asked and asked <= good:
+                continue  # every section it has is already shown from a newer run
+            if digest != _explore_hash(dict(payload or {})) or _is_comparison(payload):
+                continue
+            if not isinstance(meta, dict):
+                continue  # the run wrote no index: nothing to read
+            if reads >= SAVED_READS:
+                break
+            reads += 1
+            index = await _read_index(ctx, {EXPLORE_INDEX: meta}, gone_ok=True)
+            if index is None:
+                continue
+            indexes[run_id] = index
+            for ref in index.sections:
+                if ref.status == "ok" and ref.section not in good:
+                    shows[ref.section] = (run_id, True)
+                    good.add(ref.section)
+                elif ref.section not in shows:
+                    shows[ref.section] = (run_id, False)
+        if len(rows) < SAVED_PAGE:
             break
-        if run.spec_hash != _explore_hash(dict(run.payload)) or _is_comparison(run):
-            continue
-        asked = _asked(run)
-        if asked and asked <= good:
-            continue
-        att = await session.get(m.RunAttempt, (run.id, run.attempt))
-        index = await _read_index(ctx, (att.outputs if att is not None else {}) or {})
-        if index is None:
-            continue
-        good |= {ref.section for ref in index.sections if ref.status == "ok"}
-        out.append((run, *_job(run), index))
-    return out
+        last = rows[-1]
+        page = rows_of.where(tuple_(m.Run.created_at, m.Run.id) < tuple_(last[1], last[0]))
+    showing = {run_id for run_id, _ in shows.values()}
+    listed = [run_id for run_id in indexes if run_id in showing][: max(1, min(limit, SAVED_MAX))]
+    if not listed:
+        return []
+    runs = {
+        run.id: run
+        for run in (await session.execute(select(m.Run).where(m.Run.id.in_(listed)))).scalars()
+    }
+    return [(runs[i], *_job(runs[i]), indexes[i]) for i in listed if i in runs]

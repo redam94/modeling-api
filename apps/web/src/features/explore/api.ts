@@ -130,7 +130,8 @@ async function explorationLinks(qc: QueryClient, s: ProjectScope, runId: string)
 /**
  * v0.23: the finished explore runs of a model version, newest first, each with its index (no
  * view links: `GET /v1/explorations/{run_id}` gives those when a section opens). `[]` for a
- * dataset, and for a server that does not list them (the Explorer then works as before).
+ * dataset. A list that does not load is an error of the query, never an empty list: the
+ * Explorer then shows the views of the fit and says that the saved results did not load.
  *
  * `current` is the run in the URL: when it finishes while the page is open, the list is read
  * again, so the result stays on the page after the run leaves the URL.
@@ -160,13 +161,8 @@ export function useSavedExplorations(t: ExplorerTarget | null, current?: Explora
     refetchOnMount: "always",
     queryFn: async ({ signal }): Promise<Exploration[]> => {
       if (!model) return [];
-      try {
-        const page = await unwrap(api.GET("/v1/models/{model_id}/versions/{version}/explorations", { params: { path: { model_id: model.id, version: model.version } }, headers: s.headers, signal }));
-        return page.items;
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 404) return [];
-        throw err;
-      }
+      const page = await unwrap(api.GET("/v1/models/{model_id}/versions/{version}/explorations", { params: { path: { model_id: model.id, version: model.version } }, headers: s.headers, signal }));
+      return page.items;
     },
   });
 }
