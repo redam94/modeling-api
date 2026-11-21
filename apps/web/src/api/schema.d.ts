@@ -11724,6 +11724,12 @@ export interface components {
             columns?: components["schemas"]["ColumnProfile"][] | null;
             /** Dataset */
             dataset?: string | null;
+            /**
+             * Stored
+             * @description v0.23, with 'dataset': suggest the dataset's own dims and variables, for a draft that uses the stored dataset as it is
+             * @default false
+             */
+            stored?: boolean;
             /** Template Id */
             template_id: string;
         };
@@ -14687,9 +14693,9 @@ export interface components {
             columns?: components["schemas"]["ColumnProfile"][] | null;
             /**
              * Dataset
-             * @description Name of the dataset the upload becomes
+             * @description Name of the dataset the upload becomes (not with 'stored_dataset')
              */
-            dataset: string;
+            dataset?: string | null;
             /**
              * Format
              * @description The upload's format; for 'mff' (M3) column answers name VariableName values, Period and the MFF key columns
@@ -14704,6 +14710,11 @@ export interface components {
              * @description Name of the spec (and model) to create
              */
             name: string;
+            /**
+             * Stored Dataset
+             * @description v0.23: a stored dataset version of the request's project to use as it is, instead of an upload (no version: the latest)
+             */
+            stored_dataset?: string | null;
             /** Template Id */
             template_id: string;
         };
@@ -14799,7 +14810,7 @@ export interface components {
             dataset_ref: string;
             /** Issues */
             issues?: components["schemas"]["Issue"][];
-            mapping: components["schemas"]["IngestMapping"];
+            mapping: components["schemas"]["IngestMapping"] | null;
             /** Spec */
             spec: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -22086,6 +22097,11 @@ export interface components {
             answer?: components["schemas"]["JsonValue"];
             /** Candidates */
             candidates?: components["schemas"]["RoleCandidate"][];
+            /**
+             * Options
+             * @description v0.23, stored datasets: every dim or variable that can answer a column question, whatever it is called (empty: the dataset cannot answer it)
+             */
+            options?: string[] | null;
             /** Question Id */
             question_id: string;
         };
@@ -23008,6 +23024,11 @@ export interface components {
          *     }
          */
         RoleSuggestions: {
+            /**
+             * Columns
+             * @description v0.23, stored datasets: the dims (origin 'dim') and variables (origin 'variable') the answers name
+             */
+            columns?: components["schemas"]["ColumnProfile"][] | null;
             /** Issues */
             issues?: components["schemas"]["Issue"][];
             /** Questions */

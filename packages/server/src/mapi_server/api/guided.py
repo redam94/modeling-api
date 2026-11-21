@@ -7,6 +7,11 @@ locally) or stored with a dataset version by its sandboxed ingest run (``columns
 and drafts are validated statically against the catalog with the schema their ingest
 mapping promises (:func:`mapi_spec.guided.draft_schema`). Drafts are not stored: the client
 uploads the data with the draft's mapping and saves the YAML with ``POST /v1/specs``.
+
+v0.23: both operations also work on a dataset version that is already stored, as it is
+(``stored`` on detection, ``stored_dataset`` on a draft). The version is looked up in the
+request's tenant and project only (:func:`stored_dataset`), its stored schema answers the
+questions, and the draft is validated against that schema; nothing is ingested.
 """
 
 from __future__ import annotations
@@ -30,10 +35,13 @@ from mapi_spec.guided import (
     get_template,
     profiles_from_dataset,
     suggest_roles,
+    suggest_stored_roles,
 )
+from mapi_spec.refs import DatasetRef
 from mapi_spec.schema import DataSchema
 from mapi_spec.spec import ModelSpec, ScoreRequest
 from mapi_spec.validate import validate_spec
+from mapi_spec.views import ProfileView
 from mapi_spec.whatif import GuidedCompile, compile_guided_request
 from pydantic import ValidationError
 
@@ -49,7 +57,7 @@ from mapi_server.services.specs import (
 )
 from mapi_server.services.submit import fit_dataset_ref
 
-__all__ = ["dataset_profiles", "router", "validate_draft"]
+__all__ = ["dataset_profiles", "router", "stored_dataset", "validate_draft"]
 
 router = APIRouter(prefix="/v1/guided", tags=["guided"])
 
@@ -125,6 +133,38 @@ async def dataset_profiles(
     return dv, profiles_from_dataset(schema, summary)
 
 
+async def stored_dataset(
+    session: Session, ctx: Ctx, ref: DatasetRef, *, pointer: str
+) -> tuple[m.DatasetVersion, DataSchema]:
+    """A stored (ready) dataset version of the request's tenant and project, and the schema
+    of its dims and variables, for a Guided analysis that uses the dataset as it is.
+
+    Another project's (or tenant's) dataset is ``404`` like one that does not exist. A
+    version without a table schema (a tree or an image collection) is refused in plain
+    words: Guided questions are about dims and variables."""
+    dv, why = await resolve_dataset(session, ctx.scope, ref)
+    if dv is None:
+        raise MapiError(why or "dataset not found", code=_E.NOT_FOUND, pointer=pointer)
+    if dv.layout != "dataset" or dv.data_schema is None:
+        raise MapiError(
+            "Guided mode cannot use this dataset: it is not a table of dimensions and "
+            "variables. Use another dataset, or upload a file",
+            code=_E.SCHEMA_INVALID,
+            pointer=pointer,
+        )
+    return dv, DataSchema.model_validate(dv.data_schema)
+
+
+def _profile(dv: m.DatasetVersion) -> ProfileView | None:
+    """The version's ``profile.json`` (ranges and gaps of its variables), when it has one."""
+    if not dv.profile:
+        return None
+    try:
+        return ProfileView.model_validate(dv.profile)
+    except ValidationError:
+        return None
+
+
 @router.post(
     "/detect-roles",
     response_model=RoleSuggestions,
@@ -138,11 +178,20 @@ async def detect_roles(ctx: Ctx, session: Session, body: DetectRolesRequest) -> 
     Send ``columns`` (profiled in the browser) or name a stored ``dataset`` version; the
     profiles of a stored version come from its ingest run (``columns.json``: the uploaded
     columns, for MFF uploads the pivoted variables) or, for older versions, from its dims
-    and variables."""
+    and variables.
+
+    v0.23: ``stored: true`` (with ``dataset``) answers in the dataset's own dims and
+    variables, for a draft on ``stored_dataset``: every column question lists its
+    ``options``, ``columns`` describes them, and a required question the dataset cannot
+    answer is an ``error`` issue that names the question (the dataset does not fit)."""
     template = _template(body.template_id)
     if body.columns is not None:
         return suggest_roles(template, body.columns)
     assert body.dataset is not None
+    if body.stored:
+        dv, schema = await stored_dataset(session, ctx, body.dataset, pointer="/dataset")
+        summary = DataSummary.model_validate(dv.summary) if dv.summary else None
+        return suggest_stored_roles(template, schema, summary, _profile(dv))
     _, columns = await dataset_profiles(session, ctx, body.dataset)
     return suggest_roles(template, columns)
 
@@ -155,9 +204,12 @@ async def validate_draft(
     ctx: Ctx,
     draft: GuidedDraft,
     columns: list[ColumnProfile] | None,
+    *,
+    stored: DataSchema | None = None,
 ) -> GuidedDraft:
     """The draft with the static validator's findings added (against the catalog and the
-    schema its mapping promises). A missing catalog degrades to an info issue."""
+    schema its mapping promises, or ``stored``: the schema of the stored dataset version a
+    draft without a mapping uses). A missing catalog degrades to an info issue."""
     try:
         snapshot = await ctx.catalogs.require(session)
     except CatalogUnavailable:
@@ -166,14 +218,18 @@ async def validate_draft(
             message="the model catalog is not available yet, so the draft was not validated; "
             "validate the spec with POST /v1/specs:validate once the data is uploaded",
         ))  # fmt: skip
-    try:
-        schema = draft_schema(draft.mapping, columns)
-    except ValueError:
-        return _with(draft, Issue(
-            code=_E.SCHEMA_INVALID, severity=Severity.INFO, pointer="/mapping",
-            message="the mapping lets the preset decide the dims, so the spec is validated "
-            "once the data is ingested (POST /v1/specs:validate)",
-        ))  # fmt: skip
+    schema = stored
+    if draft.mapping is not None:
+        try:
+            schema = draft_schema(draft.mapping, columns)
+        except ValueError:
+            return _with(draft, Issue(
+                code=_E.SCHEMA_INVALID, severity=Severity.INFO, pointer="/mapping",
+                message="the mapping lets the preset decide the dims, so the spec is "
+                "validated once the data is ingested (POST /v1/specs:validate)",
+            ))  # fmt: skip
+    if schema is None:  # a draft on a stored dataset always comes with that dataset's schema
+        raise ValueError("a draft without a mapping needs the schema of its stored dataset")
     spec = ModelSpec.model_validate(draft.spec)
     result = validate_spec(spec, snapshot.catalog, schema)
     return draft.model_copy(update={"issues": [*draft.issues, *result.issues]})
@@ -196,10 +252,20 @@ async def create_guided_draft(ctx: Ctx, session: Session, body: GuidedAnswers) -
     """Turn answers into the ingest mapping for the upload, the ``ModelSpec`` (and its YAML)
     for the request's project, and the static validator's findings. ``422
     GUIDED_ANSWERS_INVALID`` points at ``/answers/<question>`` for a missing or impossible
-    answer; problems the validator finds come back as ``issues`` (200)."""
+    answer; problems the validator finds come back as ``issues`` (200).
+
+    v0.23: with ``stored_dataset`` the draft uses a dataset version of the request's project
+    that is already stored: the answers name its dims and variables, ``mapping`` is ``null``
+    and the spec is validated against the version's own schema. ``404`` when the project has
+    no such ready version; ``422 GUIDED_ANSWERS_INVALID`` names the question a dataset cannot
+    answer."""
     template = _template(body.template_id)
-    draft = build_draft(template, body, project=ctx.scope.project_id)
-    return await validate_draft(session, ctx, draft, body.columns)
+    if body.stored_dataset is None:
+        draft = build_draft(template, body, project=ctx.scope.project_id)
+        return await validate_draft(session, ctx, draft, body.columns)
+    _, schema = await stored_dataset(session, ctx, body.stored_dataset, pointer="/stored_dataset")
+    draft = build_draft(template, body, project=ctx.scope.project_id, stored=schema)
+    return await validate_draft(session, ctx, draft, None, stored=schema)
 
 
 @router.post(

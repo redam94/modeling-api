@@ -81,7 +81,17 @@ export function freqPlain(freq: string): string {
   return FREQ_WORDS[freq.split("-")[0] ?? ""] ?? freq;
 }
 
-export function suggestRoles(template: GuidedTemplate, columns: ColumnProfile[]): RoleSuggestions {
+/** What a stored dataset adds to detection (`mapi_spec.guided._suggest`). */
+interface SuggestOptions {
+  /** Leaves out columns that cannot answer a question. */
+  fits?: (q: GuidedQuestion, col: ColumnProfile) => boolean;
+  /** Extra confidence, with its reason, from what the dataset declares. */
+  boost?: (q: GuidedQuestion, col: ColumnProfile) => [number, string] | null;
+  /** A multi-column question that takes one name. */
+  single?: (q: GuidedQuestion) => boolean;
+}
+
+export function suggestRoles(template: GuidedTemplate, columns: ColumnProfile[], opts: SuggestOptions = {}): RoleSuggestions {
   const used = new Set<string>();
   const out: QuestionSuggestion[] = [];
   for (const q of template.questions) {
@@ -90,8 +100,11 @@ export function suggestRoles(template: GuidedTemplate, columns: ColumnProfile[])
       continue;
     }
     const ranked = columns
+      .filter((c) => opts.fits?.(q, c) ?? true)
       .map((c) => {
-        const [conf, why] = score(q, c);
+        let [conf, why] = score(q, c);
+        const extra = conf > 0 ? (opts.boost?.(q, c) ?? null) : null;
+        if (extra) [conf, why] = [Math.min(1, conf + extra[0]), [extra[1], ...why]];
         return { column: c.name, confidence: Math.round(conf * 1000) / 1000, reason_plain: why.join("; ") || "a possible match" };
       })
       .filter((c) => c.confidence > 0.1)
@@ -102,7 +115,7 @@ export function suggestRoles(template: GuidedTemplate, columns: ColumnProfile[])
       answer = free[0]?.column ?? null;
       if (answer) used.add(answer);
     } else {
-      answer = free.map((c) => c.column);
+      answer = (opts.single?.(q) ? free.slice(0, 1) : free).map((c) => c.column);
       answer.forEach((c) => used.add(c));
     }
     out.push({ question_id: q.id, candidates: ranked.slice(0, 20), answer });
@@ -116,6 +129,95 @@ export function suggestRoles(template: GuidedTemplate, columns: ColumnProfile[])
     .filter(([q, s]) => q.required !== false && (q.kind === "column" || q.kind === "columns") && (!s?.answer || (Array.isArray(s.answer) && !s.answer.length)))
     .map(([q]) => ({ code: "GUIDED_ANSWERS_INVALID", severity: "warning", pointer: `/answers/${q.id}`, message: "no column looks like an answer to this question. Select a column." }));
   return { template_id: template.id, questions: out, unassigned: columns.map((c) => c.name).filter((c) => !used.has(c)), issues };
+}
+
+// ----------------------------------------------------------------------------- stored datasets
+
+type ColumnKind = ColumnProfile["dtype"];
+
+const KIND_DTYPE: Record<string, ColumnKind> = { time: "date", categorical: "string", integer: "integer", index: "integer", float: "number" };
+const VAR_DTYPE: Record<string, ColumnKind> = { float64: "number", float32: "number", int64: "integer", int32: "integer", uint8: "integer", bool: "boolean", str: "string", "datetime64[ns]": "date" };
+const KIND_WORDS: Record<ColumnKind, string> = { date: "dates", number: "numbers", integer: "numbers", string: "text", boolean: "yes or no values" };
+
+const acceptsPlain = (accepts: readonly ColumnKind[]) => [...new Set(accepts.map((a) => KIND_WORDS[a]))].join(" or ");
+const dimKind = (schema: DataSchema, name: string): ColumnKind => KIND_DTYPE[schema.dims?.[name]?.kind ?? ""] ?? "string";
+const varKind = (schema: DataSchema, name: string): ColumnKind => VAR_DTYPE[schema.vars?.[name]?.dtype ?? ""] ?? "string";
+const quote = (name: string) => `'${name}'`;
+
+/** Port of `mapi_spec.guided.profiles_from_dataset`: one profile per dim and per variable. */
+export function storedProfiles(schema: DataSchema, summary?: DataSummary | null): ColumnProfile[] {
+  const coords = summary?.coords ?? {};
+  const cells = Object.keys(schema.dims ?? {}).reduce((n, d) => n * (coords[d]?.size ?? 1), 1);
+  const dims = Object.entries(schema.dims ?? {}).map(([name, dim]): ColumnProfile => {
+    const c = coords[name];
+    const dtype = KIND_DTYPE[dim.kind] ?? "string";
+    return {
+      name,
+      dtype,
+      n_rows: cells,
+      n_missing: 0,
+      n_distinct: c?.size ?? null,
+      min_date: c && dtype === "date" && c.start != null ? String(c.start).slice(0, 40) : null,
+      max_date: c && dtype === "date" && c.end != null ? String(c.end).slice(0, 40) : null,
+      detected_freq: dim.freq ?? c?.freq ?? null,
+      monotonic: ["time", "integer", "index"].includes(dim.kind) ? true : null,
+      origin: "dim",
+      sample: (c?.values ?? []).slice(0, 5).filter((v): v is string | number => typeof v === "string" || typeof v === "number"),
+    };
+  });
+  const vars = Object.entries(schema.vars ?? {}).map(([name, v]): ColumnProfile => ({ name, dtype: VAR_DTYPE[v.dtype] ?? "string", n_rows: cells, n_missing: 0, origin: "variable", sample: [] }));
+  return [...dims, ...vars];
+}
+
+/** Port of `mapi_spec.guided.stored_options`: every name that can answer a column question. */
+export function storedOptions(q: GuidedQuestion, schema: DataSchema): string[] {
+  const ok = (kind: ColumnKind) => !q.accepts?.length || q.accepts.includes(kind);
+  if (q.dim) return Object.keys(schema.dims ?? {}).filter((n) => ok(dimKind(schema, n)));
+  return Object.entries(schema.vars ?? {})
+    .filter(([n, v]) => ok(varKind(schema, n)) && (!q.wide_dim || (v.dims ?? []).length >= 2))
+    .map(([n]) => n);
+}
+
+function misfit(q: GuidedQuestion, schema: DataSchema): string | null {
+  if ((q.kind !== "column" && q.kind !== "columns") || q.required === false || storedOptions(q, schema).length) return null;
+  const holds = q.accepts?.length ? ` with ${acceptsPlain(q.accepts)}` : "";
+  const each = q.wide_dim ? ` for each ${q.wide_dim}` : "";
+  return `the dataset has no ${q.dim ? "dimension" : "variable"}${holds}${each}. It is needed for the question "${q.prompt_plain}"`;
+}
+
+const outside = (schema: DataSchema, variable: string, table: ReadonlySet<string>) => (schema.vars?.[variable]?.dims ?? []).filter((d) => !table.has(d));
+
+/** Port of `mapi_spec.guided.suggest_stored_roles`: answers in the dataset's own dims and variables. */
+export function suggestStoredRoles(template: GuidedTemplate, schema: DataSchema, summary?: DataSummary | null): RoleSuggestions {
+  const columns = storedProfiles(schema, summary);
+  const asked = template.questions.filter((q) => q.kind === "column" || q.kind === "columns");
+  const options = new Map(asked.map((q) => [q.id, storedOptions(q, schema)]));
+  const loose = (q: GuidedQuestion, col: ColumnProfile) => options.get(q.id)?.includes(col.name) ?? false;
+  const stored: SuggestOptions = {
+    fits: loose,
+    boost: (q, col) => {
+      if (col.origin === "variable") {
+        const role = schema.vars?.[col.name]?.role ?? "covariate";
+        return q.role === role && role !== "covariate" ? [0.5, `stored as ${role}`] : null;
+      }
+      const kind = q.dim_spec?.kind;
+      return (kind === "time" || kind === "index") && schema.dims?.[col.name]?.kind === kind ? [0.3, `the dataset's ${kind} dimension`] : null;
+    },
+    single: (q) => Boolean(q.wide_dim),
+  };
+  let found = suggestRoles(template, columns, stored);
+  const answerOf = (qid: string) => found.questions.find((s) => s.question_id === qid)?.answer;
+  const dimQs = asked.filter((q) => q.dim);
+  if (dimQs.filter((q) => q.required !== false).every((q) => answerOf(q.id))) {
+    const table = new Set(dimQs.map((q) => answerOf(q.id)).filter((a): a is string => typeof a === "string"));
+    found = suggestRoles(template, columns, { ...stored, fits: (q, col) => loose(q, col) && (Boolean(q.dim) || outside(schema, col.name, table).length === (q.wide_dim ? 1 : 0)) });
+  }
+  const misfits = new Map(asked.flatMap((q) => { const why = misfit(q, schema); return why ? [[q.id, why] as const] : []; }));
+  const issues: Issue[] = [
+    ...[...misfits].map(([qid, message]): Issue => ({ code: "GUIDED_ANSWERS_INVALID", severity: "error", pointer: `/answers/${qid}`, message, suggested_action: "Use another dataset, or upload a file that has this column." })),
+    ...(found.issues ?? []).filter((i) => !misfits.has((i.pointer ?? "").replace("/answers/", ""))),
+  ];
+  return { ...found, questions: found.questions.map((s) => (options.has(s.question_id) ? { ...s, options: options.get(s.question_id) ?? [] } : s)), issues, columns };
 }
 
 // ----------------------------------------------------------------------------- drafts
@@ -165,10 +267,79 @@ export function renderTemplate(obj: unknown, values: Record<string, unknown>): u
   return obj;
 }
 
-export function buildDraft(template: GuidedTemplate, body: GuidedAnswers, project: string): GuidedDraft {
+/** A column answer checked against a stored dataset (`mapi_spec.guided._stored_answer`). */
+function storedAnswer(q: GuidedQuestion, names: string[], schema: DataSchema): string | string[] {
+  const at = `/answers/${q.id}`;
+  if (q.wide_dim && names.length !== 1) throw new DraftError(at, `select one variable. A stored dataset holds the values for each ${q.wide_dim} in one variable`);
+  for (const name of names) {
+    const what = q.dim ? "dimension" : "variable";
+    if (!(name in ((q.dim ? schema.dims : schema.vars) ?? {}))) throw new DraftError(at, `the dataset has no ${what} ${quote(name)}`);
+    const kind = q.dim ? dimKind(schema, name) : varKind(schema, name);
+    if (q.accepts?.length && !q.accepts.includes(kind)) throw new DraftError(at, `${what} ${quote(name)} holds ${KIND_WORDS[kind]}. The question accepts ${acceptsPlain(q.accepts)}`);
+  }
+  return q.kind === "column" || q.wide_dim ? (names[0] as string) : names;
+}
+
+/**
+ * The spec template bound to a stored dataset's own names (`_stored_binding` and
+ * `_stored_template`): the variable of a wide question has exactly one dim beyond the dim
+ * answers, which plays the question's `wide_dim`; `data.bind` maps the template's names to them.
+ */
+function storedTemplate(template: GuidedTemplate, picked: [GuidedQuestion, string[]][], schema: DataSchema): { doc: unknown; table: Set<string> } {
+  const table = new Set(picked.filter(([q]) => q.dim).map(([, names]) => names[0] as string));
+  const doc = structuredClone(template.spec_template) as { data?: { bind?: { dims?: Record<string, unknown>; vars?: Record<string, unknown> } } };
+  const bind = doc.data?.bind;
+  const wideDims = new Map<string, string>();
+  for (const [q, names] of picked) {
+    if (q.dim) continue;
+    for (const name of names) {
+      const extra = outside(schema, name, table);
+      if (!q.wide_dim || !q.as_var) {
+        if (extra.length && q.kind === "column") throw new DraftError(`/answers/${q.id}`, `variable ${quote(name)} also varies by ${quote(extra[0] as string)}. This analysis has no question for that dimension`);
+        continue;
+      }
+      const dim = extra[0];
+      if (extra.length !== 1 || dim === undefined) {
+        const dims = (schema.vars?.[name]?.dims ?? []).map(quote).join(", ");
+        throw new DraftError(`/answers/${q.id}`, `variable ${quote(name)} does not hold one value for each ${q.wide_dim} (its dimensions: ${dims}). Select a variable that has the dimensions of the other answers and one more for ${q.wide_dim}`);
+      }
+      const taken = [...wideDims].find(([, d]) => d === dim)?.[0] ?? q.wide_dim;
+      if ((wideDims.get(q.wide_dim) ?? dim) !== dim || taken !== q.wide_dim) throw new DraftError(`/answers/${q.id}`, `variable ${quote(name)} varies by ${quote(dim)}, which does not agree with the other answers about ${q.wide_dim}`);
+      wideDims.set(q.wide_dim, dim);
+      if (!bind) continue;
+      const vars = (bind.vars ??= {});
+      const fixed = Object.keys(vars).filter((k) => vars[k] === q.as_var);
+      const asked = Object.values(vars).some((v) => typeof v === "string" && v.trim() === `{{${q.id}}}`);
+      for (const k of fixed) vars[k] = name;
+      if (!fixed.length && !asked && name !== q.as_var) vars[q.as_var] = name;
+    }
+  }
+  if (bind) {
+    const dims = (bind.dims ??= {});
+    for (const [wide, name] of wideDims) {
+      const fixed = Object.keys(dims).filter((k) => dims[k] === wide);
+      for (const k of fixed) dims[k] = name;
+      if (!fixed.length && name !== wide) dims[wide] = name;
+    }
+  }
+  return { doc, table };
+}
+
+/**
+ * `stored` is the schema of `body.stored_dataset` (v0.23): the answers then name the dataset's
+ * own dims and variables, the spec binds the template to them and the draft has no mapping.
+ */
+export function buildDraft(template: GuidedTemplate, body: GuidedAnswers, project: string, stored?: DataSchema): GuidedDraft {
   const profiles = new Map((body.columns ?? []).map((c) => [c.name, c]));
   const answers = body.answers ?? {};
   for (const k of Object.keys(answers)) if (!template.questions.some((q) => q.id === k)) throw new DraftError(`/answers/${k}`, `the template has no question ${k}`);
+  if (stored) {
+    for (const q of template.questions) {
+      const why = misfit(q, stored);
+      if (why) throw new DraftError(`/answers/${q.id}`, why);
+    }
+  }
+  const picked: [GuidedQuestion, string[]][] = [];
   const values: Record<string, unknown> = { ...(template.defaults ?? {}) };
   const dims: NonNullable<IngestMapping["dims"]> = {};
   const vars: NonNullable<IngestMapping["vars"]> = {};
@@ -193,7 +364,10 @@ export function buildDraft(template: GuidedTemplate, body: GuidedAnswers, projec
           issues.push({ code: "GUIDED_ANSWERS_INVALID", severity: "warning", pointer: `/answers/${q.id}`, message: `column '${c}' looks like ${p.dtype}. The question accepts ${q.accepts.join(" or ")}.` });
         }
       }
-      if (q.dim) {
+      if (stored) {
+        values[q.id] = storedAnswer(q, cols, stored);
+        picked.push([q, cols]);
+      } else if (q.dim) {
         const name = safeName(cols[0] as string);
         const p = profiles.get(cols[0] as string);
         const spec = { ...(q.dim_spec ?? { kind: "categorical" }) } as Record<string, unknown>;
@@ -226,13 +400,29 @@ export function buildDraft(template: GuidedTemplate, body: GuidedAnswers, projec
     if (!(src in lk.map)) throw new DraftError(`/answers/${lk.source}`, `no setting for ${src}`);
     values[name] = lk.map[src];
   }
-  const datasetRef = `dataset://${project}/${body.dataset}@latest`;
+  let datasetRef = `dataset://${project}/${body.dataset}@latest`;
+  let specTemplate: unknown = template.spec_template;
+  if (stored && body.stored_dataset) {
+    datasetRef = body.stored_dataset.includes("@") ? body.stored_dataset : `${body.stored_dataset}@latest`;
+    const bound = storedTemplate(template, picked, stored);
+    specTemplate = bound.doc;
+    // a `columns` question the spec never reads only decides what an upload ingests
+    const read = JSON.stringify(template.spec_template);
+    for (const q of template.questions) {
+      if (q.kind !== "columns" || !q.role || q.wide_dim || read.includes(`{{${q.id}}}`)) continue;
+      const left = storedOptions(q, stored).filter((n) => !used.has(n) && !outside(stored, n, bound.table).length);
+      if (left.length) {
+        const names = left.slice(0, 8).map(quote).join(", ") + (left.length > 8 ? " and more" : "");
+        issues.push({ code: "GUIDED_ANSWERS_INVALID", severity: "warning", pointer: `/answers/${q.id}`, message: `the dataset also holds ${names}. A stored dataset keeps every variable, so the model can use them too. Upload a file without these columns to leave them out.` });
+      }
+    }
+  }
   Object.assign(values, { name: body.name, project, dataset: datasetRef });
-  const doc = renderTemplate(template.spec_template, values) as Record<string, unknown>;
+  const doc = renderTemplate(specTemplate, values) as Record<string, unknown>;
   if (body.business_priors || body.lift_tests?.length) {
     doc.calibration = { ...(body.business_priors ? { business_priors: body.business_priors } : {}), ...(body.lift_tests?.length ? { lift_tests: body.lift_tests } : {}) };
   }
-  const mapping = { format: body.format ?? "csv", ...(body.format === "mff" ? { preset: "mff" } : {}), dims, vars, ...(Object.keys(wide).length ? { wide } : {}) } as IngestMapping;
+  const mapping = stored ? null : ({ format: body.format ?? "csv", ...(body.format === "mff" ? { preset: "mff" } : {}), dims, vars, ...(Object.keys(wide).length ? { wide } : {}) } as IngestMapping);
   return { template_id: template.id, template_version: template.version ?? "1.0.0", dataset_ref: datasetRef, mapping, spec: doc, yaml: stringify(doc), issues };
 }
 

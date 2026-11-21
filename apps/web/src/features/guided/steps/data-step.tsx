@@ -3,11 +3,16 @@
  * suggestions role detection makes from the browser's profile of the file), check the live
  * preview, then upload. Uploading creates the dataset, puts the file to the signed URL, starts the
  * sandboxed ingest with the draft's mapping and saves the draft as the session's spec.
+ *
+ * v0.23: instead of a file, pick a dataset that is already in the project. The same questions
+ * are then answered from that dataset's dims and variables (the server says which names can
+ * answer each question, and what the dataset lacks when it does not fit the template), nothing
+ * is uploaded or ingested, and saving stores only the spec.
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, FileUp, Info, Sparkles, UploadCloud } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from "react";
+import { AlertTriangle, CheckCircle2, Database, FileSpreadsheet, FileUp, Info, Sparkles, UploadCloud } from "lucide-react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type DragEvent } from "react";
 
 import { can } from "@/api/access";
 import { api, ApiError, errorMessage, newIdempotencyKey, unwrap } from "@/api/client";
@@ -24,7 +29,7 @@ import { formatBytes } from "@/lib/format";
 import { emitOnboarding } from "@/lib/onboarding-events";
 import { cn } from "@/lib/utils";
 
-import { useDetectRoles, useGuidedDraft } from "../api";
+import { useDetectRoles, useGuidedDraft, type DetectSource } from "../api";
 import { StepActions } from "../frame";
 import { detectMeridian, detectMff, formatFromName, profilesFromNames, profileTable, readLocalTable, seriesFor, tableProblems, type LocalTable, type PresetMatch, type UploadFormat } from "../profile";
 import { clearLocalDraft, dataShapePlain, defaultSessionName, GUIDED_LABEL, GUIDED_MESSAGE, hasTask, loadLocalDraft, saveLocalDraft, slugify } from "../session";
@@ -32,6 +37,10 @@ import type { ColumnProfile, GuidedAnswers, GuidedDraft, GuidedQuestion, GuidedT
 import { Sparkline } from "../ui";
 
 type Answers = Record<string, unknown>;
+
+// The project's dataset picker (shared with the workflow run dialog). It loads when a user picks
+// "Use a dataset in this project", so the upload path does not carry the workflow forms.
+const DatasetRefPicker = lazy(() => import("@/features/workflows/run-inputs").then((m) => ({ default: m.DatasetRefPicker })));
 
 const PREVIEW_ROWS = 8;
 
@@ -105,6 +114,7 @@ function ColumnQuestion({
   suggestion,
   error,
   takenBy,
+  placeholder = "Select a column…",
 }: {
   q: GuidedQuestion;
   value: unknown;
@@ -113,6 +123,7 @@ function ColumnQuestion({
   suggestion: QuestionSuggestion | undefined;
   error: string | null;
   takenBy: TakenBy;
+  placeholder?: string;
 }) {
   const id = useId();
   const ranked = new Map((suggestion?.candidates ?? []).map((c) => [c.column, c.confidence]));
@@ -121,7 +132,7 @@ function ColumnQuestion({
     <div className="grid gap-1.5" data-question={q.id}>
       <Field label={q.prompt_plain} htmlFor={id} hint={q.help_plain ?? undefined} error={error ?? undefined}>
         <NativeSelect id={id} value={typeof value === "string" ? value : ""} onChange={(e) => onChange(e.target.value)}>
-          <option value="">Select a column…</option>
+          <option value="">{placeholder}</option>
           {options.map((p) => {
             const other = usedElsewhere(takenBy, p.name, q.id);
             return (
@@ -324,9 +335,71 @@ function DataPreview({ table, template, answers }: { table: LocalTable; template
   );
 }
 
+const HOLDS_WORD: Record<ColumnProfile["dtype"], string> = { date: "dates", number: "numbers", integer: "whole numbers", string: "text", boolean: "yes or no values" };
+
+function storedDetail(p: ColumnProfile): string {
+  if (p.origin !== "dim") return HOLDS_WORD[p.dtype];
+  if (p.min_date && p.max_date) return `${p.min_date.slice(0, 10)} to ${p.max_date.slice(0, 10)}`;
+  return p.n_distinct != null ? `${p.n_distinct.toLocaleString("en")} values` : HOLDS_WORD[p.dtype];
+}
+
+/** What a stored dataset holds (its dims and variables), with the answer each one gives. */
+function StoredPreview({ columns, template, answers }: { columns: ColumnProfile[]; template: GuidedTemplate; answers: Answers }) {
+  const groups = [
+    { title: "Dimensions", items: columns.filter((c) => c.origin === "dim") },
+    { title: "Variables", items: columns.filter((c) => c.origin !== "dim") },
+  ];
+  return (
+    <div className="grid gap-3" data-testid="stored-preview">
+      <h3 className="text-sm font-semibold">What this dataset holds</h3>
+      {groups.map((g) =>
+        g.items.length ? (
+          <div key={g.title} className="grid gap-1.5">
+            <h4 className="text-xs font-medium text-muted-foreground">{g.title}</h4>
+            <ul className="grid gap-1.5">
+              {g.items.map((c) => {
+                const role = roleOfColumn(template, answers, c.name);
+                return (
+                  <li key={c.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border px-3 py-1.5 text-xs">
+                    <span className="flex min-w-0 flex-wrap items-center gap-2">
+                      <Mono className="break-all">{c.name}</Mono>
+                      {role ? <Badge variant="outline">{role}</Badge> : null}
+                    </span>
+                    <span className="text-muted-foreground">{storedDetail(c)}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null,
+      )}
+      <p className="text-xs text-muted-foreground">The app uses this dataset as it is. It does not upload or change data.</p>
+    </div>
+  );
+}
+
 // ----------------------------------------------------------------------------- the step
 
 type Phase = { kind: "idle" } | { kind: "uploading"; progress: UploadProgress | null } | { kind: "ingesting" } | { kind: "saving" } | { kind: "error"; message: string };
+
+/** Where the data of a new analysis comes from: a file, or a dataset already in the project. */
+type Source = "upload" | "stored";
+
+const SOURCES: { value: Source; label: string }[] = [
+  { value: "upload", label: "Upload a file" },
+  { value: "stored", label: "Use a dataset in this project" },
+];
+
+const STORED_PLACEHOLDER = "Select from this dataset…";
+
+function isColumnQuestion(q: GuidedQuestion): boolean {
+  return q.kind === "column" || q.kind === "columns";
+}
+
+function sentence(text: string): string {
+  const s = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(s) ? s : `${s}.`;
+}
 
 function freeName(base: string, taken: Set<string>): string {
   if (!taken.has(base)) return base;
@@ -357,9 +430,14 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const keyRef = useRef(newIdempotencyKey());
-  const canSave = can(grants, "create", "dataset") && can(grants, "create", "spec");
+  const [source, setSource] = useState<Source>(local?.stored ? "stored" : "upload");
+  /** `dataset://<project>/<name>@latest|vN` of the stored dataset, or "" while none is picked. */
+  const [storedRef, setStoredRef] = useState(local?.stored ?? "");
+  const stored = source === "stored";
+  // an analysis on a stored dataset saves a spec and nothing else
+  const canSave = can(grants, "create", "spec") && (stored || can(grants, "create", "dataset"));
 
-  const profiles = useMemo<ColumnProfile[] | null>(() => {
+  const uploaded = useMemo<ColumnProfile[] | null>(() => {
     if (table) return profileTable(table);
     if (format === "parquet") {
       const p = profilesFromNames(parquetNames.split(/[\n,]/));
@@ -367,7 +445,13 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
     }
     return null;
   }, [table, format, parquetNames]);
-  const detect = useDetectRoles(template.id, profiles);
+  const detectSource = useMemo<DetectSource | null>(() => (stored ? (storedRef ? { dataset: storedRef } : null) : uploaded), [stored, storedRef, uploaded]);
+  const detect = useDetectRoles(template.id, detectSource);
+  // What the questions are about: the columns of the file, or the dims and variables of the
+  // stored dataset (as the server describes them).
+  const profiles = stored ? (detect.data?.columns ?? null) : uploaded;
+  // A required question the stored dataset cannot answer: it does not fit this template.
+  const misfits = stored ? (detect.data?.issues ?? []).filter((i) => i.severity === "error") : [];
 
   // Fill every question the user has not answered themselves: preset first, then detection.
   useEffect(() => {
@@ -395,8 +479,28 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
   }, [detect.data, preset, profiles, template.questions]);
 
   useEffect(() => {
-    saveLocalDraft(template.id, { name, answers });
-  }, [template.id, name, answers]);
+    saveLocalDraft(template.id, { name, answers, ...(stored && storedRef ? { stored: storedRef } : {}) });
+  }, [template.id, name, answers, stored, storedRef]);
+
+  /** Other data, other names: the column answers start again from the app's suggestions. */
+  const forgetColumnAnswers = () => {
+    const ids = template.questions.filter(isColumnQuestion).map((q) => q.id);
+    for (const id of ids) touched.current.delete(id);
+    setAnswers((a) => Object.fromEntries(Object.entries(a).filter(([k]) => !ids.includes(k))));
+    setPhase({ kind: "idle" });
+  };
+
+  const switchSource = (next: Source) => {
+    if (next === source) return;
+    setSource(next);
+    forgetColumnAnswers();
+  };
+
+  const pickStored = (ref: string) => {
+    // another version of the same dataset keeps the answers: the names mostly stay
+    if (ref.replace(/@.*$/, "") !== storedRef.replace(/@.*$/, "")) forgetColumnAnswers();
+    setStoredRef(ref);
+  };
 
   const choose = async (f: File) => {
     setPhase({ kind: "idle" });
@@ -423,11 +527,12 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
   const slug = slugify(name);
   const datasetName = `${slug}-data`;
   const missing = missingRequired(template, answers);
-  const ready = Boolean(profiles?.length) && missing.length === 0 && Boolean(format);
-  const body = useMemo<GuidedAnswers | null>(
-    () => (ready && format ? { template_id: template.id, name: slug, dataset: datasetName, format, answers: normalizeAnswers(template, answers), columns: profiles ?? [] } : null),
-    [ready, format, template, slug, datasetName, answers, profiles],
-  );
+  const ready = Boolean(profiles?.length) && missing.length === 0 && (stored ? Boolean(storedRef) && misfits.length === 0 : Boolean(format));
+  const body = useMemo<GuidedAnswers | null>(() => {
+    if (!ready) return null;
+    if (stored) return { template_id: template.id, name: slug, stored_dataset: storedRef, answers: normalizeAnswers(template, answers) };
+    return format ? { template_id: template.id, name: slug, dataset: datasetName, format, answers: normalizeAnswers(template, answers), columns: profiles ?? [] } : null;
+  }, [ready, stored, storedRef, format, template, slug, datasetName, answers, profiles]);
   const debounced = useDebounced(body, 300);
   const draft = useGuidedDraft(debounced);
   // The draft on screen belongs to the answers on screen (not to a moment ago).
@@ -443,10 +548,34 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
     onYaml?.(yaml);
   }, [yaml, onYaml]);
   const warnings = (draft.data?.issues ?? []).filter((i) => i.severity !== "info");
-  const problems = table ? tableProblems(table) : [];
+  // The draft of a stored dataset is checked against the data as it is: what the check refuses
+  // would stop the fit, so it stops here. (An upload is checked again after its ingest.)
+  const refused = stored && body && !draftError ? warnings.filter((i) => i.severity === "error") : [];
+  const problems = !stored && table ? tableProblems(table) : [];
   const busy = phase.kind === "uploading" || phase.kind === "ingesting" || phase.kind === "saving";
 
+  /** Save the analysis on the stored dataset: the spec only (no dataset, upload or ingest). */
+  const saveStored = async () => {
+    if (!body || !draft.data) return;
+    try {
+      setPhase({ kind: "saving" });
+      const specNameFree = freeName(slug, new Set((specs.data?.items ?? []).map((s) => s.name)));
+      const final: GuidedDraft =
+        specNameFree === body.name ? draft.data : await unwrap(api.POST("/v1/guided/drafts", { body: { ...body, name: specNameFree }, headers: scope.headers }));
+      const spec = await unwrap(
+        api.POST("/v1/specs", { body: { yaml: final.yaml, message: `${GUIDED_MESSAGE} drafted from the ${template.title} template (data ${final.dataset_ref})` }, headers: scope.headers }),
+      );
+      clearLocalDraft(template.id);
+      await qc.invalidateQueries({ queryKey: qk.specs(scope.key) });
+      const next = hasTask(template, "business_priors") ? "priors" : "run";
+      void navigate({ to: "/guided/$specId/$step", params: { specId: spec.id, step: next } });
+    } catch (e) {
+      setPhase({ kind: "error", message: errorMessage(e) });
+    }
+  };
+
   const save = async () => {
+    if (stored) return saveStored();
     if (!file || !format || !body || !draft.data) return;
     try {
       setPhase({ kind: "uploading", progress: null });
@@ -506,6 +635,11 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
   const basicOther = template.questions.filter((q) => q.kind !== "column" && q.kind !== "columns" && q.ui_level !== "advanced");
   const advancedOther = template.questions.filter((q) => q.kind !== "column" && q.kind !== "columns" && q.ui_level === "advanced");
   const suggestionFor = (qid: string) => detect.data?.questions.find((s) => s.question_id === qid);
+  /** The names a question offers: every column of a file; for a stored dataset the ones the server says can answer it. */
+  const offered = (q: GuidedQuestion): ColumnProfile[] => {
+    const options = suggestionFor(q.id)?.options;
+    return options ? (profiles ?? []).filter((p) => options.includes(p.name)) : (profiles ?? []);
+  };
   const takenBy: TakenBy = new Map();
   for (const q of template.questions) {
     if (q.kind !== "column" && q.kind !== "columns") continue;
@@ -520,7 +654,41 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
           <Field label="Name this analysis" htmlFor="guided-name" hint={slug !== name ? <>Saved as <Mono>{slug}</Mono></> : "Use lower-case letters, digits and dashes."}>
             <Input id="guided-name" value={name} onChange={(e) => setName(e.target.value)} className="max-w-md" maxLength={100} />
           </Field>
-          {!file ? (
+          <div className="grid min-w-0 gap-1.5">
+            <span className="text-sm leading-none font-medium">Where is your data?</span>
+            <SegmentedControl<Source> label="Where is your data?" value={source} onValueChange={switchSource} options={SOURCES} className="justify-self-start" />
+          </div>
+          {stored ? (
+            <div className="grid gap-3" data-tour="guided.data.upload">
+              <Suspense fallback={<p className="text-sm text-muted-foreground">The app gets the datasets of this project…</p>}>
+                <DatasetRefPicker
+                  label="Which dataset?"
+                  value={storedRef}
+                  onChange={pickStored}
+                  hint="The app answers the questions from this dataset. It does not upload or change data."
+                />
+              </Suspense>
+              {storedRef && detect.isPending ? <p className="text-sm text-muted-foreground">The app examines the dataset…</p> : null}
+              {storedRef && detect.error ? (
+                <p role="alert" className="text-sm text-destructive">
+                  The app cannot use this dataset. {sentence(errorMessage(detect.error))} Select a different dataset, or upload a file.
+                </p>
+              ) : null}
+              {misfits.length ? (
+                <div role="alert" className="grid gap-2 rounded-lg border border-destructive/35 bg-destructive/6 p-4 text-sm" data-testid="dataset-misfit">
+                  <p className="flex items-center gap-2 font-medium">
+                    <AlertTriangle aria-hidden className="size-4 shrink-0 text-destructive" /> This dataset does not fit the {template.title} analysis
+                  </p>
+                  <ul className="grid gap-1 text-muted-foreground">
+                    {misfits.map((i) => (
+                      <li key={i.pointer ?? i.message}>{sentence(i.message)}</li>
+                    ))}
+                  </ul>
+                  <p className="text-muted-foreground">Select a different dataset, or upload a file.</p>
+                </div>
+              ) : null}
+            </div>
+          ) : !file ? (
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -582,8 +750,8 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
               />
             </div>
           )}
-          {file && !format ? <p role="alert" className="text-sm text-destructive">Guided mode cannot read this file. Save your spreadsheet as a CSV file and select it again.</p> : null}
-          {format === "parquet" ? (
+          {!stored && file && !format ? <p role="alert" className="text-sm text-destructive">Guided mode cannot read this file. Save your spreadsheet as a CSV file and select it again.</p> : null}
+          {!stored && format === "parquet" ? (
             <Field
               label="Which columns does the file have?"
               htmlFor="parquet-cols"
@@ -605,20 +773,33 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
         </CardContent>
       </Card>
 
-      {profiles?.length ? (
+      {profiles?.length && !misfits.length ? (
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
           <section aria-labelledby="questions-h" className="grid gap-5" data-tour="guided.data.mapping">
             <div className="grid gap-1">
               <h2 id="questions-h" className="text-lg font-semibold tracking-tight">
-                A few questions about your columns
+                {stored ? "A few questions about this dataset" : "A few questions about your columns"}
               </h2>
               <p className="text-sm text-muted-foreground">{detect.isPending ? "The app examines your columns…" : "The app filled in its best guesses. Examine each answer. Change the answers that are not correct."}</p>
             </div>
             {columnQs.map((q) =>
               q.kind === "column" ? (
-                <ColumnQuestion key={q.id} q={q} value={answers[q.id]} onChange={(v) => set(q.id, v)} profiles={profiles} suggestion={suggestionFor(q.id)} error={errorFor(q.id)} takenBy={takenBy} />
+                <ColumnQuestion key={q.id} q={q} value={answers[q.id]} onChange={(v) => set(q.id, v)} profiles={offered(q)} suggestion={suggestionFor(q.id)} error={errorFor(q.id)} takenBy={takenBy} {...(stored ? { placeholder: STORED_PLACEHOLDER } : {})} />
+              ) : stored && q.wide_dim ? (
+                // a stored dataset holds every channel in one variable: one name, kept as a list
+                <ColumnQuestion
+                  key={q.id}
+                  q={q}
+                  value={Array.isArray(answers[q.id]) ? ((answers[q.id] as string[])[0] ?? "") : ""}
+                  onChange={(v) => set(q.id, typeof v === "string" && v ? [v] : [])}
+                  profiles={offered(q)}
+                  suggestion={suggestionFor(q.id)}
+                  error={errorFor(q.id)}
+                  takenBy={takenBy}
+                  placeholder={STORED_PLACEHOLDER}
+                />
               ) : (
-                <ColumnsQuestion key={q.id} q={q} value={answers[q.id]} onChange={(v) => set(q.id, v)} profiles={profiles} suggestion={suggestionFor(q.id)} error={errorFor(q.id)} takenBy={takenBy} />
+                <ColumnsQuestion key={q.id} q={q} value={answers[q.id]} onChange={(v) => set(q.id, v)} profiles={offered(q)} suggestion={suggestionFor(q.id)} error={errorFor(q.id)} takenBy={takenBy} />
               ),
             )}
             {basicOther.map((q) => (
@@ -636,7 +817,7 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
             ) : null}
           </section>
           <aside aria-label="Preview" className="grid gap-4 lg:sticky lg:top-16">
-            {table ? <DataPreview table={table} template={template} answers={answers} /> : null}
+            {stored ? <StoredPreview columns={profiles} template={template} answers={answers} /> : table ? <DataPreview table={table} template={template} answers={answers} /> : null}
             <div className="grid gap-2 rounded-lg border bg-muted/30 p-4" aria-live="polite">
               {missing.length ? (
                 <p className="flex gap-2 text-sm">
@@ -649,6 +830,11 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
                 <p className="flex gap-2 text-sm text-destructive">
                   <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
                   <span>{draftError.problem?.errors?.[0]?.message ?? errorMessage(draftError)}</span>
+                </p>
+              ) : refused.length ? (
+                <p className="flex gap-2 text-sm text-destructive" data-testid="draft-refused">
+                  <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
+                  <span>The model cannot use this dataset with these answers. Change an answer, select a different dataset, or upload a file.</span>
                 </p>
               ) : draft.data ? (
                 <p className="flex gap-2 text-sm">
@@ -683,7 +869,7 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
       {phase.kind === "saving" ? <p aria-live="polite" className="text-sm">The app saves your analysis…</p> : null}
       {phase.kind === "error" ? (
         <p role="alert" className="text-sm text-destructive">
-          The upload did not complete. {phase.message}
+          {stored ? "The app did not save your analysis." : "The upload did not complete."} {phase.message}
         </p>
       ) : null}
 
@@ -692,9 +878,17 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
           Back to templates
         </Button>
         <div className="flex flex-wrap items-center gap-3">
-          {!canSave ? <span className="text-xs text-muted-foreground">Your role cannot upload data. Ask a project admin for editor access.</span> : null}
-          <Button onClick={() => void save()} disabled={!settled || !draft.data || !!draftError || busy || problems.length > 0 || !canSave || draft.isFetching}>
-            <UploadCloud /> Upload and continue
+          {!canSave ? <span className="text-xs text-muted-foreground">{stored ? "Your role cannot save an analysis." : "Your role cannot upload data."} Ask a project admin for editor access.</span> : null}
+          <Button onClick={() => void save()} disabled={!settled || !draft.data || !!draftError || refused.length > 0 || busy || problems.length > 0 || !canSave || draft.isFetching}>
+            {stored ? (
+              <>
+                <Database /> Use this dataset and continue
+              </>
+            ) : (
+              <>
+                <UploadCloud /> Upload and continue
+              </>
+            )}
           </Button>
         </div>
       </StepActions>

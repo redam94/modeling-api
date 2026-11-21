@@ -5,6 +5,9 @@ you want to learn?"), answers plain-language :class:`GuidedQuestion` s about the
 ("Which column is revenue?") - pre-filled by :func:`suggest_roles` from column profiles -
 and gets a **draft**: an :class:`~mapi_spec.ingest.IngestMapping` for the upload plus a
 ``ModelSpec`` document (and its YAML, "View as YAML"), built by :func:`build_draft`.
+From v0.23 the same questions can be asked of a dataset that is already stored
+(:func:`suggest_stored_roles`, ``GuidedAnswers.stored_dataset``): the draft then binds the
+template to the dataset's own dims and variables and carries no ingest mapping.
 
 Templates are data. Their ``spec_template`` is a ``ModelSpec`` document with
 ``{{placeholder}}`` strings, filled from answers, template defaults and lookups
@@ -41,7 +44,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final, Literal, get_args
 
 from pydantic import (
@@ -102,7 +105,9 @@ __all__ = [
     "profiles_from_dataset",
     "render_template",
     "safe_name",
+    "stored_options",
     "suggest_roles",
+    "suggest_stored_roles",
     "template_placeholders",
 ]
 
@@ -1047,11 +1052,21 @@ class ColumnProfile(RequestModel):
 
 class DetectRolesRequest(RequestModel):
     """``POST /v1/guided/detect-roles``: exactly one of ``dataset`` (a stored version:
-    its schema and profile are used) or ``columns`` (profiled in the browser)."""
+    its schema and profile are used) or ``columns`` (profiled in the browser).
+
+    With ``dataset``, ``stored`` asks for answers in the dataset's own dims and variables
+    (what a draft on ``GuidedAnswers.stored_dataset`` takes) instead of the columns of the
+    upload the version was ingested from."""
 
     template_id: Slug
     dataset: DatasetRef | None = None
     columns: list[ColumnProfile] | None = Field(None, min_length=1, max_length=2048)
+    stored: bool = Field(
+        False,
+        description="v0.23, with 'dataset': suggest the dataset's own dims and variables, "
+        "for a draft that uses the stored dataset as it is",
+        exclude_if=lambda v: not v,
+    )
 
     model_config = dto_examples(
         {
@@ -1068,6 +1083,8 @@ class DetectRolesRequest(RequestModel):
     def _one(self) -> DetectRolesRequest:
         if (self.dataset is None) == (self.columns is None):
             raise ValueError("give exactly one of 'dataset' or 'columns'")
+        if self.stored and self.dataset is None:
+            raise ValueError("'stored' needs a 'dataset'")
         return self
 
 
@@ -1083,6 +1100,13 @@ class QuestionSuggestion(ResponseModel):
     question_id: str
     candidates: list[RoleCandidate] = Field(default_factory=list, max_length=20)
     answer: JsonValue = None
+    options: list[str] | None = Field(
+        None,
+        max_length=4352,
+        description="v0.23, stored datasets: every dim or variable that can answer a column "
+        "question, whatever it is called (empty: the dataset cannot answer it)",
+        exclude_if=lambda v: v is None,
+    )
 
 
 class RoleSuggestions(ResponseModel):
@@ -1090,6 +1114,13 @@ class RoleSuggestions(ResponseModel):
     questions: list[QuestionSuggestion]
     unassigned: list[str] = Field(default_factory=list, description="Columns no answer uses")
     issues: list[Issue] = Field(default_factory=list)
+    columns: list[ColumnProfile] | None = Field(
+        None,
+        max_length=4352,
+        description="v0.23, stored datasets: the dims (origin 'dim') and variables (origin "
+        "'variable') the answers name",
+        exclude_if=lambda v: v is None,
+    )
 
     model_config = dto_examples(
         {
@@ -1202,6 +1233,20 @@ def suggest_roles(template: GuidedTemplate, columns: Sequence[ColumnProfile]) ->
     question; multi-column questions take every remaining column at ≥ 0.5. ``frequency``
     is answered from the chosen date column's detected frequency.
     """
+    return _suggest(template, columns)
+
+
+def _suggest(
+    template: GuidedTemplate,
+    columns: Sequence[ColumnProfile],
+    *,
+    fits: Callable[[GuidedQuestion, ColumnProfile], bool] | None = None,
+    boost: Callable[[GuidedQuestion, ColumnProfile], tuple[float, str] | None] | None = None,
+    single: Callable[[GuidedQuestion], bool] | None = None,
+) -> RoleSuggestions:
+    """:func:`suggest_roles`, with what a stored dataset adds: ``fits`` leaves out columns
+    that cannot answer a question, ``boost`` adds confidence (and a reason) from what the
+    dataset declares, and ``single`` makes a multi-column question take one name."""
     used: set[str] = set()
     out: list[QuestionSuggestion] = []
     by_name = {c.name: c for c in columns}
@@ -1211,7 +1256,12 @@ def suggest_roles(template: GuidedTemplate, columns: Sequence[ColumnProfile]) ->
             continue
         ranked = []
         for col in columns:
+            if fits is not None and not fits(q, col):
+                continue
             conf, why = _score(q, col)
+            extra = boost(q, col) if boost is not None and conf > 0 else None
+            if extra is not None:
+                conf, why = min(1.0, conf + extra[0]), [extra[1], *why]
             if conf > 0.1:
                 ranked.append(
                     RoleCandidate(
@@ -1227,6 +1277,9 @@ def suggest_roles(template: GuidedTemplate, columns: Sequence[ColumnProfile]) ->
             answer = free[0].column if free else None
             if free:
                 used.add(free[0].column)
+        elif single is not None and single(q):
+            answer = [c.column for c in free[:1]]
+            used.update(c.column for c in free[:1])
         else:
             answer = [c.column for c in free]
             used.update(c.column for c in free)
@@ -1361,6 +1414,135 @@ def draft_schema(
     return DataSchema(layout=mapping.layout, dims=dims, vars=vars_)
 
 
+# ============================================================================ stored datasets
+
+_KIND_WORDS: Final[dict[str, str]] = {
+    "date": "dates", "number": "numbers", "integer": "numbers", "string": "text",
+    "boolean": "yes or no values",
+}  # fmt: skip
+
+
+def _accepts_plain(accepts: Sequence[str]) -> str:
+    """``["string", "integer"]`` -> ``text or numbers``."""
+    return " or ".join(dict.fromkeys(_KIND_WORDS[a] for a in accepts))
+
+
+def _dim_kind(schema: DataSchema, name: str) -> ColumnKind:
+    return _KIND_DTYPE.get(schema.dims[name].kind, "string")
+
+
+def _var_kind(schema: DataSchema, name: str) -> ColumnKind:
+    return _VAR_DTYPE.get(schema.vars[name].dtype, "string")
+
+
+def stored_options(q: GuidedQuestion, schema: DataSchema) -> list[str]:
+    """Every name of a stored dataset that can answer a column question, whatever it is
+    called: a ``dim`` question takes dims and a ``role`` question variables, of a type the
+    question accepts. A wide question (one variable along ``wide_dim``) takes variables with
+    two dims or more: a table dim and the one that plays ``wide_dim``."""
+    if q.dim is not None:
+        return [n for n in schema.dims if not q.accepts or _dim_kind(schema, n) in q.accepts]
+    return [
+        n
+        for n, v in schema.vars.items()
+        if (not q.accepts or _var_kind(schema, n) in q.accepts)
+        and (q.wide_dim is None or len(v.dims) >= 2)
+    ]
+
+
+def _misfit(q: GuidedQuestion, schema: DataSchema) -> str | None:
+    """Why ``schema`` cannot answer a required column question (``None``: it can)."""
+    if q.kind not in ("column", "columns") or not q.required or stored_options(q, schema):
+        return None
+    what = "dimension" if q.dim is not None else "variable"
+    holds = f" with {_accepts_plain(q.accepts)}" if q.accepts else ""
+    each = f" for each {q.wide_dim}" if q.wide_dim is not None else ""
+    return (
+        f'the dataset has no {what}{holds}{each}. It is needed for the question "{q.prompt_plain}"'
+    )
+
+
+def _outside(schema: DataSchema, variable: str, table: set[str]) -> list[str]:
+    """The dims of a variable that no dim answer names."""
+    return [d for d in schema.vars[variable].dims if d not in table]
+
+
+def suggest_stored_roles(
+    template: GuidedTemplate,
+    schema: DataSchema,
+    summary: DataSummary | None = None,
+    profile: ProfileView | None = None,
+) -> RoleSuggestions:
+    """:func:`suggest_roles` for a dataset that is already stored: the answers name the
+    dataset's own dims and variables (:func:`profiles_from_dataset`, returned as
+    ``columns``), so a draft can use the dataset as it is.
+
+    Each column question lists its ``options`` (:func:`stored_options`). What the dataset
+    declares counts more than a name: a variable stored with the question's role, and the
+    time (or index) dim for a date (or trip) question. Once every dim question has an answer,
+    a question about one variable is offered the variables on those dims only, and a wide
+    question the variables with exactly one more dim. A wide question takes one variable.
+    A required question the dataset cannot answer is an **error** issue that names the
+    question: the dataset does not fit the template.
+    """
+    columns = profiles_from_dataset(schema, summary, profile)
+    asked = [q for q in template.questions if q.kind in ("column", "columns")]
+    options = {q.id: stored_options(q, schema) for q in asked}
+
+    def boost(q: GuidedQuestion, col: ColumnProfile) -> tuple[float, str] | None:
+        if col.origin == "variable":
+            role = schema.vars[col.name].role
+            if q.role is role and role is not Role.COVARIATE:
+                return 0.5, f"stored as {role.value}"
+        elif q.dim_spec is not None and q.dim_spec.kind in ("time", "index"):
+            if schema.dims[col.name].kind == q.dim_spec.kind:
+                return 0.3, f"the dataset's {q.dim_spec.kind} dimension"
+        return None
+
+    def loose(q: GuidedQuestion, col: ColumnProfile) -> bool:
+        return col.name in options[q.id]
+
+    def single(q: GuidedQuestion) -> bool:
+        return q.wide_dim is not None
+
+    found = _suggest(template, columns, fits=loose, boost=boost, single=single)
+    by_q = {s.question_id: s for s in found.questions}
+    table = {str(by_q[q.id].answer) for q in asked if q.dim is not None and by_q[q.id].answer}
+    if all(by_q[q.id].answer for q in asked if q.dim is not None and q.required):
+
+        def shaped(q: GuidedQuestion, col: ColumnProfile) -> bool:
+            if not loose(q, col):
+                return False
+            if q.dim is not None:
+                return True
+            return len(_outside(schema, col.name, table)) == (1 if q.wide_dim is not None else 0)
+
+        found = _suggest(template, columns, fits=shaped, boost=boost, single=single)
+    misfits = {q.id: why for q in asked if (why := _misfit(q, schema)) is not None}
+    issues = [
+        Issue(
+            code=ErrorCode.GUIDED_ANSWERS_INVALID,
+            pointer=f"/answers/{qid}",
+            message=why,
+            suggested_action="Use another dataset, or upload a file that has this column.",
+        )
+        for qid, why in misfits.items()
+    ]
+    issues += [i for i in found.issues if i.pointer.removeprefix("/answers/") not in misfits]
+    return found.model_copy(
+        update={
+            "questions": [
+                s.model_copy(update={"options": options[s.question_id]})
+                if s.question_id in options
+                else s
+                for s in found.questions
+            ],
+            "issues": issues,
+            "columns": columns,
+        }
+    )
+
+
 # ======================================================================================= drafts
 
 _SAFE = re.compile(r"[^a-z0-9_]+")
@@ -1393,11 +1575,27 @@ class GuidedAnswers(RequestModel):
     Column answers are *column names* of the upload (a list for ``columns`` questions).
     ``dataset`` names the dataset the upload will become (``dataset://<project>/<name>``);
     ``columns`` (optional) lets the draft use detected types and frequencies.
+
+    v0.23: give ``stored_dataset`` instead of ``dataset`` to use a dataset version that is
+    already stored, as it is. Column answers then name its *dims and variables* (a wide
+    question takes the one variable that holds every channel), nothing is ingested and the
+    draft has no mapping; ``columns`` and a ``format`` other than the default describe an
+    upload and are refused.
     """
 
     template_id: Slug
     name: Slug = Field(..., description="Name of the spec (and model) to create")
-    dataset: Slug = Field(..., description="Name of the dataset the upload becomes")
+    dataset: Slug | None = Field(
+        None,
+        description="Name of the dataset the upload becomes (not with 'stored_dataset')",
+        exclude_if=lambda v: v is None,
+    )
+    stored_dataset: DatasetRef | None = Field(
+        None,
+        description="v0.23: a stored dataset version of the request's project to use as it "
+        "is, instead of an upload (no version: the latest)",
+        exclude_if=lambda v: v is None,
+    )
     format: Literal["csv", "parquet", "mff"] = Field(
         "csv",
         description="The upload's format; for 'mff' (M3) column answers name VariableName "
@@ -1426,15 +1624,30 @@ class GuidedAnswers(RequestModel):
         }
     )
 
+    @model_validator(mode="after")
+    def _source(self) -> GuidedAnswers:
+        if (self.dataset is None) == (self.stored_dataset is None):
+            raise ValueError(
+                "give exactly one of 'dataset' (the name the upload becomes) or "
+                "'stored_dataset' (a dataset version that is already stored)"
+            )
+        # the default format is what a client sends when it serialises every field
+        if self.stored_dataset is not None and (self.columns is not None or self.format != "csv"):
+            raise ValueError(
+                "'format' and 'columns' describe an upload: leave them out with 'stored_dataset'"
+            )
+        return self
+
 
 class GuidedDraft(ResponseModel):
     """The draft a template and its answers produce: how to ingest the upload, the spec,
-    the spec as YAML ("View as YAML") and anything worth a second look."""
+    the spec as YAML ("View as YAML") and anything worth a second look. ``mapping`` is
+    ``null`` for a draft on a stored dataset (v0.23): there is nothing to ingest."""
 
     template_id: str
     template_version: str
     dataset_ref: str
-    mapping: IngestMapping
+    mapping: IngestMapping | None
     spec: dict[str, JsonValue]
     yaml: str
     issues: list[Issue] = Field(default_factory=list)
@@ -1500,20 +1713,173 @@ def _label_noise(template: GuidedTemplate, q: GuidedQuestion) -> Sequence[str]:
     return q.keywords if shared or q.role is not Role.COVARIATE else ()
 
 
+def _stored_answer(q: GuidedQuestion, names: list[str], schema: DataSchema) -> str | list[str]:
+    """A column answer checked against a stored dataset: the names exist (a dim for a dim
+    question, variables for a role question) and hold what the question accepts."""
+    if q.wide_dim is not None and len(names) != 1:
+        raise _bad(
+            q.id,
+            f"select one variable. A stored dataset holds the values for each {q.wide_dim} in "
+            "one variable",
+        )
+    for name in names:
+        if q.dim is not None:
+            what, known = "dimension", name in schema.dims
+        else:
+            what, known = "variable", name in schema.vars
+        if not known:
+            raise _bad(q.id, f"the dataset has no {what} {name!r}")
+        kind = _dim_kind(schema, name) if q.dim is not None else _var_kind(schema, name)
+        if q.accepts and kind not in q.accepts:
+            raise _bad(
+                q.id,
+                f"{what} {name!r} holds {_KIND_WORDS[kind]}. The question accepts "
+                f"{_accepts_plain(q.accepts)}",
+            )
+    return names[0] if q.kind == "column" or q.wide_dim is not None else names
+
+
+def _stored_binding(
+    picked: Sequence[tuple[GuidedQuestion, list[str]]], schema: DataSchema
+) -> tuple[dict[str, tuple[str, str]], dict[str, str], set[str]]:
+    """How a stored dataset's shape answers the template: ``{template variable: (question,
+    dataset variable)}`` and ``{template dim: dataset dim}`` of the wide questions, and the
+    table dims (the dim answers).
+
+    The variable of a ``column`` question lies on the table dims; the variable of a wide
+    question has exactly one dim more, which plays the question's ``wide_dim`` (the same one
+    for every question that shares it).
+    """
+    table = {names[0] for q, names in picked if q.dim is not None}
+    wide_vars: dict[str, tuple[str, str]] = {}
+    wide_dims: dict[str, str] = {}
+    for q, names in picked:
+        if q.dim is not None:
+            continue
+        for name in names:
+            outside = _outside(schema, name, table)
+            if q.wide_dim is None or q.as_var is None:
+                if outside and q.kind == "column":
+                    raise _bad(
+                        q.id,
+                        f"variable {name!r} also varies by {outside[0]!r}. This analysis has "
+                        "no question for that dimension",
+                    )
+                continue
+            if len(outside) != 1:
+                dims = ", ".join(repr(d) for d in schema.vars[name].dims)
+                raise _bad(
+                    q.id,
+                    f"variable {name!r} does not hold one value for each {q.wide_dim} (its "
+                    f"dimensions: {dims}). Select a variable that has the dimensions of the "
+                    f"other answers and one more for {q.wide_dim}",
+                )
+            taken = next((w for w, d in wide_dims.items() if d == outside[0]), q.wide_dim)
+            if wide_dims.setdefault(q.wide_dim, outside[0]) != outside[0] or taken != q.wide_dim:
+                raise _bad(
+                    q.id,
+                    f"variable {name!r} varies by {outside[0]!r}, which does not agree with "
+                    f"the other answers about {q.wide_dim}",
+                )
+            wide_vars[q.as_var] = (q.id, name)
+    return wide_vars, wide_dims, table
+
+
+def _stored_template(
+    template: GuidedTemplate, wide_vars: Mapping[str, tuple[str, str]], wide_dims: Mapping[str, str]
+) -> Any:
+    """The spec template with its fixed wide names (``spend: spend``, ``channel: channel``)
+    bound to the dataset's. An upload is ingested under the template's names; a stored
+    dataset keeps its own, so ``data.bind`` says which is which. A name the template does not
+    bind at all is added when the dataset calls it something else."""
+    doc: Any = copy.deepcopy(template.spec_template)
+    bind = doc.get("data", {}).get("bind") if isinstance(doc.get("data"), dict) else None
+    if not isinstance(bind, dict):
+        return doc
+    bound_vars = bind.setdefault("vars", {})
+    for as_var, (qid, name) in wide_vars.items():
+        fixed = [k for k, v in bound_vars.items() if v == as_var]
+        asked = any(template_placeholders(v) == {qid} for v in bound_vars.values())
+        for k in fixed:
+            bound_vars[k] = name
+        if not fixed and not asked and name != as_var:
+            bound_vars[as_var] = name
+    bound_dims = bind.setdefault("dims", {})
+    for wide_dim, name in wide_dims.items():
+        fixed = [k for k, v in bound_dims.items() if v == wide_dim]
+        for k in fixed:
+            bound_dims[k] = name
+        if not fixed and name != wide_dim:
+            bound_dims[wide_dim] = name
+    return doc
+
+
+def _left_in_issues(
+    template: GuidedTemplate, schema: DataSchema, used: Mapping[str, str], table: set[str]
+) -> list[Issue]:
+    """A ``columns`` question the spec never reads (``controls`` of the geo marketing mix)
+    only decides which columns an upload ingests. A stored dataset keeps every variable, so
+    say which ones the model still gets."""
+    read = template_placeholders(template.spec_template)
+    out: list[Issue] = []
+    for q in template.questions:
+        if q.kind != "columns" or q.role is None or q.wide_dim is not None or q.id in read:
+            continue
+        left = [
+            n for n in stored_options(q, schema) if n not in used and not _outside(schema, n, table)
+        ]
+        if left:
+            names = ", ".join(repr(n) for n in left[:8]) + (" and more" if len(left) > 8 else "")
+            out.append(
+                Issue(
+                    code=ErrorCode.GUIDED_ANSWERS_INVALID,
+                    severity=Severity.WARNING,
+                    pointer=f"/answers/{q.id}",
+                    message=f"the dataset also holds {names}. A stored dataset keeps every "
+                    "variable, so the model can use them too. Upload a file without these "
+                    "columns to leave them out.",
+                )
+            )
+    return out
+
+
 def build_draft(
     template: GuidedTemplate,
     answers: GuidedAnswers,
     *,
     project: str,
+    stored: DataSchema | None = None,
 ) -> GuidedDraft:
     """Turn answers into an ingest mapping and a ``ModelSpec`` (pure; validated).
 
     Raises ``GUIDED_ANSWERS_INVALID`` for a missing required answer, a column used twice,
     a choice or number out of range, or a resulting spec that does not parse.
+
+    v0.23: with ``answers.stored_dataset``, ``stored`` is the schema of that dataset version
+    and the draft uses the dataset as it is: column answers name its dims and variables, the
+    spec's ``data.bind`` maps the template's names to them, and ``mapping`` is ``None``. A
+    dataset that cannot answer a required question, or an answer the dataset cannot give
+    (no such name, another type, another shape), is ``GUIDED_ANSWERS_INVALID`` too.
     """
+    if answers.stored_dataset is None:
+        if stored is not None:
+            raise ValueError("'stored' is the schema of answers.stored_dataset")
+    elif stored is None:
+        raise ValueError("a draft on a stored dataset needs the schema of that version")
+    elif answers.stored_dataset.project != project:
+        raise MapiError(
+            "the dataset is in another project",
+            code=ErrorCode.NOT_FOUND,
+            pointer="/stored_dataset",
+        )
     profiles = {c.name: c for c in answers.columns or []}
     if unknown := sorted(set(answers.answers) - {q.id for q in template.questions}):
         raise _bad(unknown[0], f"the template has no question {unknown[0]!r}")
+    if stored is not None:
+        for q in template.questions:
+            if (why := _misfit(q, stored)) is not None:
+                raise _bad(q.id, why)
+    picked: list[tuple[GuidedQuestion, list[str]]] = []
     values: dict[str, Any] = dict(template.defaults)
     dims: dict[str, DimMapping] = {}
     vars_: dict[str, VarMapping] = {}
@@ -1560,7 +1926,10 @@ def build_draft(
                             f"accepts {' or '.join(q.accepts)}.",
                         )
                     )
-            if q.dim is not None:
+            if stored is not None:
+                values[q.id] = _stored_answer(q, cols, stored)
+                picked.append((q, cols))
+            elif q.dim is not None:
                 name = claim(safe_name(cols[0]), q.id, cols[0])
                 spec = q.dim_spec or DimSpec(kind="categorical")
                 prof = profiles.get(cols[0])
@@ -1613,10 +1982,18 @@ def build_draft(
         if str(src) not in lk.map:
             raise _bad(lk.source, f"no setting for {src!r}")
         values[name] = lk.map[str(src)]
-    dataset_ref = f"dataset://{project}/{answers.dataset}@latest"
+    spec_template: Any = template.spec_template
+    if stored is not None and answers.stored_dataset is not None:
+        ref = answers.stored_dataset
+        dataset_ref = f"dataset://{ref.project}/{ref.name}@{ref.version or 'latest'}"
+        wide_vars, wide_dims, table = _stored_binding(picked, stored)
+        spec_template = _stored_template(template, wide_vars, wide_dims)
+        issues.extend(_left_in_issues(template, stored, used, table))
+    else:
+        dataset_ref = f"dataset://{project}/{answers.dataset}@latest"
     values.update({"name": answers.name, "project": project, "dataset": dataset_ref})
     try:
-        doc = render_template(template.spec_template, values)
+        doc = render_template(spec_template, values)
     except KeyError as exc:
         raise _bad(str(exc.args[0]), f"answer {exc.args[0]!r}") from None
     if answers.business_priors is not None or answers.lift_tests:
@@ -1627,7 +2004,10 @@ def build_draft(
             cal["lift_tests"] = [t.model_dump(mode="json") for t in answers.lift_tests]
         doc["calibration"] = cal
     issues.extend(_wide_label_issues(wide))
-    if answers.format == "mff":
+    mapping: IngestMapping | None
+    if stored is not None:
+        mapping = None
+    elif answers.format == "mff":
         mapping = IngestMapping(
             format="mff", preset=IngestPreset.MFF, dims=dims, vars=vars_, wide=wide
         )

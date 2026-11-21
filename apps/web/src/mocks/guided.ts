@@ -20,7 +20,7 @@ import { evaluateScenario, fsum, summarize, type ResponseGrid } from "@/features
 import { crc32cBase64 } from "@/lib/crc32c";
 
 import * as fx from "./fixtures";
-import { buildDraft, DraftError, fitInputs, ingest, suggestRoles, synthGrid, synthScorecard, type FitInputs } from "./guided-engine";
+import { buildDraft, DraftError, fitInputs, ingest, suggestRoles, suggestStoredRoles, synthGrid, synthScorecard, type FitInputs } from "./guided-engine";
 import templatesPage from "./guided-templates.gen.json";
 import type { IntegrationsState } from "./integrations";
 import { mockPersonaId, PERSONAS } from "./tenancy";
@@ -635,6 +635,7 @@ export function seedSampleSession(state: GuidedMockState, scope: { tenant: strin
       answers: { kpi: "Revenue (EUR)", date: "week", geo: "market", spend: ["tv_spend", "search_spend", "social_spend"], controls: ["avg_price"], frequency: "weekly", holdout_periods: 8 },
     };
     const draft = buildDraft(tpl, answers, scope.project);
+    if (!draft.mapping) return null; // an upload draft always has one
     const outcome = ingest(csv, draft.mapping);
     const ds: Dataset = { id: nid(state, "ds"), tenant_id: scope.tenant, project_id: scope.project, name, ref: `dataset://${scope.project}/${name}`, description: "The sample project's data.", labels: { guided: tpl.id }, latest_version: 1, created_at: now(), updated_at: now() };
     const uploadId = nid(state, "upl");
@@ -680,6 +681,24 @@ export function seedSampleSession(state: GuidedMockState, scope: { tenant: strin
   }
 }
 
+/**
+ * v0.23: the ready dataset version a `dataset://<project>/<name>[@latest|vN]` reference names,
+ * among the datasets Guided sessions made and the generic mock's `eu_media_daily`. `null` when
+ * there is none (the server answers 404), `"no-table"` when it has no table schema.
+ */
+function storedVersion(state: GuidedMockState, ref: string): DatasetVersion | "no-table" | null {
+  const m = /^dataset:\/\/[^/]+\/([^@/]+)(?:@(latest|v?(\d+)))?$/.exec(ref);
+  if (!m) return null;
+  const wanted = m[3] ? Number(m[3]) : null;
+  const ds = [...state.datasets.values()].find((d) => d.name === m[1]);
+  const versions = ds ? (state.versions.get(ds.id) ?? []).map(versionNow) : m[1] === fx.dataset.name ? [fx.datasetVersion] : [];
+  const ready = versions.filter((v) => v.status === "ready" && (wanted === null || v.version === wanted)).sort((a, b) => b.version - a.version)[0];
+  if (!ready) return null;
+  return ready.data_schema ? ready : "no-table";
+}
+
+const NO_TABLE = "Guided mode cannot use this dataset: it is not a table of dimensions and variables. Use another dataset, or upload a file";
+
 // ----------------------------------------------------------------------------- handlers
 
 export function createGuidedHandlers(shared: SharedMockState, state: GuidedMockState = createGuidedState()): HttpHandler[] {
@@ -696,9 +715,15 @@ export function createGuidedHandlers(shared: SharedMockState, state: GuidedMockS
       return t ? HttpResponse.json(t) : problem(404, "NOT_FOUND", "Not found", "no such guided template");
     }),
     http.post(`${API}/v1/guided/detect-roles`, async ({ request }) => {
-      const body = (await request.json()) as { template_id: string; columns?: GuidedAnswers["columns"] };
+      const body = (await request.json()) as { template_id: string; columns?: GuidedAnswers["columns"]; dataset?: string | null; stored?: boolean };
       const t = template(body.template_id);
       if (!t) return problem(404, "NOT_FOUND", "Not found", "no such guided template");
+      if (body.stored && body.dataset && !body.columns) {
+        const v = storedVersion(state, body.dataset);
+        if (v === null) return problem(404, "NOT_FOUND", "Not found", "the dataset does not exist or has no ready version");
+        if (v === "no-table" || !v.data_schema) return problem(422, "SCHEMA_INVALID", "Invalid request", NO_TABLE);
+        return HttpResponse.json(suggestStoredRoles(t, v.data_schema, v.summary));
+      }
       if (!body.columns?.length) return problem(422, "SCHEMA_INVALID", "Invalid request", "give exactly one of 'dataset' or 'columns'");
       return HttpResponse.json(suggestRoles(t, body.columns));
     }),
@@ -706,8 +731,16 @@ export function createGuidedHandlers(shared: SharedMockState, state: GuidedMockS
       const body = (await request.json()) as GuidedAnswers;
       const t = template(body.template_id);
       if (!t) return problem(404, "NOT_FOUND", "Not found", "no such guided template");
+      if ((body.dataset == null) === (body.stored_dataset == null)) return problem(422, "SCHEMA_INVALID", "Invalid request", "give exactly one of 'dataset' or 'stored_dataset'");
+      let stored: DatasetVersion["data_schema"] | undefined;
+      if (body.stored_dataset) {
+        const v = storedVersion(state, body.stored_dataset);
+        if (v === null) return problem(404, "NOT_FOUND", "Not found", "the dataset does not exist or has no ready version");
+        if (v === "no-table" || !v.data_schema) return problem(422, "SCHEMA_INVALID", "Invalid request", NO_TABLE);
+        stored = v.data_schema;
+      }
       try {
-        return HttpResponse.json(buildDraft(t, body, scopeOf(request).project));
+        return HttpResponse.json(buildDraft(t, body, scopeOf(request).project, stored ?? undefined));
       } catch (e) {
         if (e instanceof DraftError) {
           return problem(422, "GUIDED_ANSWERS_INVALID", "The answers do not make a spec", e.message, [{ code: "GUIDED_ANSWERS_INVALID", pointer: e.pointer, message: e.message, severity: "error" }]);
