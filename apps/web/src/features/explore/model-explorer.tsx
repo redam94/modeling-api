@@ -29,6 +29,7 @@ import { AboutCard } from "@/features/about/about-card";
 import { useAbout } from "@/features/about/api";
 import { bareId } from "@/features/about/labels";
 import { useGrants } from "@/features/auth/workspace";
+import { ExportReportButton } from "@/features/reports/export-button";
 import { relativeTime } from "@/lib/format";
 import { toast } from "@/stores/toast";
 
@@ -424,6 +425,8 @@ export function ModelExplorer({ mv, modelId, version, tab, onTab, runId, onRun, 
               <GitCompare /> Compare
             </Link>
           </Button>
+          {/* v0.23: the report of this version as a PowerPoint or PDF file (the dialog loads on click) */}
+          <ExportReportButton modelId={modelId} version={version} />
         </div>
       </div>
       <RunBanner exploration={run.data} error={run.error} title="Computing the views" />

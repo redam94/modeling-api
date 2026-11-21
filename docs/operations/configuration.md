@@ -138,6 +138,12 @@ Refer to [Sharing plots](../guides/sharing-plots.md).
 |---|---|---|
 | `MAPI_RENDER_TIMEOUT_S` | `300` | The wall-clock limit of a `POST /v1/plots:render` run. The sandbox stops the run after this time |
 | `MAPI_INSPECT_TIMEOUT_S` | `300` | The wall-clock limit of an upload inspect run (`POST /v1/datasets/{dataset_id}/uploads/{upload_id}/inspect`). The run reads only the metadata of the file |
+| `MAPI_TEMPLATE_CHECK_TIMEOUT_S` | `120` | The wall-clock limit of the run that checks an uploaded report template (v0.23). The sandbox stops the run after this time |
+| `MAPI_REPORT_TIMEOUT_S` | `600` | The wall-clock limit of a report export run (`POST /v1/models/{model_id}/versions/{version}/reports`) |
+| `MAPI_REPORT_TEMPLATE_MAX_BYTES` | `20971520` | The largest report template file that a user can upload (20 MiB) |
+| `MAPI_REPORT_TEMPLATES_PER_PROJECT` | `20` | The report templates that one project can keep. Refused and failed uploads do not count |
+| `MAPI_REPORT_EXPORTS_PER_USER_PER_DAY` | `30` | The new report exports that one person can start in each 24 hours. An export that is answered from an earlier identical one does not count |
+| `MAPI_REPORT_EXPORT_TTL_DAYS` | `30` | The days that the platform keeps an exported report file. After that, export the report again |
 | `MAPI_RENDER_PLOTLY_ENABLED` | `false` | Accept Plotly plots for static rendering. This needs kaleido and a Chrome or Chromium in the runner image. The base images do not include them. While this setting is off, the server refuses Plotly renders with `MODE_NOT_SUPPORTED` |
 | `MAPI_EMBED_RATE_PER_MINUTE` | `300` | The public views in each minute for one embed link. More views get `429 RATE_LIMITED` |
 | `MAPI_EMBED_IP_RATE_PER_MINUTE` | `120` | The public embed requests in each minute from one client address, valid or not valid. This makes token guesses slower |

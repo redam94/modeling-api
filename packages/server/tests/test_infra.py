@@ -68,6 +68,7 @@ V017_CHAIN = ("0020_any_model_dashboards",)
 V018_CHAIN = ("0021_v018_library_onboarding",)
 V019_CHAIN = ("0022_plugins", "0023_session_auth_time")
 V020_CHAIN = ("0024_dashboard_chat",)
+V023_CHAIN = ("0025_reports",)
 CHAIN = (
     *M3_CHAIN,
     *M35_CHAIN,
@@ -81,6 +82,7 @@ CHAIN = (
     *V018_CHAIN,
     *V019_CHAIN,
     *V020_CHAIN,
+    *V023_CHAIN,
 )
 
 
@@ -126,6 +128,8 @@ def test_m3_migrations_are_linear_and_step_down_and_up(scratch_db: str) -> None:
         "dashboard_chat_settings",
         "dashboard_chat_transcripts",
         "dashboard_chat_usage",
+        "report_templates",
+        "report_exports",
     }
     assert new_tables <= _tables(scratch_db)
     for target in reversed(("0006_executor_disable", *CHAIN[:-1])):

@@ -298,7 +298,8 @@ def _resolve(name: str) -> type[BaseModel]:
 
 
 def test_v020_table_is_last_and_complete() -> None:
-    assert api.ENDPOINTS[-len(V020_ENDPOINTS) :] == V020_ENDPOINTS
+    later = len(api.V023_ENDPOINTS)  # the v0.23 rows follow
+    assert api.ENDPOINTS[-len(V020_ENDPOINTS) - later : -later] == V020_ENDPOINTS
     ops = [e.operation_id for e in V020_ENDPOINTS]
     assert len(ops) == len(set(ops)) and set(ops) == I3_OPERATIONS
     assert set(ROUTE_ACCESS) >= I3_OPERATIONS

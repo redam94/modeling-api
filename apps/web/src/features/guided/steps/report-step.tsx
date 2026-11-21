@@ -20,6 +20,7 @@ import { Checkbox } from "@/components/ui/overlays";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, Field, Input, Skeleton } from "@/components/ui/primitives";
 import { useGrants } from "@/features/auth/workspace";
 import { PlotFrame } from "@/features/plots/plot-frame";
+import { ExportReportButton } from "@/features/reports/export-button";
 import { useModelPlotData } from "@/features/plots/plot-data";
 import { emitOnboarding } from "@/lib/onboarding-events";
 import { cn } from "@/lib/utils";
@@ -465,9 +466,13 @@ export function ReportStep({ session }: { session: GuidedSession }) {
         <Button variant="ghost" onClick={() => void navigate({ to: "/guided/$specId/$step", params: { specId: session.spec.id, step: "run" } })}>
           Back
         </Button>
-        <Button onClick={() => void navigate({ to: "/guided/$specId/$step", params: { specId: session.spec.id, step: explore ? "explore" : "share" } })}>
-          {explore ? exploreTitle(session.template) : "Share"} <ArrowRight />
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* v0.23: these results as a PowerPoint or PDF file (the dialog loads on click) */}
+          <ExportReportButton modelId={mv.model_id} version={mv.version} />
+          <Button onClick={() => void navigate({ to: "/guided/$specId/$step", params: { specId: session.spec.id, step: explore ? "explore" : "share" } })}>
+            {explore ? exploreTitle(session.template) : "Share"} <ArrowRight />
+          </Button>
+        </div>
       </StepActions>
     </div>
   );

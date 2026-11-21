@@ -13,6 +13,7 @@ from typing import Any
 
 import pyarrow as pa
 import pytest
+from mapi_runner.outputs import content_type_for
 from mapi_runner.reports import builtin
 from mapi_runner.reports.check import check_template
 from mapi_spec.errors import ErrorCode
@@ -120,7 +121,14 @@ def test_a_report_run_writes_a_powerpoint_file_and_its_result(gcs: Any) -> None:
     assert parsed.input_names() == ["plots", "chart.0.plotdata.0", "chart.2.png", "chart.3.png"]
     result = run_supervisor(make_run(gcs, RunKind.REPORT, job, inputs=_inputs(gcs, job)))
     assert result.code == RunnerExit.OK, result.stderr[-2000:]
-    assert {"report/report.pptx", REPORT_RESULT_OUTPUT} <= set(result.manifest().objects)
+    objects = result.manifest().objects
+    assert {"report/report.pptx", REPORT_RESULT_OUTPUT} <= set(objects)
+    # the supervisor names the type of the file from its extension (never the worker)
+    assert objects["report/report.pptx"].content_type == content_type_for("x.pptx")
+    assert content_type_for("x.pptx").endswith("presentationml.presentation")
+    assert content_type_for("report.PDF") == "application/pdf"
+    assert content_type_for("x.zarr.zip") == "application/zip"  # as before
+    assert content_type_for("blob") == "application/octet-stream"
     doc = ReportResult.model_validate_json(result.output(REPORT_RESULT_OUTPUT))
     data = result.output("report/report.pptx")
     assert doc.sha256 == "sha256:" + hashlib.sha256(data).hexdigest()

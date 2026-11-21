@@ -33,14 +33,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AwareDatetime, Field, field_validator, model_validator
 
-from mapi_spec._dto import Sha256
+from mapi_spec._dto import EXAMPLE_TS, Id, RequestModel, ResponseModel, Sha256, dto_examples
 from mapi_spec._types import StrictModel
 from mapi_spec.capabilities import Diagnostic
+from mapi_spec.errors import Problem
 from mapi_spec.loader import spec_hash
 from mapi_spec.scorecard import Scorecard
-from mapi_spec.storage import SEGMENT_RE
+from mapi_spec.storage import SEGMENT_RE, SignedPut
 from mapi_spec.text_safety import normalize_untrusted_text
 
 __all__ = [
@@ -48,6 +49,7 @@ __all__ = [
     "BUILTIN_TEMPLATE_NAMES",
     "CHART_OMIT_MESSAGES",
     "LAYOUT_NAMES",
+    "MAX_REPORT_ATTACHED_BYTES",
     "MAX_REPORT_BYTES",
     "MAX_REPORT_CHARTS",
     "MAX_REPORT_CHART_PIXELS",
@@ -57,11 +59,16 @@ __all__ = [
     "MAX_REPORT_METRICS",
     "MAX_TEMPLATES_PER_PROJECT",
     "REPORT_CHART_INPUT_PREFIX",
+    "REPORT_CONTENT_TYPES",
     "REPORT_EXPORTS_PER_USER_PER_DAY",
+    "REPORT_EXPORT_BODY_MAX_BYTES",
     "REPORT_EXPORT_TTL_DAYS",
+    "REPORT_ID_RE",
     "REPORT_PLOTS_INPUT",
     "REPORT_RENDERER_VERSION",
     "REPORT_RESULT_OUTPUT",
+    "REPORT_TEMPLATE_ID_RE",
+    "REPORT_TEMPLATE_UPLOAD_TTL_SECONDS",
     "TEMPLATE_INPUT",
     "TEMPLATE_INSPECTION_OUTPUT",
     "TEMPLATE_REFUSALS",
@@ -72,15 +79,25 @@ __all__ = [
     "PdfMargins",
     "PdfOptions",
     "ReportChart",
+    "ReportChartImage",
     "ReportChartOutcome",
     "ReportContent",
+    "ReportExport",
+    "ReportExportRequest",
+    "ReportExportState",
     "ReportFormat",
     "ReportJob",
     "ReportLayoutRole",
     "ReportMethod",
     "ReportMetric",
     "ReportResult",
+    "ReportTemplate",
+    "ReportTemplateChoice",
+    "ReportTemplateCreate",
     "ReportTemplateRef",
+    "ReportTemplateState",
+    "ReportTemplateUploadRequest",
+    "ReportTemplateUploadTicket",
     "StoredTemplateRef",
     "TemplateCheck",
     "TemplateCheckJob",
@@ -91,6 +108,7 @@ __all__ = [
     "TemplateWarning",
     "TemplateWarningCode",
     "TextTone",
+    "UploadedTemplateChoice",
     "builtin_template",
     "chart_omit_message",
     "report_chart_data_input",
@@ -436,7 +454,6 @@ TemplateWarningCode = Literal[
     "slides_removed",
     "extra_pages",
     "picture_not_checked",
-    "notes_removed",
 ]
 
 
@@ -828,3 +845,194 @@ def report_request_hash(
             "renderer_version": renderer_version,
         }
     )
+
+
+# ==================================================================================== the API
+# v0.23 REST DTOs (re-exported by mapi_spec.api; the endpoint table is V023_ENDPOINTS there).
+
+REPORT_TEMPLATE_ID_RE: Final = r"^rtp_[0-9a-z]{26}$"
+REPORT_ID_RE: Final = r"^rpt_[0-9a-z]{26}$"
+MAX_REPORT_ATTACHED_BYTES: Final = 6 * _MIB
+"""All chart pictures attached to one export request, decoded. A picture of a chart at
+1600 pixels wide is about 0.1 to 0.5 MiB, so 24 pictures fit with room to spare."""
+REPORT_EXPORT_BODY_MAX_BYTES: Final = 9 * _MIB
+"""The JSON body of an export request (the attached pictures as base64, and the rest). The
+API holds a body in memory before it knows who sends it, so this stays under the largest
+body the API took before v0.23 (a score request, about 10 MiB)."""
+REPORT_TEMPLATE_UPLOAD_TTL_SECONDS: Final = 3600
+REPORT_CONTENT_TYPES: Final[Mapping[ReportFormat, str]] = {
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "pdf": "application/pdf",
+}
+"""The media type a template or a report of each format is uploaded and served with."""
+
+ReportTemplateId = Annotated[
+    str, Field(pattern=REPORT_TEMPLATE_ID_RE, examples=["rtp_01jbz3q2x8m9v7k5h4g3f2e1d1"])
+]
+ReportId = Annotated[str, Field(pattern=REPORT_ID_RE, examples=["rpt_01jbz3q2x8m9v7k5h4g3f2e1d1"])]
+
+ReportTemplateState = Literal["uploading", "checking", "ready", "refused", "failed"]
+"""``uploading``: a ticket was given and the file is not here yet. ``checking``: the
+``template_check`` run works. ``ready``: the check found no problem; only now can an export
+use the template. ``refused``: the check found problems (``inspection.problems`` says which).
+``failed``: the check could not run; upload the file again."""
+ReportExportState = Literal["running", "ready", "failed", "expired"]
+
+
+class ReportTemplateUploadRequest(RequestModel):
+    """``POST /v1/report-templates/uploads``: ask for a place to upload one template file.
+    ``pdf`` says how a report is placed on a PDF template (ignored for PowerPoint)."""
+
+    name: str = Field(..., min_length=1, max_length=120)
+    format: ReportFormat
+    size_bytes: int = Field(..., ge=1, description="The exact size of the file")
+    pdf: PdfOptions = Field(default_factory=PdfOptions)
+
+    _name = field_validator("name", mode="before")(_clean(120))
+
+    model_config = dto_examples({"name": "Brand deck", "format": "pptx", "size_bytes": 482133})
+
+
+class ReportTemplateUploadTicket(ResponseModel):
+    """Where to PUT the file (send ``upload.headers`` as given), and the id to complete the
+    upload with (``POST /v1/report-templates``)."""
+
+    template_id: ReportTemplateId
+    upload: SignedPut
+    expires_at: AwareDatetime
+
+    model_config = dto_examples(
+        {
+            "template_id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1",
+            "upload": {
+                "url": "https://storage.googleapis.com/mapi-quarantine/t/acme/report-templates/"
+                "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1?X-Goog-Signature=abc",
+                "name": "t/acme/report-templates/rtp_01jbz3q2x8m9v7k5h4g3f2e1d1",
+                "expires_at": EXAMPLE_TS,
+                "headers": {"x-goog-if-generation-match": "0"},
+                "max_bytes": 482133,
+            },
+            "expires_at": EXAMPLE_TS,
+        }
+    )
+
+
+class ReportTemplateCreate(RequestModel):
+    """``POST /v1/report-templates``: the file is uploaded; start its check."""
+
+    template_id: ReportTemplateId
+
+    model_config = dto_examples({"template_id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1"})
+
+
+class ReportTemplate(ResponseModel):
+    """A report template: a built-in one (``builtin``, both formats, always ``ready``) or a
+    file a project member uploaded (one format). ``inspection`` is what the check found: the
+    layouts, the warnings and, for a refused file, the problems in plain words."""
+
+    id: str = Field(..., max_length=64)
+    name: str = Field(..., max_length=120)
+    builtin: bool = False
+    formats: list[ReportFormat] = Field(..., min_length=1, max_length=2)
+    state: ReportTemplateState
+    description: str | None = Field(None, max_length=300)
+    pdf: PdfOptions | None = None
+    size_bytes: int | None = Field(None, ge=0)
+    check_run_id: Id | None = None
+    inspection: TemplateInspection | None = None
+    has_sample: bool = False
+    created_by: str | None = Field(None, max_length=128)
+    created_at: AwareDatetime | None = None
+
+    model_config = dto_examples(
+        {"id": "light", "name": "Light", "builtin": True, "formats": ["pptx", "pdf"],
+         "state": "ready"},
+        {"id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1", "name": "Brand deck", "formats": ["pptx"],
+         "state": "checking", "size_bytes": 482133, "created_at": EXAMPLE_TS},
+    )  # fmt: skip
+
+
+class UploadedTemplateChoice(StrictModel):
+    """An uploaded template of the project, by id (it must be ``ready``)."""
+
+    kind: Literal["uploaded"] = "uploaded"
+    template_id: ReportTemplateId
+
+
+ReportTemplateChoice = Annotated[
+    BuiltinTemplateRef | UploadedTemplateChoice, Field(discriminator="kind")
+]
+
+_PNG_B64_MAX: Final = 4 * ((min(MAX_REPORT_CHART_PNG_BYTES, MAX_REPORT_ATTACHED_BYTES) + 2) // 3)
+
+
+class ReportChartImage(RequestModel):
+    """A PNG picture of one chart of the model version, made by the caller (the web app
+    draws an interactive chart and attaches it). The platform never trusts the bytes: only
+    the sandboxed run decodes them."""
+
+    plot_id: str = Field(..., pattern=r"^[A-Za-z0-9_.\-]{1,128}$")
+    png_base64: str = Field(
+        ..., min_length=4, max_length=_PNG_B64_MAX, pattern=r"^[A-Za-z0-9+/]*={0,2}$"
+    )
+
+
+class ReportExportRequest(RequestModel):
+    """``POST /v1/models/{model_id}/versions/{version}/reports``: export the report of a
+    model version. ``images``: pictures of charts the platform cannot draw itself; a chart
+    without one becomes a note in the file."""
+
+    format: ReportFormat
+    template: ReportTemplateChoice = Field(default_factory=lambda: BuiltinTemplateRef(name="light"))
+    images: list[ReportChartImage] = Field(default_factory=list, max_length=MAX_REPORT_CHARTS)
+
+    model_config = dto_examples(
+        {"format": "pptx", "template": {"kind": "builtin", "name": "midnight"}},
+        {"format": "pdf",
+         "template": {"kind": "uploaded", "template_id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1"}},
+    )  # fmt: skip
+
+    @model_validator(mode="after")
+    def _images(self) -> ReportExportRequest:
+        ids = [image.plot_id for image in self.images]
+        if len(set(ids)) != len(ids):
+            raise ValueError("attach at most one picture for each chart")
+        if sum(len(image.png_base64) * 3 // 4 for image in self.images) > MAX_REPORT_ATTACHED_BYTES:
+            raise ValueError(
+                f"the attached pictures are larger than {MAX_REPORT_ATTACHED_BYTES} bytes"
+            )
+        return self
+
+
+class ReportExport(ResponseModel):
+    """An export of a report. ``ready``: download it from ``/v1/reports/{id}/download``
+    until ``expires_at``. ``charts`` says, for each chart, whether it is a picture in the
+    file or a note with its reason. ``reused``: an earlier export of the same request was
+    returned and nothing ran."""
+
+    id: ReportId
+    state: ReportExportState
+    format: ReportFormat
+    template: ReportTemplateChoice
+    model_id: Id
+    model_name: str = Field(..., max_length=128)
+    version: int = Field(..., ge=1)
+    run_id: Id
+    reused: bool = False
+    filename: str = Field(..., max_length=160)
+    pages: int | None = Field(None, ge=1)
+    size_bytes: int | None = Field(None, ge=1)
+    charts: list[ReportChartOutcome] = Field(default_factory=list, max_length=MAX_REPORT_CHARTS)
+    charts_left_out: int = Field(0, ge=0, description="Charts over the limit of a report")
+    problem: Problem | None = None
+    created_by: str | None = Field(None, max_length=128)
+    created_at: AwareDatetime
+    expires_at: AwareDatetime
+
+    model_config = dto_examples(
+        {"id": "rpt_01jbz3q2x8m9v7k5h4g3f2e1d1", "state": "running", "format": "pptx",
+         "template": {"kind": "builtin", "name": "light"},
+         "model_id": "mdl_01jaf3q2x8m9v7k5h4g3f2e1d0", "model_name": "sales-mmm", "version": 3,
+         "run_id": "run_01jaf3q2x8m9v7k5h4g3f2e1d0", "filename": "sales-mmm-v3-report.pptx",
+         "created_at": EXAMPLE_TS, "expires_at": EXAMPLE_TS},
+    )  # fmt: skip

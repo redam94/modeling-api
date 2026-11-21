@@ -113,6 +113,10 @@ const ENTRY_BUDGET = {
     { match: /(?:^|\/)remote-sources-[^/]*\.js$/, maxBytes: 16 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/search\/remote-sources\.tsx$/ },
     // v0.23: the watcher that tells the user a run finished loads after the shell (7.7 KiB).
     { match: /(?:^|\/)run-watcher-[^/]*\.js$/, maxBytes: 16 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/notifications\/run-watcher\.tsx$/ },
+    // v0.23: the export dialog loads on the first click of "Export report" (it brings the plot
+    // host for Plotly pictures); the templates page is its own route chunk.
+    { match: /(?:^|\/)export-dialog-[^/]*\.js$/, maxBytes: 144 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/reports\/export-dialog\.tsx$/ },
+    { match: /(?:^|\/)report-templates-[^/]*\.js$/, maxBytes: 32 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/routes\/report-templates\.tsx$/ },
     { match: /(?:^|\/)docs-index\.gen-[^/]*\.js$/, maxBytes: 120 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/search\/docs-index\.gen\.json$/ },
     // Make your own: Monaco stays its own lazy chunk (the YAML tab loads it with import()).
     { match: /(?:^|\/)library-[^/]*\.js$/, maxBytes: 160 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/routes\/library\.tsx$/ },

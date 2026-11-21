@@ -115,6 +115,10 @@ DEFAULT_ESTIMATE_WALL_S: dict[str, float] = {
     # package ~10 s plus run overhead); batch priority, so the estimate only drives quotas
     RunKind.PLUGIN_INSPECT.value: 15.0,
     RunKind.PLUGIN_DESCRIBE.value: 60.0,
+    # v0.23: a template check reads one small file and writes a sample report (about 2 s of
+    # work); a report draws up to 24 charts and writes one file
+    RunKind.TEMPLATE_CHECK.value: 15.0,
+    RunKind.REPORT.value: 60.0,
 }
 """Wall-time estimate per run kind (seconds, capped at the run's timeout): what a run is
 charged against vCPU-second quotas until its attempts are metered into the cost ledger."""
@@ -667,6 +671,24 @@ class Settings(BaseSettings):
         ge=30,
         le=3600,
         description="Wall-clock limit of an upload inspect run (M4; it reads only metadata)",
+    )
+    template_check_timeout_s: int = Field(
+        120, ge=30, le=3600, description="Wall-clock limit of a report template check run"
+    )
+    report_timeout_s: int = Field(
+        600, ge=30, le=3600, description="Wall-clock limit of a report export run"
+    )
+    report_template_max_bytes: int = Field(
+        20 * 1024 * 1024, ge=1024, description="Largest report template file a member may upload"
+    )
+    report_templates_per_project: int = Field(
+        20, ge=1, le=1000, description="Most uploaded report templates in one project"
+    )
+    report_exports_per_user_per_day: int = Field(
+        30, ge=1, description="Report exports one member may start in 24 hours (429 beyond)"
+    )
+    report_export_ttl_days: int = Field(
+        30, ge=1, le=3650, description="Days an exported report file is kept"
     )
     render_plotly_enabled: bool = Field(
         False,

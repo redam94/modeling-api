@@ -84,6 +84,8 @@ export const SIGNED_IN_ONLY: RegExp[] = [
   /\/src\/features\/notifications\//,
   /\/src\/features\/models\/terms\.ts$/,
   /\/src\/components\/glossary-term\.tsx$/,
+  // v0.23: report export and report templates.
+  /\/src\/features\/reports\//,
 ];
 
 /**

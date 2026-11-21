@@ -204,6 +204,57 @@ are the request and result of
 
 ![A budget plan: the allocation, the expected result and the efficient frontier](../assets/screenshots/explorer-optimize.png){ .mapi-shot }
 
+### Export a report <span class="mapi-badge">v0.23</span> { #export-a-report }
+
+You can export the results of a model version as a report file: a PowerPoint file (`.pptx`)
+or a PDF file. All members of the project can export, viewers too.
+
+1. Open the page of the model version, or open its Model Explorer.
+2. Click **Export report**.
+3. Select the format: PowerPoint or PDF.
+4. Select a template.
+5. Start the export and wait until the file is ready.
+6. Download the file.
+
+The report holds these pages, in this sequence:
+
+| Page | What it holds |
+|---|---|
+| Cover | The title, the model, the data and the date |
+| Headline | The result of the scorecard as one plain sentence |
+| Key numbers | A maximum of six metrics |
+| Checks | The checks of the scorecard, by category |
+| Charts | One chart on each page, with its title and its caption |
+| Method notes | How the platform made the model |
+| Caveats | The checks that need attention, and each chart that is a note |
+| Closing | A closing line |
+
+These rules apply:
+
+- **Templates.** The built-in templates **Light** and **Midnight** make PowerPoint reports
+  and PDF reports. A PowerPoint template that your team uploaded makes only PowerPoint
+  reports. An uploaded PDF template makes only PDF reports.
+  [Make a report template](report-templates.md) tells how to make and upload a template.
+- **Interactive charts.** The platform draws the Vega-Lite charts itself. Your browser draws
+  each interactive chart, and the web app puts it in the report as a picture.
+- **A chart that cannot be drawn.** The chart becomes a note on its page. The note gives
+  the title, the caption and the reason. The Caveats page lists each of these charts. The
+  report never drops a chart silently.
+- **More than 24 charts.** A report holds a maximum of 24 charts. The Caveats page lists
+  the charts that are not in the report.
+- **The limit for a day.** Each user can start 30 exports in 24 hours. If you export the
+  same report again, you get the stored file, and this does not count.
+- **How long the file stays.** The platform keeps an exported file for 30 days. After that
+  time, export the report again.
+- **Who sees it.** A share link or a client portal cannot export a report.
+
+A program exports with `POST /v1/models/{model_id}/versions/{version}/reports` and then
+downloads the file from `GET /v1/reports/{report_id}/download`. A program has no browser.
+Thus each interactive chart becomes a note, unless the program sends a PNG picture of the
+chart in `images`. In the Python client, `client.reports.export(...)` starts the export and
+waits, and `client.reports.download(...)` gets the file. See the
+[HTTP API reference](../reference/http-api.md#v023).
+
 ## From Python and the command line
 
 ```python

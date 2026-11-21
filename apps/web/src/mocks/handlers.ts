@@ -29,6 +29,7 @@ import { createLibraryHandlers, createLibraryState, mockCatalog, seedSampleLibra
 import { createMediaHandlers, createMediaState } from "./media";
 import { createOnboardingHandlers, createOnboardingState, restoreSampleProjects } from "./onboarding";
 import { createPluginAuthHandlers, createPluginHandlers, createPluginsState, withUploadedEntries } from "./plugins";
+import { createReportHandlers, createReportsState } from "./reports";
 import { createShapeHandlers, SHAPE_RUNS } from "./score-shapes";
 import { createTenancyHandlers, createTenancyState } from "./tenancy";
 import { advanceTracking, createTrackingHandlers, createTrackingState } from "./tracking";
@@ -77,6 +78,8 @@ interface MockState {
   plugins: ReturnType<typeof createPluginsState>;
   /** v0.20: dashboard chat settings, budgets, kept conversations and read tokens (mocks/chat.ts). */
   chat: ReturnType<typeof createChatState>;
+  /** v0.23: report templates and report exports (mocks/reports.ts). */
+  reports: ReturnType<typeof createReportsState>;
   runs: Map<string, Run>;
   revisions: SpecRevision[];
   artifacts: Map<string, { bytes: Uint8Array; type: string }>;
@@ -120,6 +123,7 @@ export function createState(): MockState {
     onboarding,
     plugins: createPluginsState(),
     chat: createChatState(),
+    reports: createReportsState(),
     runs: new Map([...fx.runs, ...SHAPE_RUNS, dlRun].map((r) => [r.id, structuredClone(r)])),
     revisions: [fx.specRevision1, fx.specRevision].map((r) => structuredClone(r)),
     versions: [structuredClone(fx.datasetVersion)],
@@ -240,6 +244,8 @@ export function createHandlers(state: MockState = createState()): HttpHandler[] 
       session: sampleSession,
     }),
     ...createLibraryHandlers(state.library),
+    // v0.23: report templates (upload, check, sample) and report export, before the model routes.
+    ...createReportHandlers(state.reports, { plots: () => fx.plotItems, modelName: (id) => (id === fx.MODEL_ID ? fx.model.name : null) }),
     // v0.19: uploaded code (claim, upload, checks, review, yank, tenant settings).
     ...createPluginHandlers(state.plugins),
     // v0.10: score results by output shape (grid summary table, classifier, areal output).

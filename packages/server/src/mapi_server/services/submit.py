@@ -208,7 +208,16 @@ async def _accept(
     return run
 
 
-_NO_OVERLAY_KINDS: Final = frozenset({RunKind.INGEST, RunKind.INSPECT, RunKind.DESCRIBE})
+_NO_OVERLAY_KINDS: Final = frozenset(
+    {
+        RunKind.INGEST,
+        RunKind.INSPECT,
+        RunKind.DESCRIBE,
+        # v0.23: a template is read as data and a report is drawn from stored documents
+        RunKind.TEMPLATE_CHECK,
+        RunKind.REPORT,
+    }
+)
 """Kinds that never run plugin code (v0.19, D9): an overlay pin on them is refused."""
 
 
@@ -848,6 +857,18 @@ async def _refuse_orchestrated_retry(session: AsyncSession, old: m.Run) -> None:
         raise Conflict(
             "inspect runs are not retried one by one: inspect the upload again "
             f"(POST /v1/datasets/{old.dataset_id or '{dataset_id}'}/uploads/{upload}/inspect)"
+        )
+    if kind is RunKind.TEMPLATE_CHECK:
+        # v0.23: the template records its check run; a second check would write a second copy
+        raise Conflict(
+            "template_check runs are not retried one by one: upload the report template "
+            "again (POST /v1/report-templates/uploads)"
+        )
+    if kind is RunKind.REPORT:
+        # v0.23: the export records its run and its request; ask for the export again
+        raise Conflict(
+            "report runs are not retried one by one: export the report again "
+            "(POST /v1/models/{model_id}/versions/{version}/reports)"
         )
     if kind in (RunKind.PLUGIN_INSPECT, RunKind.PLUGIN_DESCRIBE):
         # v0.19: the pipeline queues these for the uploader (and the rekit sweep queues a

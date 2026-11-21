@@ -18,6 +18,7 @@ from mapi_spec.chat import ChatRequest
 from mapi_spec.dashboards import ShareSessionCreate
 from mapi_spec.errors import MapiError, Problem
 from mapi_spec.onboarding import MAX_ONBOARDING_PATCH_BYTES
+from mapi_spec.reports import REPORT_EXPORT_BODY_MAX_BYTES
 from mapi_spec.run import (
     CheckpointPayload,
     CompletePayload,
@@ -60,6 +61,7 @@ from mapi_server.api import (
     plots,
     plugins,
     prior_translations,
+    reports,
     run_views,
     runs,
     samples,
@@ -105,6 +107,7 @@ from mapi_server.storage import build_object_store
 __all__ = [
     "EVENT_PAYLOAD_MODELS",
     "V020_BODY_LIMITS",
+    "V023_BODY_LIMITS",
     "build_context",
     "build_oidc",
     "check_route_access",
@@ -182,6 +185,14 @@ V019_BODY_LIMITS: tuple[tuple[tuple[str, ...], int, tuple[str, ...]], ...] = (
     ),
 )
 """JSON body caps of the v0.19 routes (plan I-5: 8 KiB), with the methods they cover."""
+
+V023_BODY_LIMITS: tuple[tuple[tuple[str, ...], int, tuple[str, ...]], ...] = (
+    # template tickets and completions: a name, a format, a size and four margins
+    (reports.TEMPLATE_BODY_PATHS, reports.TEMPLATE_BODY_MAX_BYTES, ("POST",)),
+    # an export: the chart pictures the web app attaches, as base64
+    (reports.REPORT_BODY_PATHS, REPORT_EXPORT_BODY_MAX_BYTES, ("POST",)),
+)
+"""JSON body caps of the v0.23 routes, with the methods they cover."""
 
 _DASHBOARD = r"/v1/dashboards/[^/]+"
 V020_BODY_LIMITS: tuple[tuple[tuple[str, ...], int, tuple[str, ...]], ...] = (
@@ -473,7 +484,14 @@ def create_app(
             # (If-Match: draft_etag); without it the browser preflight fails
             "If-Match",
         ],
-        expose_headers=["Preference-Applied", "Location", "Retry-After", CSRF_HEADER],
+        expose_headers=[
+            "Preference-Applied",
+            "Location",
+            "Retry-After",
+            CSRF_HEADER,
+            # v0.23: the file name of a downloaded report or sample report
+            "Content-Disposition",
+        ],
     )
     # endpoint score calls carry inline XrJSON: cap and depth-check them before parsing
     app.add_middleware(
@@ -506,6 +524,9 @@ def create_app(
         app.add_middleware(JsonBodyLimit, paths=paths, max_bytes=max_bytes, methods=methods)
     # v0.20: chat turns, chat settings, read tokens and MCP messages
     for paths, max_bytes, methods in V020_BODY_LIMITS:
+        app.add_middleware(JsonBodyLimit, paths=paths, max_bytes=max_bytes, methods=methods)
+    # v0.23: report templates (small control bodies) and report exports (attached pictures)
+    for paths, max_bytes, methods in V023_BODY_LIMITS:
         app.add_middleware(JsonBodyLimit, paths=paths, max_bytes=max_bytes, methods=methods)
     # Public embed views: no credentials, readable cross-origin by the plot sandbox only
     # (outside the app's CORS policy, which is the web origin's, with credentials).
@@ -575,6 +596,10 @@ def create_app(
         shared_chat.router,
         dashboard_read_tokens.router,
         mcp.router,
+        # v0.23 report templates and report export
+        reports.router,
+        reports.models_router,
+        reports.reports_router,
         internal.router,
         *trust.ROUTERS,
     ):

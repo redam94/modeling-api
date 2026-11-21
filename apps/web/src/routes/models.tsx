@@ -17,6 +17,7 @@ import { ValidationStatusBadge } from "@/features/explore/governance-panel";
 import { DiagnosticsTable, PreprocessViewer, ProvenancePanel, ScorecardView, TreeBrowser } from "@/features/models/inspect";
 import { PlotGallery } from "@/features/plots/plot-gallery";
 import { useRecordRecent } from "@/features/search/use-record-recent";
+import { ExportReportButton } from "@/features/reports/export-button";
 import { formatNumber, relativeTime, shortId } from "@/lib/format";
 
 const modelColumns: ColumnDef<Model, unknown>[] = [
@@ -236,6 +237,8 @@ export function ModelVersionPage() {
                 <ShieldCheck /> Validation
               </Link>
             </Button>
+            {/* v0.23: a PowerPoint or PDF report of this version. */}
+            <ExportReportButton modelId={modelId} version={v} />
             <Button asChild>
               <Link to="/score" search={{ model: modelId, version: v }}>
                 <Gauge /> Score

@@ -72,6 +72,7 @@ Each guide does one task from start to end.
 - [**Track metrics, params and tags** Log metrics, params, tags and images in each run.](tracking.md)
 - [**Compare runs and use experiments** Find runs, compare them side by side and group them.](run-comparison.md)
 - [**Explore a model** See what a fitted model learned and how well it works.](model-explorer.md)
+- [**Make a report template** Make a PowerPoint or PDF template for your reports, upload it and read the check result.](report-templates.md)
 
 </div>
 

@@ -237,6 +237,14 @@ from mapi_spec.plugins import (
     VerifiedUploader,
 )
 from mapi_spec.quotas import QuotaLimitStatus, QuotaPolicy, QuotaPolicyUpsert
+from mapi_spec.reports import (
+    ReportExport,
+    ReportExportRequest,
+    ReportTemplate,
+    ReportTemplateCreate,
+    ReportTemplateUploadRequest,
+    ReportTemplateUploadTicket,
+)
 from mapi_spec.resources import ResourceClass
 from mapi_spec.run import BundleManifest, ChainProgress, FailureClass, RunnerPhase, RunState
 from mapi_spec.samples import SampleInfo
@@ -391,6 +399,7 @@ __all__ = [
     "V018_ENDPOINTS",
     "V019_ENDPOINTS",
     "V020_ENDPOINTS",
+    "V023_ENDPOINTS",
     "V03_ENDPOINTS",
     "V04_ENDPOINTS",
     "About",
@@ -582,6 +591,12 @@ __all__ = [
     "ReadoutHeader",
     "ReadoutList",
     "RefitRequestDecision",
+    "ReportExport",
+    "ReportExportRequest",
+    "ReportTemplate",
+    "ReportTemplateCreate",
+    "ReportTemplateUploadRequest",
+    "ReportTemplateUploadTicket",
     "RoleSuggestions",
     "RouteAccess",
     "RouteScope",
@@ -5361,6 +5376,72 @@ V020_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
 """The v0.20 endpoint table (dashboard chat, chat settings and kept conversations, dashboard
 read tokens and the MCP endpoint; part of :data:`ENDPOINTS`)."""
 
+# ==================================================================================== v0.23 table
+# DTOs: mapi_spec.reports (ReportTemplate, ReportExportRequest, ReportExport, ...), re-exported
+# here. Report templates are user-made things of a project, as library items are: a viewer
+# reads them and an editor uploads and deletes them. Any project member may export the report
+# of a model version that they can read. No route here is open to a client user, a share
+# link or a dashboard read token.
+
+_RTP = "/v1/report-templates"
+_RPT = "/v1/reports/{report_id}"
+
+V023_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
+    EndpointDecl(
+        "POST", _RTP + "/uploads", "create_report_template_upload",
+        "Get a signed PUT for one template file (.pptx or .pdf, at most 20 MiB; at most 20 "
+        "templates in a project)", "ReportTemplateUploadTicket", 201,
+        request="ReportTemplateUploadRequest",
+        errors=(*_BODY, _E.PAYLOAD_TOO_LARGE, _E.QUOTA_EXCEEDED), headers=_PH,
+    ),
+    EndpointDecl(
+        "POST", _RTP, "create_report_template",
+        "The file is uploaded: start its check in the sandbox (202, state checking)",
+        "ReportTemplate", 202, request="ReportTemplateCreate",
+        errors=(*_BODY, *_NF, _E.CONFLICT, _E.PAYLOAD_TOO_LARGE, _E.QUOTA_EXCEEDED),
+        headers=(*_PH, IDEMPOTENCY_KEY_HEADER),
+    ),
+    EndpointDecl(
+        "GET", _RTP, "list_report_templates",
+        "The built-in templates and the templates of the project, newest first",
+        "list[ReportTemplate]", 200, headers=_PH,
+    ),
+    EndpointDecl(
+        "GET", _RTP + "/{template_id}", "get_report_template",
+        "One template with the result of its check (the problems of a refused file, in "
+        "plain words)", "ReportTemplate", 200, errors=_NF, headers=_PH,
+    ),
+    EndpointDecl(
+        "DELETE", _RTP + "/{template_id}", "delete_report_template",
+        "Delete an uploaded template and its files (reports made with it stay)", None, 204,
+        errors=(*_NF, _E.CONFLICT), headers=_PH,
+    ),
+    EndpointDecl(
+        "GET", _RTP + "/{template_id}/preview", "preview_report_template",
+        "The sample report made with a ready template, as a file (the layouts found are in "
+        "the template's inspection)", None, 200, errors=(*_NF, _E.CONFLICT), headers=_PH,
+    ),
+    EndpointDecl(
+        "POST", _MV + "/reports", "create_model_report",
+        "Export the report of a model version as a PowerPoint or PDF file (Prefer: wait=N "
+        "-> 200 if ready, else 202; an identical request returns the stored export)",
+        "ReportExport", 200, request="ReportExportRequest",
+        errors=(*_BODY, *_NF, _E.CONFLICT, _E.PAYLOAD_TOO_LARGE, _E.QUOTA_EXCEEDED),
+        headers=(*_PH, PREFER_HEADER, IDEMPOTENCY_KEY_HEADER),
+    ),
+    EndpointDecl(
+        "GET", _RPT, "get_report", "An export and, once it is ready, what is in the file",
+        "ReportExport", 200, errors=_NF, headers=_PH,
+    ),
+    EndpointDecl(
+        "GET", _RPT + "/download", "download_report",
+        "The exported file (until it expires, 30 days after the export)", None, 200,
+        errors=(*_NF, _E.CONFLICT), headers=_PH,
+    ),
+)  # fmt: skip
+"""The v0.23 endpoint table (report templates and report export; part of :data:`ENDPOINTS`).
+The two file routes answer with the file itself, never with a link to storage."""
+
 V04_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = V03_ENDPOINTS + M3_ENDPOINTS
 """Every endpoint of the v0.4 API (M1 + M2 + M3)."""
 
@@ -5376,9 +5457,10 @@ ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
     + V018_ENDPOINTS
     + V019_ENDPOINTS
     + V020_ENDPOINTS
+    + V023_ENDPOINTS
 )
 """Every endpoint of the API (M1 + M2 + M3 + M3.5 + M4 + v0.11 + v0.14 + v0.15 + v0.16 +
-v0.17 + v0.18 + v0.19 + v0.20); the server serves every row."""
+v0.17 + v0.18 + v0.19 + v0.20 + v0.23); the server serves every row."""
 
 ALL_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = ENDPOINTS
 """Every endpoint of the contract (an alias of :data:`ENDPOINTS`, kept for the components
@@ -5687,6 +5769,25 @@ _V019_ACCESS: Final[dict[str, RouteAccess]] = {
 (:data:`CLIENT_OPERATIONS` is unchanged); tokens never approve, reject, yank or change the
 settings (:data:`~mapi_spec.tokens.TOKEN_NEVER`)."""
 
+_V023_ACCESS: Final[dict[str, RouteAccess]] = {
+    "create_report_template_upload": _p(_RK.LIBRARY, _AC.CREATE),
+    "create_report_template": _p(_RK.LIBRARY, _AC.CREATE),
+    "list_report_templates": _p(_RK.LIBRARY, _AC.READ),
+    "get_report_template": _p(_RK.LIBRARY, _AC.READ),
+    "delete_report_template": _p(_RK.LIBRARY, _AC.DELETE),
+    "preview_report_template": _p(_RK.LIBRARY, _AC.READ),
+    # an export reads a model version the caller can read; a daily limit for each user and
+    # the reuse of an identical export bound what a viewer can spend
+    "create_model_report": _p(_RK.MODEL, _AC.READ),
+    "get_report": _p(_RK.MODEL, _AC.READ),
+    "download_report": _p(_RK.MODEL, _AC.READ),
+}
+"""Access rules of :data:`V023_ENDPOINTS` (decision D4). A template is a user-made thing of
+a project, as a library item is: a viewer reads it, an editor uploads and deletes it. Any
+project member (viewer and up) may export, read and download the report of a model version.
+Clients reach none of them (:data:`CLIENT_OPERATIONS` is unchanged), and no share link or
+dashboard read token does."""
+
 _V020_ACCESS: Final[dict[str, RouteAccess]] = {
     # a chat turn reads what the caller could read by clicking: clients too (with a grant)
     "get_dashboard_chat": _dash(_AC.READ),
@@ -5878,6 +5979,8 @@ ROUTE_ACCESS: Final[dict[str, RouteAccess]] = {
     **_V019_ACCESS,
     # v0.20 dashboard chat, read tokens and MCP
     **_V020_ACCESS,
+    # v0.23 report templates and report export
+    **_V023_ACCESS,
 }
 """Tenant/project scoping and the permission checked for every operation in
 :data:`ALL_ENDPOINTS` (keyed by ``operation_id``; M3.5 rows from :data:`_M35_ACCESS`).

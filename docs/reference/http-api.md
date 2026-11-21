@@ -1528,6 +1528,95 @@ curl -s "$MAPI/v1/dashboards:presets?model_id=$MODEL&version=3" \
   -H "Authorization: Bearer $MAPI_TOKEN" -H "X-Mapi-Project: growth"
 ```
 
+## Report templates and report export <span class="mapi-badge">v0.23</span> { #v023 }
+
+v0.23 adds the export of the results of a model version as a report: a PowerPoint file
+(`.pptx`) or a PDF file. A report uses a built-in template (`light`, `midnight`) or a
+template that a project member uploaded. [Make a report template](../guides/report-templates.md)
+tells how to make a template and what the check refuses.
+[Export a report](../guides/model-explorer.md#export-a-report) tells what a report holds.
+
+The contracts are in `mapi_spec.reports`. `mapi_spec.api.V023_ENDPOINTS` lists the routes
+below.
+
+### Endpoints { #v023-endpoints }
+
+The routes need the `X-Mapi-Project` header. These access rules apply:
+
+| Routes | Access | Lowest project role |
+|---|---|---|
+| List the templates, read one template, get the sample report | `library` `read` | viewer |
+| Get an upload ticket, start the check | `library` `create` | editor |
+| Delete a template | `library` `delete` | editor |
+| Export a report, read an export, download the file | `model` `read` | viewer |
+
+`CLIENT_OPERATIONS` has none of these routes. A client user, a share link and a dashboard
+read token cannot use them.
+
+| Endpoint | Purpose | Request | Response | Success | Errors |
+|---|---|---|---|---|---|
+| `POST /v1/report-templates/uploads` | Get a signed PUT for one template file (.pptx or .pdf, at most 20 MiB; at most 20 templates in a project) | `ReportTemplateUploadRequest` | `ReportTemplateUploadTicket` | 201 | `SCHEMA_INVALID`, `PAYLOAD_TOO_LARGE`, `QUOTA_EXCEEDED` |
+| `POST /v1/report-templates` | The file is uploaded: start its check in the sandbox (202, state checking) | `ReportTemplateCreate` | `ReportTemplate` | 202 | `SCHEMA_INVALID`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `QUOTA_EXCEEDED` |
+| `GET /v1/report-templates` | The built-in templates and the templates of the project, newest first | — | list of `ReportTemplate` | 200 | — |
+| `GET /v1/report-templates/{template_id}` | One template with the result of its check (the problems of a refused file, in plain words) | — | `ReportTemplate` | 200 | `NOT_FOUND` |
+| `DELETE /v1/report-templates/{template_id}` | Delete an uploaded template and its files (reports made with it stay) | — | — | 204 | `NOT_FOUND`, `CONFLICT` |
+| `GET /v1/report-templates/{template_id}/preview` | The sample report made with a ready template, as a file (the layouts found are in the template's inspection) | — | the file (`.pptx` or `.pdf`) | 200 | `NOT_FOUND`, `CONFLICT` |
+| `POST /v1/models/{model_id}/versions/{version}/reports` | Export the report of a model version as a PowerPoint or PDF file (Prefer: wait=N -> 200 if ready, else 202; an identical request returns the stored export) | `ReportExportRequest` | `ReportExport` | 200 | `SCHEMA_INVALID`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `QUOTA_EXCEEDED` |
+| `GET /v1/reports/{report_id}` | An export and, once it is ready, what is in the file | — | `ReportExport` | 200 | `NOT_FOUND` |
+| `GET /v1/reports/{report_id}/download` | The exported file (until it expires, 30 days after the export) | — | the file (`.pptx` or `.pdf`) | 200 | `NOT_FOUND`, `CONFLICT` |
+
+These rules apply to the routes:
+
+- **Upload.** `create_report_template_upload` answers with a signed `PUT` address
+  (`upload.url`). Send the file to that address with each header of `upload.headers`. The
+  file does not go through the API. Then `create_report_template` starts the check.
+- **Check.** The `template_check` run opens the file in the sandbox. Read the template
+  until `state` is `ready`, `refused` or `failed`. A refused template has its problems in
+  `inspection.problems`. Each problem has a `code` and a plain `message`.
+- **Template ids.** A built-in template has its name as its id (`light`, `midnight`). An
+  uploaded template has an `rtp_...` id. A built-in template has no sample report, and you
+  cannot delete it (`409 CONFLICT`).
+- **Export.** `create_model_report` accepts `Idempotency-Key` and `Prefer: wait=N` (a
+  maximum of 60). It answers `200` when the export is ready or failed, and `202` while the
+  export runs. Then poll `GET /v1/reports/{report_id}` until `state` is not `running`.
+- **Reuse.** An identical request of the project returns the stored export (`reused` is
+  `true`) and starts no run.
+- **Files.** `preview_report_template` and `download_report` answer with the bytes of the
+  file and a `Content-Disposition` header. They do not answer with a link to storage.
+- **Limits.** A template file has a maximum of 20 MiB (`413 PAYLOAD_TOO_LARGE`). A project
+  has a maximum of 20 templates, and a user can start 30 exports in 24 hours
+  (`429 QUOTA_EXCEEDED`). The platform keeps an exported file for 30 days. After that time,
+  `download_report` answers `409 CONFLICT`.
+
+### The DTOs { #v023-dtos }
+
+All of these are in `mapi_spec.reports`.
+
+- `ReportTemplateUploadRequest` (`name`, `format`: `pptx` or `pdf`, `size_bytes`, `pdf`:
+  `PdfOptions` with `margins` in percent and `text_tone`) and `ReportTemplateUploadTicket`
+  (`template_id`, `upload`, `expires_at`).
+- `ReportTemplateCreate` (`template_id`).
+- `ReportTemplate` (`id`, `name`, `builtin`, `formats`, `state`: `uploading`, `checking`,
+  `ready`, `refused` or `failed`, `pdf`, `size_bytes`, `check_run_id`, `inspection`,
+  `has_sample`, `created_by`, `created_at`).
+- `TemplateInspection` (`ok`, `layouts`: `TemplateLayout` with `role`, `layout`, `found_by`
+  and `placeholders`; `warnings`: `TemplateWarning`; `problems`: `TemplateProblem` with
+  `code`, `message`, `path` and `detail`).
+- `ReportExportRequest` (`format`, `template`: `{"kind": "builtin", "name": ...}` or
+  `{"kind": "uploaded", "template_id": ...}`, `images`: `ReportChartImage` with `plot_id`
+  and `png_base64`).
+- `ReportExport` (`id`, `state`: `running`, `ready`, `failed` or `expired`, `format`,
+  `template`, `model_id`, `model_name`, `version`, `run_id`, `reused`, `filename`, `pages`,
+  `size_bytes`, `charts`: `ReportChartOutcome` with `drawn`, `reason` and `message`;
+  `charts_left_out`, `problem`, `created_at`, `expires_at`).
+
+```bash
+curl -s -X POST "$MAPI/v1/models/$MODEL/versions/3/reports" \
+  -H "Authorization: Bearer $MAPI_TOKEN" -H "X-Mapi-Project: growth" \
+  -H "Content-Type: application/json" -H "Prefer: wait=30" \
+  -d '{"format": "pdf", "template": {"kind": "builtin", "name": "light"}}'
+```
+
 ## DTO index
 
 All of these models are in `mapi_spec.api`, unless the table gives a different module. Each
@@ -1562,3 +1651,4 @@ model has a schema in the OpenAPI document and in `export_schemas()` as `api-<Na
 | Image collections (v0.15) | `BlobQuery`, `BlobMissing`, `CollectionSource`, `CollectionOptions`, `CollectionInfo`, `PackInfo`, `ClassCount`, `CollectionRead` (`mapi_spec.collection`), `WeightsOptions` (`mapi_spec.ingest`) |
 | Client dashboards (v0.16) | `DashboardSpec`, `DashboardSource`, `KpiDef`, `ChannelDef`, `WhatIfInputs`, `ActualsInputs`, `RefreshPolicy`, `DashboardLimits`, `DashboardCreate`, `DashboardDraftUpdate`, `DashboardValidation`, `Dashboard`, `DashboardSummary`, `DashboardRevision`, `ClientDashboard`, `EffectiveInputs`, `ReadoutHeader`, `Readout`, `ReadoutList`, `ReadoutSnapshot`, `KpiValue`, `ChannelReadout`, `Series`, `SeriesPoint`, `ActualsAccuracy`, `DashboardGrid`, `WhatIfRequest`, `WhatIfResult`, `ScenarioSave`, `ActualsTemplate`, `ActualsSubmit`, `DashboardGrant`, `DashboardShareCreate`, `DashboardShare`, `DashboardShareCreated`, `ShareSessionCreate`, `ShareSession`, `DashboardRefitRequest`, `RefitRequestDecision` (`mapi_spec.dashboards`), `ToolDecl` and the tool DTOs (`mapi_spec.dashboard_tools`) |
 | Explorers and optimisation (v0.5) | `DataExploreRequest`, `ModelExploreRequest`, `ModelCompareRequest` (`mapi_spec.explore`), `Exploration`, `ExplorerIndex` (`mapi_spec.views`), `OptimizeRequest`, `OptimizeResult` (`mapi_spec.optimize`), `Optimization` |
+| Report templates and report export (v0.23) | `ReportTemplateUploadRequest`, `ReportTemplateUploadTicket`, `ReportTemplateCreate`, `ReportTemplate`, `TemplateInspection`, `TemplateLayout`, `TemplateWarning`, `TemplateProblem`, `PdfOptions`, `PdfMargins`, `ReportExportRequest`, `ReportChartImage`, `ReportExport`, `ReportChartOutcome` (`mapi_spec.reports`) |

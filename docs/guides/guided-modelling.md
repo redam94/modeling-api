@@ -387,3 +387,33 @@ precise, also when the totals are uncertain.
 
 The two views exist only for models with outputs that are posterior draws. The platform cannot
 add other representations across geos.
+
+## Export a report <span class="mapi-badge">v0.23</span> { #export-a-report }
+
+You can give the results of a Guided analysis to other persons as a file. On the Results
+step, click **Export report**. Then select PowerPoint or PDF, and select a template.
+
+The report holds these pages, in this sequence:
+
+1. A cover.
+2. The headline: the result of the scorecard as one plain sentence.
+3. The key numbers.
+4. The checks of the scorecard.
+5. One chart on each page.
+6. The method notes.
+7. The caveats.
+8. A closing page.
+
+These rules apply:
+
+- **Templates.** **Light** and **Midnight** come with the platform. Your team can also
+  upload its own templates. See [Make a report template](report-templates.md).
+- **Interactive charts.** Your browser draws each interactive chart, and the web app puts
+  it in the report as a picture.
+- **A chart that cannot be drawn.** The chart becomes a note that gives the reason. The
+  Caveats page lists each of these charts. The report never drops a chart silently.
+- **Limits.** Each user can start 30 exports in 24 hours. The platform keeps an exported
+  file for 30 days.
+
+[Export a report](model-explorer.md#export-a-report) in the Model Explorer guide gives the
+full rules and the API call.
