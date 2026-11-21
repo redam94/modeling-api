@@ -12,7 +12,7 @@ import { amount, band, etaText, holdoutFraction, multiplierText, phaseSlot, sign
 import { fanPlot, distributionPlot } from "./plots";
 import { beliefProblems, beliefsKey, coverageSentence, formFromCalibration, newLiftRow, toBusinessPriors, toLiftTests, withCalibration, withMode } from "./priors";
 import { columnKind, detectFrequency, detectMeridian, detectMff, profileTable, profilesFromNames, seriesFor, tableFromText, tableProblems } from "./profile";
-import { advancedChanges, datasetNameFor, datasetNameOf, datasetVersionOf, defaultSessionName, guidedTemplateOf, hasExplore, loadLocalDraft, priorsSections, saveLocalDraft, slugify, stepsFor, timeDimOf, valueAt, wideVarOf } from "./session";
+import { advancedChanges, datasetNameFor, datasetNameOf, datasetVersionOf, datasetWideOf, defaultSessionName, guidedTemplateOf, hasExplore, loadLocalDraft, priorsSections, saveLocalDraft, slugify, stepsFor, timeDimOf, valueAt, wideVarOf } from "./session";
 import type { GuidedTemplate } from "./types";
 import { parseCounterfactualView, parseForecastView } from "./views";
 
@@ -150,6 +150,13 @@ describe("a dataset that is already stored (v0.23; mock stand-ins of the stored 
     expect(datasetNameFor(d.spec, "vars", wide.variable)).toBe("media");
     expect(datasetNameFor(first.spec, "dims", wide.dim)).toBe("channel"); // an upload: the template's own name
     expect(datasetNameFor(null, "dims", "channel")).toBe("channel");
+    // the two together: what the steps after "Your data" use
+    expect(datasetWideOf(tpl("geo_mmm"), d.spec)).toEqual({ variable: "media", dim: "media_channel", question: "spend" });
+    expect(datasetWideOf(tpl("geo_mmm"), first.spec)).toEqual(wide);
+    // a template that binds neither name (prices by product): the binding a stored draft adds
+    expect(datasetWideOf(tpl("customer_choice"), { data: { bind: { dims: { product: "sku" }, vars: { price: "shelf_price" } } } })).toEqual({ variable: "shelf_price", dim: "sku", question: "prices" });
+    expect(datasetWideOf(tpl("customer_choice"), { data: { bind: { dims: { hh: "household" }, vars: { y: "bought" } } } })).toEqual({ variable: "price", dim: "product", question: "prices" });
+    expect(datasetWideOf(tpl("weekly_forecast"), d.spec)).toBeNull();
     // and the version the user picked
     expect(datasetVersionOf(d.spec as Record<string, unknown>)).toBe(3);
     expect(datasetVersionOf(first.spec as Record<string, unknown>)).toBeNull(); // @latest

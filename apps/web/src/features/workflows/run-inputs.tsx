@@ -7,6 +7,7 @@
 import { useId } from "react";
 
 import { useDatasets, useDatasetVersions } from "@/api/queries";
+import type { Dataset } from "@/api/types";
 import { Field, Input, NativeSelect } from "@/components/ui/primitives";
 import { SchemaForm, type JsonObject, type SchemaNode } from "@/features/forms/json-schema-form";
 
@@ -58,18 +59,38 @@ export function parseDatasetRef(ref: string): { base: string; version: number | 
   return { base: m[1] ?? "", version: m[3] ? Number(m[3]) : "latest" };
 }
 
-export function DatasetRefPicker({ value, onChange, label = "Dataset", required = true, hint }: { value: string; onChange: (v: string) => void; label?: string; required?: boolean; hint?: string }) {
+/**
+ * A dataset of the project and one of its versions. `filter` (optional) leaves datasets out of
+ * the list, for a caller that can use only some of them (Guided mode: tables, not trees or image
+ * collections); without it every dataset is offered.
+ */
+export function DatasetRefPicker({
+  value,
+  onChange,
+  label = "Dataset",
+  required = true,
+  hint,
+  filter,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  label?: string;
+  required?: boolean;
+  hint?: string;
+  filter?: (dataset: Dataset) => boolean;
+}) {
   const id = useId();
   const datasets = useDatasets();
   const parsed = parseDatasetRef(value);
   const chosen = datasets.data?.items.find((d) => d.ref === parsed?.base);
   const versions = useDatasetVersions(chosen?.id);
+  const offered = (datasets.data?.items ?? []).filter((d) => !filter || filter(d));
   return (
     <div className="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <Field label={`${label}${required ? "" : " (optional)"}`} htmlFor={id} {...(hint ? { hint } : {})}>
         <NativeSelect id={id} value={parsed?.base ?? ""} onChange={(e) => onChange(e.target.value ? datasetRef(e.target.value, "latest") : "")}>
-          <option value="">{datasets.isPending ? "Loading datasets…" : datasets.data?.items.length ? "Choose a dataset" : "No datasets. Upload a dataset first."}</option>
-          {(datasets.data?.items ?? []).map((d) => (
+          <option value="">{datasets.isPending ? "Loading datasets…" : offered.length ? "Choose a dataset" : "No datasets. Upload a dataset first."}</option>
+          {offered.map((d) => (
             <option key={d.id} value={d.ref}>
               {d.name}
               {d.description ? ` – ${d.description}` : ""}

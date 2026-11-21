@@ -247,6 +247,18 @@ export function datasetNameFor(document: unknown, kind: "dims" | "vars", name: s
   return typeof v === "string" && v ? v : name;
 }
 
+/**
+ * `wideVarOf` in the dataset's own names: the spend (or price) variable and its channel (or
+ * product) dim as the dataset of this analysis calls them. Every step after "Your data" reads
+ * the dataset with these: its schema, its summary and coordinates, and the variable and dim of
+ * a score request's interventions (the server maps a dataset name to the model's; a template
+ * name that the dataset uses for something else would name the wrong variable).
+ */
+export function datasetWideOf(template: Pick<GuidedTemplate, "questions">, document: unknown): { variable: string; dim: string; question: string } | null {
+  const wide = wideVarOf(template);
+  return wide ? { variable: datasetNameFor(document, "vars", wide.variable), dim: datasetNameFor(document, "dims", wide.dim), question: wide.question } : null;
+}
+
 // ----------------------------------------------------------------------------- names
 
 /** A name that fits `mapi_spec._types.SLUG_RE` (lower-case letters, digits, `-`, `_`). */

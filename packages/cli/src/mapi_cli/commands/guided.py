@@ -4,6 +4,10 @@
 here; only the column summaries are sent) or a stored dataset version. ``draft`` turns
 answers into the ingest mapping and the ``ModelSpec`` (YAML) - nothing is stored, so the
 result can be reviewed and saved with ``mapi datasets upload`` and the spec commands.
+
+v0.23: a dataset version that is already stored can be used as it is. ``detect --dataset REF
+--stored`` answers in the dataset's own dims and variables, and ``draft --stored-dataset REF``
+drafts the ``ModelSpec`` on it: there is no upload and no ingest mapping.
 """
 
 from __future__ import annotations
@@ -135,15 +139,25 @@ def detect(
         Path | None,
         typer.Option("--columns", help="Column profiles (JSON list)", exists=True, dir_okay=False),
     ] = None,
+    stored: Annotated[
+        bool,
+        typer.Option(
+            "--stored",
+            help="With --dataset: answer in the dataset's own dims and variables, for "
+            "'draft --stored-dataset' (default: the columns of the file it was uploaded from)",
+        ),
+    ] = False,
 ) -> None:
     """Suggest which column answers each question of a template."""
     st = state(ctx)
     out = st.output
+    if stored and (dataset is None or csv is not None or columns is not None):
+        raise ValueError("--stored needs --dataset (a stored version), without --csv or --columns")
     cols = _columns(csv, columns)
     if (cols is None) == (dataset is None):
         raise ValueError("give a --csv (or --columns) file or a --dataset reference")
     with st.client() as api:
-        got = api.guided.detect_roles(template_id, dataset=dataset, columns=cols)
+        got = api.guided.detect_roles(template_id, dataset=dataset, columns=cols, stored=stored)
     if out.json_mode:
         out.emit_json(got)
     else:
@@ -170,7 +184,18 @@ def draft(
     ctx: typer.Context,
     template_id: Annotated[str, typer.Argument(help="Template id (geo_mmm, …)")],
     name: Annotated[str, typer.Option("--name", help="Name of the spec (and model)")],
-    dataset: Annotated[str, typer.Option("--dataset", help="Name the upload's dataset gets")],
+    dataset: Annotated[
+        str | None, typer.Option("--dataset", help="Name the upload's dataset gets")
+    ] = None,
+    stored_dataset: Annotated[
+        str | None,
+        typer.Option(
+            "--stored-dataset",
+            help="In place of --dataset: use a dataset version that is already stored, as it "
+            "is (dataset://project/name@vN). The answers name its dims and variables; there "
+            "is no upload and no ingest mapping",
+        ),
+    ] = None,
     answer: Annotated[
         list[str] | None,
         typer.Option("--answer", "-a", help="QUESTION=VALUE (repeatable; lists: a,b,c)"),
@@ -181,7 +206,10 @@ def draft(
     ] = None,
     csv: CsvOpt = None,
     detect_first: Annotated[
-        bool, typer.Option("--detect", help="Pre-fill answers from detection (needs --csv)")
+        bool,
+        typer.Option(
+            "--detect", help="Pre-fill answers from detection (needs --csv or --stored-dataset)"
+        ),
     ] = False,
     fmt: Annotated[str, typer.Option("--format", help="csv, parquet or mff")] = "csv",
     yaml_out: Annotated[
@@ -194,6 +222,27 @@ def draft(
     """Answers -> the ingest mapping and the ModelSpec YAML (nothing is stored)."""
     st = state(ctx)
     out = st.output
+    if (dataset is None) == (stored_dataset is None):
+        # a usage error (exit status 2), as a missing --dataset always was
+        raise typer.BadParameter(
+            "give --dataset (the name the upload's dataset gets) or --stored-dataset (a "
+            "dataset version that is already stored), not both"
+        )
+    if stored_dataset is not None:
+        # these describe an upload; a draft on a stored dataset has nothing to ingest
+        refused = [
+            flag
+            for flag, given in (
+                ("--csv", csv is not None),
+                ("--format", fmt != "csv"),
+                ("--mapping-out", mapping_out is not None),
+            )
+            if given
+        ]
+        if refused:
+            raise ValueError(
+                f"{', '.join(refused)} is for an upload: do not use it with --stored-dataset"
+            )
     answers: dict[str, JsonValue] = {}
     if answers_file is not None:
         doc = json.loads(answers_file.read_text(encoding="utf-8"))
@@ -202,29 +251,31 @@ def draft(
         answers.update(doc)
     explicit = dict(parse_answer(a) for a in answer or [])
     cols = profile_csv(csv) if csv is not None else None
-    if detect_first and cols is None:
-        raise ValueError("--detect needs --csv")
+    if detect_first and cols is None and stored_dataset is None:
+        raise ValueError("--detect needs --csv or --stored-dataset")
     with st.client() as api:
         if detect_first:
-            suggested = api.guided.detect_roles(template_id, columns=cols)
+            suggested = (
+                api.guided.detect_roles(template_id, dataset=stored_dataset, stored=True)
+                if stored_dataset is not None
+                else api.guided.detect_roles(template_id, columns=cols)
+            )
             for q in suggested.questions:
                 if q.answer is not None:
                     answers.setdefault(q.question_id, q.answer)
         answers.update(explicit)
-        fields: dict[str, Any] = {
-            "template_id": template_id,
-            "name": name,
-            "dataset": dataset,
-            "format": fmt,
-            "answers": answers,
-        }
+        fields: dict[str, Any] = {"template_id": template_id, "name": name, "answers": answers}
+        if stored_dataset is not None:
+            fields["stored_dataset"] = stored_dataset
+        else:
+            fields.update({"dataset": dataset, "format": fmt})
         if cols is not None:
             fields["columns"] = [c.model_dump(mode="json") for c in cols]
         got = api.guided.draft(**fields)
-    mapping = got.mapping.model_dump(mode="json", by_alias=True, exclude_none=True)
     if yaml_out is not None:
         yaml_out.write_text(got.yaml, encoding="utf-8")
-    if mapping_out is not None:
+    if mapping_out is not None and got.mapping is not None:
+        mapping = got.mapping.model_dump(mode="json", by_alias=True, exclude_none=True)
         mapping_out.write_text(json.dumps(mapping, indent=2) + "\n", encoding="utf-8")
     if out.json_mode:
         out.emit_json(got)
@@ -237,6 +288,8 @@ def draft(
         ]
     )
     out.issues(got.issues, title="Worth a second look")
+    if got.mapping is None:
+        out.info("nothing to ingest: the draft uses the stored dataset as it is")
     if yaml_out is None:
         typer.echo(strip_control(got.yaml))
     else:

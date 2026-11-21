@@ -13,7 +13,9 @@ import { setupServer } from "msw/node";
 import { parse } from "yaml";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { collectionDataset } from "@/mocks/collections";
 import { createHandlers } from "@/mocks/handlers";
+import { TREE } from "@/mocks/tree";
 import { renderApp } from "@/test/render-app";
 import { useUi } from "@/stores/ui";
 
@@ -140,6 +142,18 @@ describe("the data step", () => {
     const saved = parse((writes.find((s) => s.call === "POST /v1/specs")?.body as { yaml: string }).yaml) as { data: { dataset: string; bind: unknown } };
     expect(saved.data.dataset).toBe("dataset://default/eu_media_daily@latest");
     expect(saved.data.bind).toEqual({ dims: { geo: "market", channel: "channel", time: "date" }, vars: { y: "revenue_local", spend: "spend_local" } });
+  });
+
+  it("offers tables only: a tree or an image collection cannot answer the questions", async () => {
+    renderApp("/guided/new/geo_mmm");
+    await pickStored("eu_media_daily");
+    const picker = screen.getByLabelText("Which dataset?");
+    const names = () => within(picker).getAllByRole("option").map((o) => o.textContent ?? "");
+    // the versions of each dataset say what it holds; until they arrive a dataset stays listed
+    await waitFor(() => expect(names().some((n) => n.startsWith(TREE.dataset.name))).toBe(false), TIMEOUT);
+    await waitFor(() => expect(names().some((n) => n.startsWith(collectionDataset.name))).toBe(false), TIMEOUT);
+    expect(names().some((n) => n.startsWith("eu_media_daily"))).toBe(true);
+    expect((picker as HTMLSelectElement).value).toBe("dataset://default/eu_media_daily");
   });
 
   it("refuses a dataset that does not fit the template and names what is missing", async () => {

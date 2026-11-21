@@ -44,7 +44,7 @@ import {
   type LiftTestRow,
   type PriorsForm,
 } from "../priors";
-import { GUIDED_MESSAGE, priorsSections, valueAt, wideVarOf } from "../session";
+import { datasetWideOf, GUIDED_MESSAGE, priorsSections, valueAt } from "../session";
 import type { PriorTranslationResult } from "../types";
 import { RangeSlider } from "../ui";
 import type { GuidedSession } from "../use-session";
@@ -55,10 +55,19 @@ function coordValues(session: GuidedSession, dim: string): string[] {
   return (c?.values ?? []).map(String);
 }
 
-/** The categorical dim of the data other than the channel dim (markets). */
+/**
+ * The categorical dim of the data other than the channel dim (markets). A stored dataset can
+ * hold dims that the analysis does not use: a dim that the spec binds (`data.bind.dims`) comes
+ * before one that it does not.
+ */
 function geoDim(session: GuidedSession, wideDim: string | null): string | null {
   const dims = session.datasetVersion?.data_schema?.dims ?? {};
-  return Object.entries(dims).find(([name, d]) => name !== wideDim && d.kind === "categorical")?.[0] ?? null;
+  const labels = Object.entries(dims)
+    .filter(([name, d]) => name !== wideDim && d.kind === "categorical")
+    .map(([name]) => name);
+  const bound = valueAt(session.document, "/data/bind/dims");
+  const used = new Set(typeof bound === "object" && bound !== null ? Object.values(bound) : []);
+  return labels.find((name) => used.has(name)) ?? labels[0] ?? null;
 }
 
 function fmt(mode: BeliefMode) {
@@ -297,7 +306,9 @@ function PreviewPanel({ result, form }: { result: PriorTranslationResult; form: 
 }
 
 export function PriorsStep({ session }: { session: GuidedSession }) {
-  const wide = wideVarOf(session.template);
+  // the channel dim as this dataset names it (an analysis on a stored dataset can bind
+  // `channel` to `media_channel`): the channels and the markets are read from the dataset
+  const wide = datasetWideOf(session.template, session.document);
   const channels = wide ? coordValues(session, wide.dim) : [];
   if (session.datasetVersion?.status !== "ready" || !channels.length) {
     return (

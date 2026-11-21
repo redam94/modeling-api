@@ -28,7 +28,7 @@ import { amount, band, multiplierText, ratio, share, signedAmount, signedShare }
 import { fanPlot } from "../plots";
 import { useScoreJob } from "../score-job";
 import { savedMultipliers, savedPeriods, savedPreset, type SavedPreset } from "../score-saved";
-import { forecastLimit, GUIDED_LABEL, hasTask, periodUnit, periodWords, timeDimOf, wideVarOf } from "../session";
+import { datasetWideOf, forecastLimit, GUIDED_LABEL, hasTask, periodUnit, periodWords, timeDimOf } from "../session";
 import { ChangeBand, ValueSlider } from "../ui";
 import type { GuidedSession } from "../use-session";
 import type { CounterfactualView } from "../views";
@@ -59,7 +59,8 @@ function WhatIf({ grid, mv, session }: { grid: ResponseGrid; mv: ModelVersion; s
   // A kept exact run comes back with its slider positions, so it is shown next to them again.
   const [kept] = useState(() => savedMultipliers(exact.saved, grid.channels));
   const [mult, setMult] = useState<Record<string, number>>(() => kept ?? Object.fromEntries(grid.channels.map((c) => [c, 1])));
-  const wide = wideVarOf(session.template);
+  // an intervention names the dataset's spend variable and channel dim (the spec's binding)
+  const wide = datasetWideOf(session.template, session.document);
   const grants = useGrants();
   const [exactFor, setExactFor] = useState<string | null>(() => (kept ? JSON.stringify(kept) : null));
   const moved = useRef(false);
@@ -201,7 +202,7 @@ function presetText(p: SavedPreset, choice: boolean): string {
 }
 
 function Presets({ mv, session, channels }: { mv: ModelVersion; session: GuidedSession; channels: string[] }) {
-  const wide = wideVarOf(session.template);
+  const wide = datasetWideOf(session.template, session.document);
   const choice = session.template.family === "choice";
   const job = useScoreJob(mv, "counterfactual", "scenario");
   const grants = useGrants();
@@ -380,7 +381,8 @@ export function ExploreStep({ session }: { session: GuidedSession }) {
   }
   if (!mv || grid.isPending) return <Skeleton className="h-72" />;
   const whatif = hasTask(session.template, "whatif");
-  const wide = wideVarOf(session.template);
+  // without a response grid the channels come from the dataset, under the dim's own name there
+  const wide = datasetWideOf(session.template, session.document);
   const channels = grid.data?.channels ?? (wide ? (session.datasetVersion?.summary?.coords?.[wide.dim]?.values ?? []).map(String) : []);
   return (
     <div className="grid gap-6">

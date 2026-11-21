@@ -246,6 +246,31 @@ check. The web app does not continue with such a draft.
 
 Save the spec with `POST /v1/specs`, as in step 3. Then start the fit.
 
+The CLI and the Python client make the same calls:
+
+```bash
+mapi guided detect geo_mmm --dataset dataset://growth/eu_media@v2 --stored
+mapi guided draft geo_mmm --name eu-geo-mmm-2 --stored-dataset dataset://growth/eu_media@v2 \
+    --detect -a spend=media --yaml-out spec.yaml
+```
+
+```python
+ref = "dataset://growth/eu_media@v2"
+suggested = client.guided.detect_roles("geo_mmm", dataset=ref, stored=True)
+draft = client.guided.draft(template_id="geo_mmm", name="eu-geo-mmm-2", stored_dataset=ref,
+                            answers={"kpi": "net_sales", "date": "wk", "geo": "region",
+                                     "spend": ["media"]})
+assert draft.mapping is None
+```
+
+With `--stored-dataset`, the CLI does not accept `--csv`, `--format` or `--mapping-out`.
+`--detect` fills the answers from the stored dataset.
+
+After the data step, the web app reads the dataset with the names in `data.bind`. Thus the
+steps for your beliefs and for "What if" show the channels of a dataset that names its channel
+dim `media_channel`. A "Run exact" request gives the spend variable and the channel dim with
+the names of the dataset (`spend_var: media`, `channel_dim: media_channel`).
+
 !!! note "Variables that no answer uses"
     For an upload, a question such as "Which other columns can change the result?" decides
     which columns go into the dataset. A stored dataset keeps all its variables. Some models

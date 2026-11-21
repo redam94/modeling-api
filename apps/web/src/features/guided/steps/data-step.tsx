@@ -9,7 +9,7 @@
  * answer each question, and what the dataset lacks when it does not fit the template), nothing
  * is uploaded or ingested, and saving stores only the spec.
  */
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { AlertTriangle, CheckCircle2, Database, FileSpreadsheet, FileUp, Info, Sparkles, UploadCloud } from "lucide-react";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type DragEvent } from "react";
@@ -378,6 +378,31 @@ function StoredPreview({ columns, template, answers }: { columns: ColumnProfile[
   );
 }
 
+/**
+ * The ids of the project's datasets that Guided mode cannot use: the newest ready version is a
+ * tree or an image collection, not a table of dims and variables. The list of datasets does not
+ * say what a dataset holds, so this reads the versions of each one (the query and the cache of
+ * the picker's own version list). A dataset stays in the picker until its versions are known.
+ */
+function useNotTables(enabled: boolean): ReadonlySet<string> {
+  const scope = useProjectScope();
+  const datasets = useDatasets();
+  const items = enabled ? (datasets.data?.items ?? []) : [];
+  const versions = useQueries({
+    queries: items.map((d) => ({
+      queryKey: qk.datasetVersions(scope.key, d.id),
+      queryFn: ({ signal }: { signal: AbortSignal }) => unwrap(api.GET("/v1/datasets/{dataset_id}/versions", { params: { path: { dataset_id: d.id }, query: { limit: 200 } }, headers: scope.headers, signal })),
+      staleTime: 60_000,
+    })),
+  });
+  const out = new Set<string>();
+  items.forEach((d, i) => {
+    const newest = [...(versions[i]?.data?.items ?? [])].filter((v) => v.status === "ready").sort((a, b) => b.version - a.version)[0];
+    if (newest && (newest.layout ?? "dataset") !== "dataset") out.add(d.id);
+  });
+  return out;
+}
+
 // ----------------------------------------------------------------------------- the step
 
 type Phase = { kind: "idle" } | { kind: "uploading"; progress: UploadProgress | null } | { kind: "ingesting" } | { kind: "saving" } | { kind: "error"; message: string };
@@ -434,6 +459,7 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
   /** `dataset://<project>/<name>@latest|vN` of the stored dataset, or "" while none is picked. */
   const [storedRef, setStoredRef] = useState(local?.stored ?? "");
   const stored = source === "stored";
+  const notTables = useNotTables(stored);
   // an analysis on a stored dataset saves a spec and nothing else
   const canSave = can(grants, "create", "spec") && (stored || can(grants, "create", "dataset"));
 
@@ -666,6 +692,7 @@ export function NewDataStep({ template, onYaml }: { template: GuidedTemplate; on
                   value={storedRef}
                   onChange={pickStored}
                   hint="The app answers the questions from this dataset. It does not upload or change data."
+                  filter={(d) => !notTables.has(d.id)}
                 />
               </Suspense>
               {storedRef && detect.isPending ? <p className="text-sm text-muted-foreground">The app examines the dataset…</p> : null}
