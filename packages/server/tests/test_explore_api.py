@@ -20,7 +20,7 @@ from mapi_server_testkit.plots import _to_finalizing
 from mapi_spec.api import M35_ENDPOINTS
 from mapi_spec.run import RunState
 from mapi_spec.views import EXPLORE_INDEX, ExplorerIndex
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 pytestmark = pytest.mark.integration
 
@@ -249,27 +249,84 @@ async def test_the_reviewer_capability_is_granted_on_memberships(
     assert not held_capabilities(ms, rita.id, "default", "other")
 
 
-async def test_an_exploration_whose_index_is_gone_is_not_found_as_before(
-    client: httpx.AsyncClient, ctx: ServerContext
-) -> None:
-    """The runs bucket deletes objects after a time while the run row stays. For one
-    exploration that is unchanged by the saved list (v0.23), which only leaves such a run
-    out: ``GET /v1/explorations/{run_id}`` answers 404, and so does the same explore request
-    again (it is still answered from that run and starts no new one)."""
-    mv = await fitted_version(ctx)
-    body = {"sections": ["params", "forecast"], "horizon": 6}
-    url = f"/v1/models/{mv.model_id}/versions/1/explore"
-    ex = (await client.post(url, json=body)).json()
-    await _finish_explore(ctx, ex["run"]["id"], "model", ex["ref"])
-    assert (await client.post(url, json=body)).status_code == 200
+async def _explore_runs(ctx: ServerContext) -> int:
     async with ctx.db.session() as s:
-        att = await s.get(m.RunAttempt, (ex["run"]["id"], 1))
+        return len((await s.execute(select(m.Run.id).where(m.Run.kind == "explore"))).all())
+
+
+async def _drop_index(ctx: ServerContext, run_id: str) -> None:
+    """What the runs bucket does after a time: the index object goes, the run row stays."""
+    async with ctx.db.session() as s:
+        att = await s.get(m.RunAttempt, (run_id, 1))
         assert att is not None
         meta = att.outputs[EXPLORE_INDEX]
-        runs = len((await s.execute(select(m.Run.id).where(m.Run.kind == "explore"))).all())
     await ctx.store.delete(meta["bucket"], meta["name"], generation=int(meta["generation"]))
-    assert (await client.get(f"/v1/explorations/{ex['run']['id']}")).status_code == 404
-    assert (await client.post(url, json=body)).status_code == 404
+
+
+@pytest.mark.parametrize("which", ["model", "dataset", "compare"])
+async def test_a_request_whose_earlier_run_lost_its_index_is_computed_again(
+    client: httpx.AsyncClient, ctx: ServerContext, which: str
+) -> None:
+    """An earlier run answers the same explore request only while its index can be read. The
+    runs bucket deletes objects after a time while the run row stays ``succeeded``; the
+    request then starts a run again (it used to answer 404 for ever: "cached" from a run
+    with nothing left to show). ``GET /v1/explorations/{run_id}`` of the old run stays 404."""
+    mv = await fitted_version(ctx)
+    await refit_version(ctx, mv)
     async with ctx.db.session() as s:
-        after = len((await s.execute(select(m.Run.id).where(m.Run.kind == "explore"))).all())
-    assert after == runs
+        fit = await s.get(m.Run, mv.run_id)
+        assert fit is not None
+    url, body, target = {
+        "model": (
+            f"/v1/models/{mv.model_id}/versions/1/explore",
+            {"sections": ["params", "forecast"], "horizon": 6},
+            "model",
+        ),
+        "dataset": (
+            f"/v1/datasets/{fit.dataset_id}/versions/{fit.dataset_version}/explore",
+            {"sections": ["stl"]},
+            "dataset",
+        ),
+        "compare": (
+            "/v1/models:compare",
+            {"models": ["model://default/trend@v1", "model://default/trend@v2"]},
+            "model",
+        ),
+    }[which]
+    started = await client.post(url, json=body)
+    assert started.status_code == 202, started.text
+    first, ref = started.json()["run"]["id"], started.json()["ref"]
+    await _finish_explore(ctx, first, target, ref)
+    kept = await client.post(url, json=body)
+    assert kept.status_code == 200 and kept.json()["run"]["id"] == first and kept.json()["index"]
+    before = await _explore_runs(ctx)
+
+    await _drop_index(ctx, first)
+    assert (await client.get(f"/v1/explorations/{first}")).status_code == 404
+    again = await client.post(url, json=body)
+    assert again.status_code == 202, again.text
+    second = again.json()["run"]["id"]
+    assert second != first and await _explore_runs(ctx) == before + 1
+    # the new run is the answer from now on: joined while it runs, reused when it is done
+    joined = await client.post(url, json=body)
+    assert joined.status_code == 200 and joined.json()["run"]["id"] == second
+    await _finish_explore(ctx, second, target, ref)
+    done = await client.post(url, json=body)
+    assert done.status_code == 200 and done.json()["run"]["id"] == second and done.json()["index"]
+    assert await _explore_runs(ctx) == before + 1
+
+
+async def test_an_explore_run_that_is_being_cancelled_is_not_handed_out(
+    client: httpx.AsyncClient, ctx: ServerContext
+) -> None:
+    mv = await fitted_version(ctx)
+    url = f"/v1/models/{mv.model_id}/versions/1/explore"
+    body = {"sections": ["forecast"], "horizon": 6}
+    first = (await client.post(url, json=body)).json()["run"]["id"]
+    # a run that is going is joined, as before
+    joined = await client.post(url, json=body)
+    assert joined.status_code == 200 and joined.json()["run"]["id"] == first
+    async with ctx.db.session() as s:
+        await s.execute(update(m.Run).where(m.Run.id == first).values(state="cancelling"))
+    again = await client.post(url, json=body)
+    assert again.status_code == 202 and again.json()["run"]["id"] != first

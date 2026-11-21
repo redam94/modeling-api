@@ -73,7 +73,8 @@ not show the older results. Calculate them again. The runs of **Compare** stay o
 page.
 
 The platform keeps the files of a run for a limited time. When the files of an explore run
-are gone, its result does not show. The results of the other runs stay on the page.
+are gone, its result does not show. The results of the other runs stay on the page. Calculate
+the view again: the same request then starts a new run, and the page shows the new result.
 
 If the page cannot load the saved results, it tells you: "The app could not load the saved
 results". It then shows the views of the fit. It does not tell you that no view was
@@ -299,7 +300,12 @@ api -X POST "$API/v1/models/$MODEL_ID/versions/3/explore" -d '{
 
 The answer (`202`) is an `Exploration`. Poll `GET /v1/explorations/{run_id}` to get the index
 and the signed view links. If you send the same request again, the answer is `200` from the
-last run.
+last run. This is also true for a dataset and for a comparison.
+
+The last run answers only while its index file is there. The platform keeps the files of a
+run for a limited time. If the index file is gone, the same request starts a new run (`202`).
+`GET /v1/explorations/{run_id}` of the old run stays `404`. A run that is in progress answers
+the request. A run that is being cancelled does not: the request starts a new run.
 
 ### List the saved results <span class="mapi-badge">v0.23</span> { #list-the-saved-results }
 

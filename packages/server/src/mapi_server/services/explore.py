@@ -132,6 +132,61 @@ async def _cached(
     return (await session.execute(stmt.limit(1))).scalars().first()
 
 
+async def _answered(
+    session: AsyncSession,
+    ctx: ServerContext,
+    payload_hash: str,
+    *,
+    dataset: tuple[str, int] | None,
+    model_version_id: str | None,
+) -> m.Run | None:
+    """The earlier explore run that answers the same request (dataset, model version or
+    comparison), or ``None`` when the request has to be computed.
+
+    It is the run :func:`_cached` finds, with two conditions (v0.23), so that "it does not
+    need to be calculated again" never becomes "it cannot be calculated":
+
+    * a finished run answers only while its index can still be read. The runs bucket deletes
+      objects after a time while the run row stays ``succeeded``; such a run has nothing to
+      show (its exploration is "not found"), so the request starts a run again;
+    * a run that is being cancelled answers nobody.
+
+    A run that is still going is joined, as before. The check is one metadata request, and
+    only when a finished matching run was found."""
+    hit = await _cached(
+        session,
+        ctx.scope,
+        payload_hash,
+        dataset=dataset,
+        model_version_id=model_version_id,
+        also=(m.Run.state != RunState.CANCELLING.value,),
+    )
+    if hit is None:
+        return None
+    if hit.state == RunState.SUCCEEDED.value and not await _index_is_kept(session, ctx, hit):
+        return None
+    return hit
+
+
+async def _index_is_kept(session: AsyncSession, ctx: ServerContext, run: m.Run) -> bool:
+    """Whether the index object of a finished explore run still exists in the store. A run
+    that recorded no index is not an expired one: it answers as it always did (without an
+    index)."""
+    att = await session.get(m.RunAttempt, (run.id, run.attempt))
+    meta = ((att.outputs if att is not None else None) or {}).get(EXPLORE_INDEX)
+    if not isinstance(meta, dict):
+        return True
+    try:
+        await ctx.store.stat(
+            str(meta["bucket"]), str(meta["name"]), generation=int(meta["generation"])
+        )
+    except StorageNotFound:
+        return False
+    except (KeyError, TypeError, ValueError):
+        return True  # a malformed entry reads as "no index", as in exploration_parts
+    return True
+
+
 def _check_explore_node(dv: m.DatasetVersion, node: str | None) -> None:
     """M4: the Data Explorer's ``node`` must be a node of the version (a plain dataset has
     only the root) - checked before a run is spent on it."""
@@ -179,7 +234,7 @@ async def submit_dataset_explore(
     payload = job.model_dump(mode="json", exclude_none=True)
     digest = _explore_hash(payload)
     scope = ctx.scope
-    hit = await _cached(session, scope, digest, dataset=(ds.id, dv.version), model_version_id=None)
+    hit = await _answered(session, ctx, digest, dataset=(ds.id, dv.version), model_version_id=None)
     if hit is not None:
         return hit, True
     run = await create_run(
@@ -245,7 +300,7 @@ async def submit_model_explore(
     job = ExploreJob(target="model", ref=ref, model=body)
     payload = job.model_dump(mode="json", exclude_none=True)
     digest = _explore_hash(payload)
-    hit = await _cached(session, scope, digest, dataset=None, model_version_id=mv.id)
+    hit = await _answered(session, ctx, digest, dataset=None, model_version_id=mv.id)
     if hit is not None:
         return hit, True
     dv = await fit_dataset_version(session, mv)

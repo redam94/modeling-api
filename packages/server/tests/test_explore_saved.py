@@ -387,3 +387,42 @@ async def test_with_no_good_result_the_newest_answer_says_why(
     monkeypatch.setattr(explore_service, "SAVED_READS", 3)
     items = await _saved(client, mv.model_id)
     assert _shown(items) == {"forecast": (newest, OK), "backtest": (newest, "error")}
+
+
+async def test_an_expired_result_can_be_computed_again_and_then_shows(
+    client: httpx.AsyncClient, ctx: ServerContext
+) -> None:
+    """The user's path when the files of a run are gone: the list leaves the run out, so the
+    Explorer shows the view as not computed; "Compute it now" sends the same request, which
+    starts a new run (not "already computed" from the run with nothing to show); the list
+    then has the new result."""
+    mv = await fitted_version(ctx)
+    url = f"/v1/models/{mv.model_id}/versions/1/explore"
+    body = {"sections": ["forecast"], "horizon": 6}
+    expired = await _computed(client, ctx, mv.model_id, body, {"forecast": OK})
+    assert [i["run"]["id"] for i in await _saved(client, mv.model_id)] == [expired]
+    async with ctx.db.session() as s:
+        att = await s.get(m.RunAttempt, (expired, 1))
+        assert att is not None
+        meta = att.outputs[EXPLORE_INDEX]
+    await ctx.store.delete(meta["bucket"], meta["name"], generation=int(meta["generation"]))
+    assert await _saved(client, mv.model_id) == []
+    again = await client.post(url, json=body)
+    assert again.status_code == 202, again.text
+    fresh = again.json()["run"]["id"]
+    assert fresh != expired
+    # while it runs: the page follows it (GET by its id), and the list has nothing yet
+    following = await client.get(f"/v1/explorations/{fresh}")
+    assert following.status_code == 200 and not following.json()["done"]
+    assert await _saved(client, mv.model_id) == []
+    await _finish(ctx, fresh, {"forecast": OK})
+    items = await _saved(client, mv.model_id)
+    assert [i["run"]["id"] for i in items] == [fresh]
+    assert [s["section"] for s in items[0]["index"]["sections"]] == ["forecast"]
+    one = await client.get(f"/v1/explorations/{fresh}")
+    assert one.status_code == 200 and {v["name"] for v in one.json()["views"]} >= {
+        "ui/explore/forecast.json"
+    }
+    # and the same request is answered from the new run
+    cached = await client.post(url, json=body)
+    assert cached.status_code == 200 and cached.json()["run"]["id"] == fresh
