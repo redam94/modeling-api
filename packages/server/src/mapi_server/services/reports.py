@@ -76,7 +76,7 @@ from mapi_spec.reports import (
 )
 from mapi_spec.resources import ResourceClass
 from mapi_spec.run import Actor, RunState, RunTrigger
-from mapi_spec.scorecard import SCORECARD_CHECKS, Scorecard
+from mapi_spec.scorecard import PERCENT_METRICS, SCORECARD_CHECKS, Scorecard
 from mapi_spec.storage import NotFound, SignedPut, check_segment, quarantine_key
 from mapi_spec.tenancy import ResourceKind
 from pydantic import TypeAdapter, ValidationError
@@ -525,7 +525,9 @@ def _metrics(mv: m.ModelVersion) -> list[dict[str, Any]]:
         if check is not None:
             item["label"] = check.title
             if check.value_format == "pct":
-                item["text"] = f"{value:.1%}"
+                # a stored percentage error is in percent; the check's format is for a fraction
+                fraction = value / 100.0 if name in PERCENT_METRICS else value
+                item["text"] = f"{fraction:.1%}"
             elif check.value_format == "int":
                 item["text"] = f"{round(value):,}"
         out.append(item)

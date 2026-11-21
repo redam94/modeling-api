@@ -567,6 +567,9 @@ variables that Terraform sets on the Cloud Run services (the deployment contract
 | `MAPI_E2E_SIGNUP_ACCOUNT` | The address that the M3 trust-lifecycle suite (`tests/e2e/test_m3_trust_stack.py`) uses to sign up. It must be a development-IdP account, so that it can sign in (default `viewer@dev.local`) |
 | `MAPI_E2E_GUIDED_ACCOUNT` | The address that the M3 journey (`tests/e2e/test_m3_guided_stack.py`) uses to sign up. It is a development-IdP account (default `viewer@dev.local`) |
 | `MAPI_E2E_KEEP` | `1` keeps the project that the M3.5 journeys make (`tests/e2e/test_m35_stack.py`, `apps/web/e2e/m35-live.e2e.spec.ts`). It also keeps the project of the forecasts-with-actuals journey (`tests/e2e/test_forecast_actuals_stack.py`). Thus you can look at the project in the app ([M3.5 verification](m35-verification.md)) |
+| `MAPI_V023_OUT` | The directory where the v0.23 live journeys (`apps/web/e2e/v023-live.e2e.spec.ts`) put the reports that they download, their screenshots and their evidence file. The default is a new directory in the temporary directory of the system |
+| `MAPI_V023_SEED` | The path of a JSON file with the seed of an earlier run of the v0.23 live journeys. With it, the journeys use the project and the models of that run again and do not fit them again |
+| `MAPI_V023_ALLOW_DEFAULT_STACK` | `1` lets the v0.23 live journeys run against a stack on port 8000. Without it they refuse that port, because that is where your own development stack runs |
 | `MAPI_E2E_WEBHOOK_TLS_DIR` | The location where the webhook receiver of the M3 journey finds `cert.pem` and `key.pem` (default `$MAPI_DATA_DIR/dev/webhook-tls`) |
 | `MAPI_BUDGET_REPORT` | `1` makes `vite build` print each bundle budget of the web app: the chunk, the bytes that it adds and its budget |
 | `MAPI_UPDATE_SNAPSHOTS` | `1` makes the contract snapshot of `mapi_spec` and the Guided catalog fixture of the server tests again (`make snapshots`) |
