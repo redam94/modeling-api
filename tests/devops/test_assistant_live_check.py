@@ -98,6 +98,8 @@ class FakeGemini:
             return httpx.Response(200, json={"name": "models/gemini-3.1-flash-lite"})
         body = json.loads(request.content)
         self.bodies.append(body)
+        if key != KEY and not self.options.get("raise_with_key"):
+            return _bad_key()  # the server's own key check sends the wrong key once
         if self.options.get("raise_with_key"):
             raise httpx.ConnectError(f"could not connect with x-goog-api-key {KEY}")
         if self.options.get("refuse_generate"):
@@ -130,7 +132,7 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
 ) -> None:
     fake = FakeGemini()
     results, output = await _run(check, fake)
-    assert [r.passed for r in results] == [True] * 10
+    assert [r.passed for r in results] == [True] * 12
     assert [r.name for r in results] == [
         "key check refuses a wrong key",
         "key check accepts your key",
@@ -142,6 +144,8 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
         "VALIDATED accepts the tools of setup_analysis",
         "VALIDATED accepts the tools of report_plan",
         "VALIDATED accepts the tools of dashboard chat",
+        "the server's key check says 'refused' for a wrong key",
+        "the server's key check says 'ok' for your key",
     ]
     assert results[9].reason == "14 tools declared"
     assert results[0].status == 400 and "INVALID_ARGUMENT/API_KEY_INVALID" in results[0].reason
@@ -149,10 +153,12 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
     assert results[2].tokens == {"in": 40, "out": 6, "thoughts": 0, "total": 46}
     assert results[3].tokens["total"] == 92  # two model calls
     assert "1 call(s) with call ids" in results[3].reason
-    assert "result: 10 of 10 steps passed" in output
+    assert "result: 12 of 12 steps passed" in output
+    assert results[10].reason == "verdict refused" and results[10].status == 400
+    assert results[11].reason == "verdict ok" and results[11].status == 200
     assert "one turn per task: not in this version of the script" in output
     assert "----- paste from here -----" in output and "----- to here -----" in output
-    for i in range(1, 11):
+    for i in range(1, 13):
         assert f"\n{i}. " in "\n" + output
     _no_key_in(output)
 
@@ -163,7 +169,10 @@ async def test_the_key_travels_in_the_header_only_and_to_one_host(check: ModuleT
     first, *rest = fake.requests
     assert first.method == "GET" and first.headers["x-goog-api-key"] == check.BAD_KEY
     assert first.url.path == f"/v1beta/models/{check.DEFAULT_MODEL}" and first.content == b""
-    assert {r.headers["x-goog-api-key"] for r in rest} == {KEY}
+    # the one other request with the wrong key is the server's own key check
+    wrong = [r for r in rest if r.headers["x-goog-api-key"] == check.BAD_KEY]
+    assert len(wrong) == 1 and wrong[0].method == "POST"
+    assert {r.headers["x-goog-api-key"] for r in rest if r not in wrong} == {KEY}
     for request in fake.requests:
         assert request.url.host == HOST and request.url.scheme == "https"
         assert not request.url.query and "key" not in str(request.url)
@@ -181,12 +190,17 @@ async def test_every_request_is_one_that_a_gemini_4_model_accepts(check: ModuleT
     assert check.DEFAULT_MODEL == "gemini-4-neon"
     bodies = [json.loads(r.content) for r in fake.requests if r.method == "POST"]
     assert bodies
+    key_checks = [b for b in bodies if b["generationConfig"]["maxOutputTokens"] == 1]
+    assert len(key_checks) == 2  # the server's own check: a wrong key, then the real one
     for body in bodies:
         generation = body["generationConfig"]
         assert generation["thinkingConfig"] == {"thinkingLevel": "low"}
         assert generation.get("temperature", 0.0) == 0.0
         assert "topP" not in generation and "topK" not in generation
-        assert generation["maxOutputTokens"] >= 2048
+        if body in key_checks:
+            assert "temperature" not in generation and "tools" not in body
+        else:
+            assert generation["maxOutputTokens"] >= 2048
 
 
 async def test_the_round_runs_in_both_modes_with_two_declared_schemas(check: ModuleType) -> None:
@@ -219,7 +233,11 @@ async def test_the_round_runs_in_both_modes_with_two_declared_schemas(check: Mod
             yield from nodes(schema["items"])
 
     declared = 0
-    *assistant_bodies, dashboard = fake.bodies
+    # the last two bodies are the server's own key check (no tools); before them, the
+    # dashboard chat's list
+    with_tools = [b for b in fake.bodies if "tools" in b]
+    assert ["tools" in b for b in fake.bodies[-2:]] == [False, False]
+    *assistant_bodies, dashboard = with_tools
     for body in assistant_bodies:
         for decl in body.get("tools", [{}])[0].get("functionDeclarations", []):
             assert set(decl) == {"name", "description", "parametersJsonSchema"}
@@ -242,7 +260,7 @@ async def test_arguments_that_do_not_match_the_schema_fail_the_round(check: Modu
     ]
     assert "do not match its schema at:" in failed[0].reason
     assert "goal" in failed[0].reason and "not_a_goal" not in failed[0].reason  # where, not what
-    assert "result: 8 of 10 steps passed" in output
+    assert "result: 10 of 12 steps passed" in output
 
 
 # ------------------------------------------------------------------------- nothing secret
@@ -255,7 +273,8 @@ async def test_a_provider_message_that_repeats_the_key_is_scrubbed(check: Module
     assert check.REMOVED in results[1].reason
     assert not results[2].passed and "auth; INVALID_ARGUMENT/API_KEY_INVALID" in results[2].reason
     assert check.REMOVED in results[2].reason
-    assert sum(r.passed for r in results) == 1  # only the wrong key was refused as expected
+    # only the two wrong-key steps (the listing call and the server's own check) pass
+    assert sum(r.passed for r in results) == 2
     _no_key_in(output)
 
 
@@ -264,7 +283,9 @@ async def test_an_exception_that_holds_the_key_is_not_shown(check: ModuleType) -
     results, output = await _run(check, fake)
     assert [r.passed for r in results[:2]] == [True, True]
     assert not any(r.passed for r in results[2:])
-    assert all("unavailable" in r.reason for r in results[2:])  # the kind, never the message
+    assert all("unavailable" in r.reason for r in results[2:10])  # the kind, never the message
+    # the server's own key check turns a network failure into "unchecked", never into a message
+    assert [r.reason for r in results[10:]] == ["verdict unchecked", "verdict unchecked"]
     assert "could not connect" not in output and "x-goog-api-key" not in output
     _no_key_in(output)
 
@@ -376,7 +397,7 @@ def test_main_prints_the_block_and_the_exit_code_says_pass_or_fail(
     check: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(check, "read_key", lambda: KEY)
-    for options, code, count in (({}, 0, "10 of 10"), ({"refuse_generate": True}, 1, "2 of 10")):
+    for options, code, count in (({}, 0, "12 of 12"), ({"refuse_generate": True}, 1, "3 of 12")):
         fake = FakeGemini(**options)
         monkeypatch.setattr(check, "_real_transport", fake.transport)
         assert check.main([]) == code
@@ -406,7 +427,7 @@ async def test_the_connection_stays_open_until_the_last_step(check: ModuleType) 
     inner = ClosingTransport(FakeGemini())
     lines: list[str] = []
     results = await check.run_checks(KEY, transport=inner, emit=lines.append)
-    assert [r.passed for r in results] == [True] * 10, lines
+    assert [r.passed for r in results] == [True] * 12, lines
     assert inner.closed == 1  # once, when the run is over
 
 

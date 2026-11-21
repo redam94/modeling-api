@@ -517,11 +517,36 @@ async def run_checks(
         # 6. the whole tool list of each task, in the stricter mode
         for task in (*TASKS, DASHBOARD_CHAT):
             done(await step_task_tools(key, model, task, recorder, timeout_s))
+        # the request that the server itself sends when a person saves a key
+        done(await step_server_key_check(BAD_KEY, "refused", model, recorder, timeout_s))
+        done(await step_server_key_check(key, "ok", model, recorder, timeout_s))
         for turn in TASK_TURNS:
             done(await turn(key, model, recorder, timeout_s))
     finally:
         await recorder.close()
     return results
+
+
+async def step_server_key_check(
+    key: str, expected: str, model: str, recorder: Recorder, timeout_s: float
+) -> StepResult:
+    """The server's own check of a key that a person saves (``services/assistant/validate.py``:
+    one minimal ``generateContent``), with a wrong key and with the real one."""
+    from mapi_server.services.assistant.validate import GeminiKeyValidator
+    from pydantic import SecretStr
+
+    name = f"the server's key check says {expected!r} for " + (
+        "a wrong key" if expected == "refused" else "your key"
+    )
+    recorder.status, recorder.body = None, b""
+    validator = GeminiKeyValidator(
+        endpoint=ENDPOINT, model_id=model, timeout_s=timeout_s, transport=recorder
+    )
+    verdict = await validator.check(SecretStr(key))
+    reason = f"verdict {verdict}"
+    if verdict != expected and recorder.body:
+        reason += f"; error class {error_class(recorder.body)}"
+    return StepResult(name, verdict == expected, recorder.status, reason=reason)
 
 
 # ================================================================================= the key
