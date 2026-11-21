@@ -11,9 +11,10 @@ and the report run draws both with the same code:
   export is still reused. It never writes a number of its own: every sentence is a fixed
   sentence without digits, or a text that is stored;
 * a language model, through :func:`assistant_candidate`. **This module does not call a
-  model.** That function is the one seam a later unit fills; here it answers that the
-  assistant is not available. What a model returns is a *candidate*, and
-  :func:`validate_candidate` decides whether a person ever sees it.
+  model and imports nothing of the assistant.** That function is a port: the assistant
+  registers its model path here (:func:`register_model_path`) when it is loaded, and
+  without one the answer is that the assistant is not available. What a model returns is a
+  *candidate*, and :func:`validate_candidate` decides whether a person ever sees it.
 
 Rules for a candidate (:func:`validate_candidate`); one broken rule rejects the whole plan,
 and the caller then returns the template's narrative with a fallback:
@@ -90,7 +91,9 @@ __all__ = [
     "clean_text",
     "grounding_payloads",
     "narrative_texts",
+    "register_model_path",
     "template_narrative",
+    "text_numbers",
     "validate_candidate",
 ]
 
@@ -114,6 +117,7 @@ class ChartFacts:
     title: str
     caption: str | None = None
     persona: str = "both"
+    kind: str = ""
 
 
 # ================================================================================= cleaning
@@ -375,8 +379,9 @@ _TEXT_NUMBER: Final = re.compile(
 _ISO_DAY: Final = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
 
-def _text_numbers(text: str, numbers: list[float], dates: list[str]) -> None:
-    """The numbers a stored sentence states, as values: a percentage as its fraction."""
+def text_numbers(text: str, numbers: list[float], dates: list[str]) -> None:
+    """The numbers a stored sentence states, as values: a percentage as its fraction. They
+    are added to ``numbers``, and the ISO days the sentence names to ``dates``."""
     dates.extend(_ISO_DAY.findall(text))
     for found in _TEXT_NUMBER.finditer(_ISO_DAY.sub(" ", text)):
         try:
@@ -414,9 +419,9 @@ def grounding_payloads(
                 item.title, item.message_plain, item.message_expert, item.suggested_action,
             ):  # fmt: skip
                 if text:
-                    _text_numbers(text, stated, dates)
+                    text_numbers(text, stated, dates)
         for why in scorecard.skipped.values():
-            _text_numbers(why, stated, dates)
+            text_numbers(why, stated, dates)
     numbers: list[JsonValue] = [v for v in stated if v == v and abs(v) != float("inf")]
     days: list[JsonValue] = list(dict.fromkeys(dates))
     return [{"metrics": values}, {"scorecard": numbers}, {"dates": days}]
@@ -616,15 +621,29 @@ class ModelAttempt:
 NarrativeModelPath = Callable[..., Awaitable[ModelAttempt]]
 """The signature of :func:`assistant_candidate` (tests pass their own)."""
 
+_MODEL_PATH: NarrativeModelPath | None = None
+
+
+def register_model_path(path: NarrativeModelPath | None) -> NarrativeModelPath | None:
+    """Make ``path`` the model path of :func:`assistant_candidate` (``None``: no model path,
+    the answer is ``off``). Returns the path that was registered before. The assistant calls
+    this once, when it is loaded
+    (:func:`mapi_server.services.assistant.tasks.report_plan_candidate`); this module never
+    imports it."""
+    global _MODEL_PATH
+    before, _MODEL_PATH = _MODEL_PATH, path
+    return before
+
 
 async def assistant_candidate(
     ctx: ServerContext,
-    session: AsyncSession,
+    session: AsyncSession | None,
     auth: RequestAuth,
     request: ReportNarrativeRequest,
     *,
     chart_ids: Sequence[str],
     grounding: Sequence[JsonValue],
+    **more: Any,
 ) -> ModelAttempt:
     """Ask the assistant for the narrative of a report: **the one function of the model
     path**.
@@ -632,14 +651,21 @@ async def assistant_candidate(
     It takes the person's ``request`` (audience, length), the ids of the charts the
     narrative may name (``chart_ids``: the charts of the report, in report order) and the
     ``grounding`` payloads its numbers must come from, for the caller ``auth`` in the
-    project of ``ctx``. It returns a :class:`ModelAttempt`: a candidate narrative as a JSON
-    object, or the kind of fallback (no key, a refused key, the project's data switch, a
-    budget, a timeout, an answer that is not a narrative). It does not validate the
-    candidate and it never raises for a failure of the model: the caller validates
+    project of ``ctx``. ``more`` is what the route of a report adds for the assistant's
+    loop: the web request (``http``), the app's model factory (``models``), the model
+    version (``model_id``, ``version``) and the facts of the charts (``charts``).
+
+    It returns a :class:`ModelAttempt`: a candidate narrative as a JSON object, or the kind
+    of fallback (no key, a refused key, the project's data switch, a budget, a timeout, an
+    answer that is not a narrative). It never raises for a failure of the model; it raises
+    ``429`` for too many requests of one person in a minute and ``403`` for a caller who is
+    not a signed-in person. The caller validates the candidate
     (:func:`validate_candidate`) and falls back to the template.
 
-    v0.24 unit U3 serves the route before the assistant loop exists, so this function calls
-    nothing and answers ``off``. The unit that has the loop replaces this body, and nothing
-    else of the report code changes."""
-    del ctx, session, auth, request, chart_ids, grounding
-    return ModelAttempt(failure="off")
+    The work is done by the path the assistant registered
+    (:func:`register_model_path`). Without one this function calls nothing and answers
+    ``off``."""
+    path = _MODEL_PATH
+    if path is None:
+        return ModelAttempt(failure="off")
+    return await path(ctx, session, auth, request, chart_ids=chart_ids, grounding=grounding, **more)

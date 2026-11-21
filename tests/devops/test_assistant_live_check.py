@@ -76,18 +76,80 @@ def _call(args: dict[str, Any]) -> httpx.Response:
     )
 
 
-def _submit(args: dict[str, Any]) -> httpx.Response:
-    part = {
-        "functionCall": {"id": "call_9", "name": "submit_result", "args": args},
-        "thoughtSignature": "c2lnbmF0dXJl",
-    }
+def _calls(*calls: tuple[str, dict[str, Any]]) -> httpx.Response:
+    parts = [
+        {
+            "functionCall": {"id": f"call_{i}", "name": name, "args": args},
+            "thoughtSignature": "c2lnbmF0dXJl",
+        }
+        for i, (name, args) in enumerate(calls)
+    ]
     return httpx.Response(
         200,
         json={
-            "candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}],
+            "candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
             "usageMetadata": USAGE,
         },
     )
+
+
+def _submit(args: dict[str, Any]) -> httpx.Response:
+    return _calls(("submit_result", args))
+
+
+DATASET = "ds_example0000000000000000000"
+MODEL = "mdl_example000000000000000000"
+RESULTS: dict[str, dict[str, Any]] = {
+    # what a model that follows the instructions gives for each task of the check
+    "explain": {"text": "The forecast is usually within 6 percent.", "terms": []},
+    "choose_model": {
+        "goal": ["forecast"],
+        "data_shape": ["one_series"],
+        "frequency": ["weekly"],
+        "history": "long",
+        "reason_items": ["weekly_forecast"],
+        "reasons": ["You have one number for each week and want the next quarter."],
+    },
+    "setup_analysis": {
+        "template_id": "weekly_forecast",
+        "dataset_id": DATASET,
+        "analysis_name": "weekly-sales-forecast",
+        "kpi": "sales",
+        "date": "week",
+        "horizon": 13,
+        "reasons": ["The data has one number for each week."],
+    },
+    "report_plan": {
+        "summary": ["The forecast was off by 6.2% on average, and the model passed its checks."],
+        "chart_ids": ["example.forecast"],
+        "findings": ["The forecast follows the actual numbers"],
+        "so_whats": ["You can plan the next quarter with it."],
+        "order": ["example.forecast", "example.checks"],
+        "leave_out": [],
+        "recommendations": ["Fit the model again when new weeks of data arrive."],
+    },
+}
+READS: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
+    "explain": (),
+    "choose_model": (("recommend_models", {"goal": ["forecast"]}),),
+    "setup_analysis": (
+        ("detect_roles", {"dataset_id": DATASET, "template_id": "weekly_forecast"}),
+    ),
+    "report_plan": (
+        ("get_model_version", {"model_id": MODEL, "version": 1}),
+        ("list_plots", {"model_id": MODEL, "version": 1}),
+    ),
+}
+
+
+def _task_of(body: dict[str, Any]) -> str | None:
+    """The task a request is a turn of (the line ``TASK: <task>`` of the assistant's
+    instructions), or ``None`` for the other steps of the script."""
+    system = json.dumps(body.get("systemInstruction", body.get("system_instruction", {})))
+    for task in RESULTS:
+        if f"TASK: {task}" in system:
+            return task
+    return None
 
 
 class FakeGemini:
@@ -97,6 +159,8 @@ class FakeGemini:
         self.options = options
         self.requests: list[httpx.Request] = []
         self.bodies: list[dict[str, Any]] = []
+        self.turns: dict[str, list[list[str]]] = {}
+        """The functions declared in each model call of each task's turn."""
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -121,8 +185,31 @@ class FakeGemini:
         if "tools" not in body or "Do not call a tool" in json.dumps(body["contents"]):
             return _text("OK")
         declared = [d["name"] for tool in body["tools"] for d in tool["functionDeclarations"]]
-        if "submit_result" in declared:  # a turn of a task: the model gives its result
-            return _submit({"text": "The forecast is usually within 6 percent.", "terms": []})
+        task = _task_of(body)
+        if task is not None:  # a turn of a task: read what the instructions say, then submit
+            answered = [
+                p["functionResponse"]
+                for c in body["contents"]
+                for p in c["parts"]
+                if "functionResponse" in p
+            ]
+            self.turns.setdefault(task, []).append(declared)
+            results = self.options.get("results", RESULTS)
+            refused = [a for a in answered if a["name"] == "submit_result"]
+            if READS[task] and not answered:
+                if self.options.get("submit_first") and task == "setup_analysis":
+                    return _submit(results[task])  # before a template is chosen
+                return _calls(*READS[task])
+            if "submit_result" not in declared:
+                return _calls(*READS[task])
+            if (
+                refused
+                and "repaired" in self.options
+                and "error" in refused[-1]["response"]
+                and (len(refused) == 1 or self.options.get("submit_first"))
+            ):
+                return _submit(self.options["repaired"].get(task, RESULTS[task]))
+            return _submit(results[task])
         if any("functionResponse" in p for c in body["contents"] for p in c["parts"]):
             return _text("Example forecast")
         return _call(self.options.get("call_args", {"goal": ["forecast"]}))
@@ -149,7 +236,7 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
 ) -> None:
     fake = FakeGemini()
     results, output = await _run(check, fake)
-    assert [r.passed for r in results] == [True] * 13
+    assert [r.passed for r in results] == [True] * 16
     assert [r.name for r in results] == [
         "key check refuses a wrong key",
         "key check accepts your key",
@@ -164,6 +251,9 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
         "the server's key check says 'refused' for a wrong key",
         "the server's key check says 'ok' for your key",
         "one turn of the task explain (the assistant's model, prompt and tools)",
+        "one turn of the task choose_model (the assistant's model, prompt and tools)",
+        "one turn of the task setup_analysis (the assistant's model, prompt and tools)",
+        "one turn of the task report_plan (the assistant's model, prompt and tools)",
     ]
     assert results[9].reason == "14 tools declared"
     assert results[0].status == 400 and "INVALID_ARGUMENT/API_KEY_INVALID" in results[0].reason
@@ -171,13 +261,17 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
     assert results[2].tokens == {"in": 40, "out": 6, "thoughts": 0, "total": 46}
     assert results[3].tokens["total"] == 92  # two model calls
     assert "1 call(s) with call ids" in results[3].reason
-    assert "result: 13 of 13 steps passed" in output
+    assert "result: 16 of 16 steps passed" in output
     assert results[12].reason.startswith("a valid result after 1 model call(s) and 0 tool call(s)")
     assert results[10].reason == "verdict refused" and results[10].status == 400
     assert results[11].reason == "verdict ok" and results[11].status == 200
-    assert "one turn per task: not in this version of the script" in output
+    assert "one turn per task: explain, choose_model, setup_analysis, report_plan" in output
+    assert results[13].reason.startswith("a valid result after 2 model call(s) and 1 tool call(s)")
+    assert results[14].reason.startswith("a valid result after 2 model call(s) and 1 tool call(s)")
+    assert results[15].reason.startswith("a valid result after 2 model call(s) and 2 tool call(s)")
+    assert "assistant live check v2" in output
     assert "----- paste from here -----" in output and "----- to here -----" in output
-    for i in range(1, 14):
+    for i in range(1, 17):
         assert f"\n{i}. " in "\n" + output
     _no_key_in(output)
 
@@ -219,8 +313,11 @@ async def test_every_request_is_one_that_a_gemini_4_model_accepts(check: ModuleT
             for d in tool["functionDeclarations"]
         )
 
-    turns = [b for b in bodies if declares_submit(b)]
-    assert len(turns) == 1  # the turn of a task, with the assistant's own settings
+    turns = [b for b in bodies if _task_of(b) is not None]
+    # the turns of the four tasks, with the assistant's own settings: one model call for
+    # explain, two for each of the others (a read, then the result)
+    assert len(turns) == 1 + 2 + 2 + 2
+    assert sum(declares_submit(b) for b in turns) == 6  # a setup declares it after detect_roles
     for body in bodies:
         generation = body["generationConfig"]
         assert generation.get("temperature", 0.0) == 0.0
@@ -267,15 +364,15 @@ async def test_the_round_runs_in_both_modes_with_two_declared_schemas(check: Mod
             yield from nodes(schema["items"])
 
     declared = 0
-    # the last two bodies are the server's own key check (no tools); before them, the
-    # dashboard chat's list
+    # the bodies with tools: the two rounds, the list of each task, the dashboard chat's
+    # list, then (after the server's own key check, which has no tools) the turns of the tasks
     with_tools = [b for b in fake.bodies if "tools" in b]
-    assert ["tools" in b for b in fake.bodies[-3:]] == [False, False, True]
-    # the last body with tools is the turn of a task (the assistant's tools and the result
-    # function); before it, the dashboard chat's list
-    *assistant_bodies, dashboard, turn = with_tools
-    assistant_bodies.append(turn)
-    assert turn["tools"][0]["functionDeclarations"][-1]["name"] == "submit_result"
+    turns = [b for b in with_tools if _task_of(b) is not None]
+    others = [b for b in with_tools if _task_of(b) is None]
+    assert with_tools == [*others, *turns] and len(turns) == 7
+    dashboard = others[-1]
+    assistant_bodies = [*others[:-1], *turns]
+    assert turns[0]["tools"][0]["functionDeclarations"][-1]["name"] == "submit_result"
     for body in assistant_bodies:
         for decl in body.get("tools", [{}])[0].get("functionDeclarations", []):
             assert set(decl) == {"name", "description", "parametersJsonSchema"}
@@ -298,7 +395,7 @@ async def test_arguments_that_do_not_match_the_schema_fail_the_round(check: Modu
     ]
     assert "do not match its schema at:" in failed[0].reason
     assert "goal" in failed[0].reason and "not_a_goal" not in failed[0].reason  # where, not what
-    assert "result: 11 of 13 steps passed" in output
+    assert "result: 14 of 16 steps passed" in output
 
 
 # ------------------------------------------------------------------------- nothing secret
@@ -324,7 +421,7 @@ async def test_an_exception_that_holds_the_key_is_not_shown(check: ModuleType) -
     assert all("unavailable" in r.reason for r in results[2:10])  # the kind, never the message
     # the server's own key check turns a network failure into "unchecked", never into a message
     assert [r.reason for r in results[10:12]] == ["verdict unchecked", "verdict unchecked"]
-    assert not results[12].passed and "unavailable" in results[12].reason
+    assert all(not r.passed and "unavailable" in r.reason for r in results[12:])
     assert "could not connect" not in output and "x-goog-api-key" not in output
     _no_key_in(output)
 
@@ -436,7 +533,7 @@ def test_main_prints_the_block_and_the_exit_code_says_pass_or_fail(
     check: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(check, "read_key", lambda: KEY)
-    for options, code, count in (({}, 0, "13 of 13"), ({"refuse_generate": True}, 1, "3 of 13")):
+    for options, code, count in (({}, 0, "16 of 16"), ({"refuse_generate": True}, 1, "3 of 16")):
         fake = FakeGemini(**options)
         monkeypatch.setattr(check, "_real_transport", fake.transport)
         assert check.main([]) == code
@@ -466,7 +563,7 @@ async def test_the_connection_stays_open_until_the_last_step(check: ModuleType) 
     inner = ClosingTransport(FakeGemini())
     lines: list[str] = []
     results = await check.run_checks(KEY, transport=inner, emit=lines.append)
-    assert [r.passed for r in results] == [True] * 13, lines
+    assert [r.passed for r in results] == [True] * 16, lines
     assert inner.closed == 1  # once, when the run is over
 
 
@@ -496,7 +593,9 @@ def test_the_script_has_no_other_way_to_take_or_keep_a_key() -> None:
     assert source.count("getpass.getpass") == 1
     # the environment is read in one place only: the variable that --key-env names
     assert source.count("os.environ") == 1 and "def key_from_env(" in source
-    assert Path(ROOT / "scripts" / "assistant_live_check.py").stat().st_size < 40_000
+    # short enough to read before it is trusted with a key (v0.24 U6 added one turn for
+    # each of three more tasks, with their invented data: 31 kB became 44 kB)
+    assert Path(ROOT / "scripts" / "assistant_live_check.py").stat().st_size < 46_000
 
 
 def test_the_key_can_come_from_an_environment_variable_that_is_named(check: ModuleType) -> None:

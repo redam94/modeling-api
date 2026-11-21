@@ -29,7 +29,15 @@ Steps, in order:
 5. the same round in the stricter mode (``VALIDATED``);
 6. whether ``VALIDATED`` accepts the whole tool list of each task;
 7. whether ``VALIDATED`` accepts the tool list of the dashboard chat, which is older than this
-   script and was only ever tested against the fake model.
+   script and was only ever tested against the fake model;
+8. the request that the server itself sends when a person saves a key, with a wrong key and
+   with yours;
+9. one turn of each task of the assistant (explain, choose a model, set up an analysis, plan a
+   report) with the assistant's own model settings, instructions and tool list. Tool calls
+   are answered here with invented placeholder values, and the result goes through the same
+   checks as on the server (one correction is allowed, as on the server). Setting up an
+   analysis declares its result function only after the model chose a template, so that
+   turn also checks that the provider accepts a tool list that changes inside a turn.
 
 Each step prints PASS or FAIL, the HTTP status, the token counts when Google returned them
 and, on a failure, one line with the reason. The script ends with a block that you can paste
@@ -71,7 +79,7 @@ __all__ = [
     "scrub",
 ]
 
-SCRIPT_VERSION: Final = "1"
+SCRIPT_VERSION: Final = "2"
 HOST: Final = "generativelanguage.googleapis.com"
 ENDPOINT: Final = f"https://{HOST}"
 """The only host a key is ever sent to. There is no option to change it."""
@@ -202,7 +210,7 @@ def paste_block(results: Sequence[StepResult], *, model: str, secrets: Sequence[
         "----- paste from here -----",
         f"assistant live check v{SCRIPT_VERSION}, model {model}, host {HOST}",
         *(r.line(i) for i, r in enumerate(results, start=1)),
-        "one turn per task: not in this version of the script",
+        "one turn per task: " + ", ".join(TURN_TASKS),
         f"result: {sum(r.passed for r in results)} of {len(results)} steps passed",
         "----- to here -----",
     ]
@@ -458,11 +466,10 @@ async def step_task_tools(
 
 
 # ---------------------------------------------------------------------- one turn per task
-# Later units add one real assistant turn for each task here (explain, choose a model, set up
-# an analysis, plan a report), run through the server's assistant loop with canned tool
-# results. Each is a function ``(key, model, recorder, timeout_s) -> StepResult`` added to
-# this tuple; :func:`run_checks` runs them after the steps above, and :func:`paste_block`
-# then stops saying that they are not in the script.
+# One real assistant turn for each task (explain, choose a model, set up an analysis, plan a
+# report): the assistant's own model settings, instructions and declarations, with canned
+# tool results. Each is a function ``(key, model, recorder, timeout_s) -> StepResult`` in
+# :data:`TASK_TURNS`; :func:`run_checks` runs them after the steps above.
 _EXPLAIN_QUESTION: Final = (
     "A weekly sales forecast has a holdout error of 6 percent. Explain in two short sentences "
     "what that means for a person who plans stock. This is a check of the connection: there "
@@ -471,78 +478,391 @@ _EXPLAIN_QUESTION: Final = (
 _NO_DATA: Final[dict[str, Any]] = {
     "result": {"note": "This check has no workspace data. Answer from what you know."}
 }
-MAX_TURN_CALLS: Final = 4
+# ------------------------------------------------ the other three tasks, with invented data
+# Everything a "tool" answers below is invented here: an example dataset with two columns, an
+# example model version with two metrics and two charts. The Guided template is the app's own
+# ``weekly_forecast`` (text of the app's catalog, not of a workspace).
+
+EXAMPLE_DATASET: Final = "ds_example0000000000000000000"
+EXAMPLE_MODEL: Final = "mdl_example000000000000000000"
+EXAMPLE_TEMPLATE: Final = "weekly_forecast"
+EXAMPLE_CHARTS: Final = ("example.forecast", "example.checks")
+MAX_TASK_CALLS: Final = 8
+"""Most model calls of one of these turns (the server allows more; a check stays cheap)."""
+
+_CHOOSE_QUESTION: Final = (
+    "I have three years of weekly sales of one shop and I want to know the sales of the next "
+    "quarter. Which model fits? This is a check of the connection with invented data."
+)
+_SETUP_QUESTION: Final = (
+    "Set up a weekly forecast of the column sales of this dataset. This is a check of the "
+    "connection: the dataset is invented."
+)
+_EXAMPLE_METRICS: Final[dict[str, float]] = {"mape": 6.2, "coverage_90": 0.91}
+_EXAMPLE_SCORECARD: Final[dict[str, Any]] = {
+    "overall": "pass",
+    "items": [
+        {
+            "code": "HOLDOUT_MAPE",
+            "status": "pass",
+            "title": "Forecast error",
+            "message_plain": "On data that the model did not see, the forecast was off by "
+            "6.2% on average.",
+            "metric": "mape",
+            "value": 0.062,
+            "threshold": 0.1,
+            "category": "holdout",
+        }
+    ],
+}
 
 
-async def turn_explain(key: str, model: str, recorder: Recorder, timeout_s: float) -> StepResult:
-    """One turn of the task ``explain`` as the server runs it: the assistant's own model
-    settings, its system prompt and its tool list, until the model gives its result through
-    ``submit_result``. Tool calls are answered here with invented placeholder values."""
-    name = "one turn of the task explain (the assistant's model, prompt and tools)"
+def _turn_canned() -> dict[str, dict[str, Any]]:
+    """What the "tools" of the three turns answer: invented values, in the shapes the server's
+    tools return."""
+    from mapi_spec.guided import GUIDED_TEMPLATES
+
+    template = GUIDED_TEMPLATES[EXAMPLE_TEMPLATE]
+    suggested: dict[str, Any] = {"kpi": "sales", "date": "week"}
+    questions = [
+        {
+            "question_id": q.id,
+            "prompt_plain": q.prompt_plain,
+            "kind": q.kind,
+            "required": q.required and q.default is None,
+            "answer": suggested.get(q.id, q.default),
+            "options": [suggested[q.id]] if q.id in suggested else [],
+            **({"choices": [{"value": c.value, "label": c.label} for c in q.choices]} if q.choices
+               else {}),
+        }
+        for q in template.questions
+    ]  # fmt: skip
+    ranked = {
+        "kind": "template",
+        "id": EXAMPLE_TEMPLATE,
+        "title": template.title,
+        "summary_plain": template.description_plain,
+        "reasons_plain": ["Suits: forecast the future"],
+        "cautions_plain": [],
+    }
+    return {
+        "recommend_models": {"result": {"items": [ranked], "answered": ["goal"], "unanswered": []}},
+        "list_guided_templates": {
+            "result": {
+                "items": [
+                    {
+                        "id": template.id,
+                        "title": template.title,
+                        "description_plain": template.description_plain,
+                        "available": True,
+                        "questions": [
+                            {k: q[k] for k in ("question_id", "prompt_plain", "kind", "required")}
+                            for q in questions
+                        ],
+                    }
+                ]
+            }
+        },
+        "list_datasets": {
+            "result": {"items": [{"id": EXAMPLE_DATASET, "name": "example_weekly",
+                                  "latest_version": 1}], "more": False}
+        },
+        "get_dataset_summary": {
+            "result": {
+                "id": EXAMPLE_DATASET,
+                "name": "example_weekly",
+                "version": 1,
+                "dims": [{"name": "week", "kind": "time", "size": 156, "freq": "W-SUN"}],
+                "variables": [{"name": "sales", "dtype": "float64", "role": "target",
+                               "dims": ["week"]}],
+            }
+        },
+        "detect_roles": {
+            "result": {"template_id": template.id, "dataset_id": EXAMPLE_DATASET,
+                       "questions": questions, "unassigned": [], "issues": []}
+        },
+        "get_model_version": {
+            "result": {"model_id": EXAMPLE_MODEL, "version": 1, "status": "ready",
+                       "metrics": dict(_EXAMPLE_METRICS), "scorecard": _EXAMPLE_SCORECARD}
+        },
+        "list_plots": {
+            "result": {
+                "model_id": EXAMPLE_MODEL,
+                "version": 1,
+                "report_charts": True,
+                "items": [
+                    {"id": EXAMPLE_CHARTS[0], "title": "Forecast and actual numbers",
+                     "kind": "vega-lite",
+                     "caption_plain": "The band is where the model expects the numbers."},
+                    {"id": EXAMPLE_CHARTS[1], "title": "Checks of the fit", "kind": "vega-lite",
+                     "caption_plain": "Each bar is one check of the fit."},
+                ],
+                "more": False,
+            }
+        },
+    }  # fmt: skip
+
+
+def _decls(declarations: Sequence[Mapping[str, Any]]) -> list[FunctionDecl]:
+    from mapi_server.services.chat.model import FunctionDecl
+
+    return [
+        FunctionDecl(
+            name=str(d["name"]),
+            description=str(d["description"]),
+            parameters_json_schema=dict(d["parameters"]),
+        )
+        for d in declarations
+    ]
+
+
+def _fields(exc: Exception) -> str:
+    """Where a result did not match its schema: field names only, never a value."""
+    errors = getattr(exc, "errors", None)
+    if not callable(errors):
+        return _word(type(exc).__name__)
+    return ",".join(_word(".".join(map(str, e["loc"]))) for e in errors()[:3])
+
+
+def _check_chooser(args: Mapping[str, Any]) -> str | None:
+    """The server's check of a chooser result that needs no catalog: the argument model, and
+    at least one answer. (The ranking itself is the server's own.)"""
+    from mapi_spec.assistant_tools import SUBMIT_RESULT_ARGS, chooser_answers
+
+    given = SUBMIT_RESULT_ARGS["choose_model"].model_validate(dict(args))
+    return None if chooser_answers(given) else "no question of Help me choose is answered"
+
+
+def _check_setup(args: Mapping[str, Any]) -> str | None:
+    """The server's check of a setup result that needs no database: the argument model of
+    the template, then the Guided wizard's own function on a stored schema (invented here:
+    one time dimension and one number)."""
+    from mapi_spec.assistant_tools import setup_answers, setup_submit_args
+    from mapi_spec.errors import MapiError
+    from mapi_spec.guided import GUIDED_TEMPLATES, GuidedAnswers, build_draft
+    from mapi_spec.schema import DataSchema
+
+    template = GUIDED_TEMPLATES[EXAMPLE_TEMPLATE]
+    given: Any = setup_submit_args(template).model_validate(dict(args))
+    body = GuidedAnswers.model_validate(
+        {
+            "template_id": template.id,
+            "name": given.analysis_name,
+            "stored_dataset": "dataset://example/example_weekly@v1",
+            "answers": setup_answers(template, given),
+        }
+    )
+    stored = DataSchema.model_validate(
+        {
+            "dims": {"week": {"kind": "time", "policy": "extend", "freq": "W-SUN"}},
+            "vars": {"sales": {"dims": ["week"], "dtype": "float64", "role": "target"}},
+        }
+    )
+    try:
+        build_draft(template, body, project="example", stored=stored)
+    except MapiError as exc:
+        return f"the wizard refused the answers at {_word(exc.pointer or 'the answers')}"
+    return None
+
+
+def _check_report(args: Mapping[str, Any]) -> str | None:
+    """The server's own check of a report plan (``validate_candidate``): shape, chart ids,
+    text and every number, against the invented charts and metrics above."""
+    from mapi_server.services import report_narrative as rn
+    from mapi_spec.assistant_tools import SUBMIT_RESULT_ARGS
+    from mapi_spec.scorecard import Scorecard
+
+    given: Any = SUBMIT_RESULT_ARGS["report_plan"].model_validate(dict(args))
+    grounding = rn.grounding_payloads(
+        _EXAMPLE_METRICS, Scorecard.model_validate(_EXAMPLE_SCORECARD)
+    )
+    checked = rn.validate_candidate(
+        given.candidate(), chart_ids=list(EXAMPLE_CHARTS), payloads=grounding
+    )
+    if isinstance(checked, rn.Rejection):
+        return f"the server's check of a plan refused it: {checked.reason} ({checked.detail})"
+    return None
+
+
+async def _task_turn(
+    task: str,
+    question: str,
+    check: Callable[[Mapping[str, Any]], str | None],
+    key: str,
+    model: str,
+    recorder: Recorder,
+    timeout_s: float,
+    *,
+    page: tuple[str, str, int | None] | None = None,
+) -> StepResult:
+    """One turn of ``task`` as the server runs it: the assistant's model settings, its system
+    prompt and its tool list, until the model's ``submit_result`` passes ``check``. As on the
+    server, a result that fails gets one correction, with the reason in the function
+    response; and for ``setup_analysis`` the result function is declared only after a
+    ``detect_roles`` call."""
+    name = f"one turn of the task {task} (the assistant's model, prompt and tools)"
 
     async def body() -> StepResult:
         from mapi_server.services.assistant.model import GeminiAssistantModels
-        from mapi_server.services.assistant.prompt import system_prompt
-        from mapi_server.services.chat.model import (
-            FunctionDecl,
-            function_response_turn,
-            user_text_turn,
+        from mapi_server.services.assistant.prompt import (
+            REPAIR_SETUP_NOT_READY,
+            page_note,
+            system_prompt,
         )
+        from mapi_server.services.chat.model import ModelTurn, function_response_turn
         from mapi_server.settings import Settings
-        from mapi_spec.assistant_tools import (
-            SUBMIT_RESULT,
-            SUBMIT_RESULT_ARGS,
-            assistant_turn_declarations,
-        )
+        from mapi_spec.assistant import PageContext
+        from mapi_spec.assistant_tools import SUBMIT_RESULT, assistant_turn_declarations
+        from mapi_spec.guided import GUIDED_TEMPLATES
         from pydantic import SecretStr, ValidationError
 
         settings = Settings(assistant_provider="gemini", assistant_model=model)
         chat = GeminiAssistantModels(settings, transport=recorder).build(SecretStr(key))
-        decls = [
-            FunctionDecl(
-                name=str(d["name"]),
-                description=str(d["description"]),
-                parameters_json_schema=dict(d["parameters"]),  # type: ignore[arg-type]
+
+        def declared(template_chosen: bool) -> list[FunctionDecl]:
+            template = GUIDED_TEMPLATES[EXAMPLE_TEMPLATE] if template_chosen else None
+            return _decls(
+                assistant_turn_declarations(
+                    task,  # type: ignore[arg-type]
+                    data="details",
+                    guided_locked=False,
+                    **({"template": template} if task == "setup_analysis" else {}),
+                )
             )
-            for d in assistant_turn_declarations("explain", data="details", guided_locked=False)
-        ]
-        system = system_prompt("explain")
-        turns = [user_text_turn(_EXPLAIN_QUESTION)]
+
+        chosen = False
+        decls = declared(chosen)
+        parts: list[dict[str, Any]] = [{"text": question}]
+        if page is not None:
+            context = PageContext.model_validate(
+                {"kind": page[0], "id": page[1], "version": page[2]}
+            )
+            parts.insert(0, {"text": page_note(context)})
+        turns: list[Any] = [ModelTurn(role="user", parts=tuple(parts))]
+        system = system_prompt(task)  # type: ignore[arg-type]
+        canned = _turn_canned()
         tokens: dict[str, int] = {}
         tool_calls = 0
-        for model_calls in range(1, MAX_TURN_CALLS + 1):
+        repaired = False
+        for model_calls in range(1, MAX_TASK_CALLS + 1):
             reply = await chat.generate(
                 system=system, turns=turns, tools=decls, timeout_s=timeout_s
             )
             tokens = _add(tokens, _usage(reply.usage)) if tokens else _usage(reply.usage)
-            submit = [c for c in reply.calls if c.name == SUBMIT_RESULT]
-            if submit:
-                try:
-                    SUBMIT_RESULT_ARGS["explain"].model_validate(submit[0].args)
-                except ValidationError as exc:
-                    where = ",".join(_word(".".join(map(str, e["loc"]))) for e in exc.errors()[:3])
-                    reason = f"the result does not match its schema at: {where}"
-                    return StepResult(name, False, recorder.status, tokens, reason)
-                reason = (
-                    f"a valid result after {model_calls} model call(s) "
-                    f"and {tool_calls} tool call(s); {len(decls)} tools declared"
-                )
-                return StepResult(name, True, recorder.status, tokens, reason)
             if not reply.calls:
                 reason = f"the model answered in text, not through {SUBMIT_RESULT}"
                 return StepResult(name, False, recorder.status, tokens, reason)
-            tool_calls += len(reply.calls)
-            answers = [(call, _CANNED.get(call.name, _NO_DATA)) for call in reply.calls]
+            has_result = SUBMIT_RESULT in {d.name for d in decls}
+            answers: list[tuple[Any, dict[str, Any]]] = []
+            for call in reply.calls:
+                if call.name != SUBMIT_RESULT:
+                    tool_calls += 1
+                    answers.append((call, canned.get(call.name, _NO_DATA)))
+                    chosen = chosen or call.name == "detect_roles"
+                    continue
+                if not has_result:  # a setup before a template is chosen
+                    error = {"code": "NOT_READY", "message": REPAIR_SETUP_NOT_READY}
+                    answers.append((call, {"error": error}))
+                    continue
+                try:
+                    problem = check(call.args if isinstance(call.args, Mapping) else {})
+                except (ValidationError, ValueError) as exc:
+                    problem = f"the result does not match its schema at: {_fields(exc)}"
+                if problem is None:
+                    reason = (
+                        f"a valid result after {model_calls} model call(s) and {tool_calls} "
+                        f"tool call(s); {len(decls)} functions declared"
+                        + ("; one correction" if repaired else "")
+                    )
+                    return StepResult(name, True, recorder.status, tokens, reason)
+                if repaired:
+                    reason = f"the result failed twice: {problem}"
+                    return StepResult(name, False, recorder.status, tokens, reason)
+                repaired = True
+                message = f"The result is not valid. {problem}"
+                answers.append((call, {"error": {"code": "INVALID_RESULT", "message": message}}))
             turns = [*turns, reply.turn, function_response_turn(answers)]
-        reason = f"no result after {MAX_TURN_CALLS} model calls"
+            decls = declared(chosen)
+        reason = f"no result after {MAX_TASK_CALLS} model calls"
         return StepResult(name, False, recorder.status, tokens, reason)
 
     return await _guarded(name, recorder, body)
 
 
+def _check_explain(args: Mapping[str, Any]) -> str | None:
+    from mapi_spec.assistant_tools import SUBMIT_RESULT_ARGS
+
+    SUBMIT_RESULT_ARGS["explain"].model_validate(dict(args))
+    return None
+
+
+async def turn_explain(key: str, model: str, recorder: Recorder, timeout_s: float) -> StepResult:
+    """One turn of the task ``explain``: a question that needs no data, answered through
+    ``submit_result``."""
+    return await _task_turn(
+        "explain", _EXPLAIN_QUESTION, _check_explain, key, model, recorder, timeout_s
+    )
+
+
+async def turn_choose_model(
+    key: str, model: str, recorder: Recorder, timeout_s: float
+) -> StepResult:
+    """One turn of ``choose_model``: the model answers the questions of "Help me choose" from
+    the person's words; the ranking is the app's (here: one invented item)."""
+    return await _task_turn(
+        "choose_model", _CHOOSE_QUESTION, _check_chooser, key, model, recorder, timeout_s
+    )
+
+
+async def turn_setup_analysis(
+    key: str, model: str, recorder: Recorder, timeout_s: float
+) -> StepResult:
+    """One turn of ``setup_analysis`` for an invented dataset with the columns ``week`` and
+    ``sales``: the model must call ``detect_roles`` first; only then is ``submit_result``
+    declared, with one argument for each question of the template. The answers must make a
+    draft with the Guided wizard's own function."""
+    return await _task_turn(
+        "setup_analysis",
+        _SETUP_QUESTION,
+        _check_setup,
+        key,
+        model,
+        recorder,
+        timeout_s,
+        page=("dataset", EXAMPLE_DATASET, None),
+    )
+
+
+async def turn_report_plan(
+    key: str, model: str, recorder: Recorder, timeout_s: float
+) -> StepResult:
+    """One turn of ``report_plan`` for an invented model version with two metrics and two
+    charts: the plan must pass the server's own check of a plan (chart ids, text, and every
+    number in the metrics and the scorecard)."""
+    from mapi_server.services.assistant.tasks import _plan_question
+    from mapi_spec.assistant import ReportNarrativeRequest
+
+    return await _task_turn(
+        "report_plan",
+        _plan_question(ReportNarrativeRequest()),
+        _check_report,
+        key,
+        model,
+        recorder,
+        timeout_s,
+        page=("model", EXAMPLE_MODEL, 1),
+    )
+
+
 TASK_TURNS: Final[tuple[Callable[[str, str, Recorder, float], Awaitable[StepResult]], ...]] = (
     turn_explain,
+    turn_choose_model,
+    turn_setup_analysis,
+    turn_report_plan,
 )
+TURN_TASKS: Final = ("explain", "choose_model", "setup_analysis", "report_plan")
+"""The tasks that have a turn in :data:`TASK_TURNS`, in that order (the paste block names
+them)."""
 
 TASKS: Final = ("explain", "choose_model", "setup_analysis", "report_plan")
 DASHBOARD_CHAT: Final = "dashboard chat"

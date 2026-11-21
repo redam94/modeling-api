@@ -639,10 +639,43 @@ def test_an_attempt_has_a_candidate_or_the_reason_it_has_none() -> None:
         ModelAttempt(candidate={}, failure="timeout")
 
 
-async def test_the_model_path_of_this_unit_calls_nothing() -> None:
+async def test_without_a_registered_model_path_the_answer_is_off() -> None:
+    """This module is a port: it asks whatever path the assistant registered, and without
+    one it calls nothing."""
     request = ReportNarrativeRequest()
+    before = rn.register_model_path(None)
+    try:
+        attempt = await rn.assistant_candidate(
+            None, None, None, request, chart_ids=IDS, grounding=PAYLOADS,  # type: ignore[arg-type]
+        )  # fmt: skip
+        assert attempt == ModelAttempt(failure="off")
+
+        seen: list[dict[str, object]] = []
+
+        async def path(ctx: object, session: object, auth: object, req: object, **kw: object):
+            seen.append({"request": req, **kw})
+            return ModelAttempt(candidate={"summary": ["x"]})
+
+        assert rn.register_model_path(path) is None
+        attempt = await rn.assistant_candidate(
+            None, None, None, request, chart_ids=IDS, grounding=PAYLOADS, model_id="mdl_x",  # type: ignore[arg-type]
+        )  # fmt: skip
+        assert attempt.candidate == {"summary": ["x"]}
+        # the request, the chart ids, the grounding and whatever the route adds, unchanged
+        assert seen == [
+            {"request": request, "chart_ids": IDS, "grounding": PAYLOADS, "model_id": "mdl_x"}
+        ]
+    finally:
+        rn.register_model_path(before)
+
+
+async def test_the_assistants_path_answers_off_when_it_is_not_called_from_a_route() -> None:
+    """Without the web request of a person there is nobody to ask a model for: no call."""
+    from mapi_server.services.assistant import tasks
+
+    assert rn._MODEL_PATH is tasks.report_plan_candidate  # registered when it was loaded
     attempt = await rn.assistant_candidate(
-        None, None, None, request, chart_ids=IDS, grounding=PAYLOADS,  # type: ignore[arg-type]
+        None, None, None, ReportNarrativeRequest(), chart_ids=IDS, grounding=PAYLOADS,  # type: ignore[arg-type]
     )  # fmt: skip
     assert attempt == ModelAttempt(failure="off")
 

@@ -17,10 +17,29 @@ Three modes of :class:`FakeAssistantModel`:
   both, with a token count (optionally thought tokens, a finish reason or a model error);
 * **decided** — ``decide(system, turns, tools)`` returns the step of each call (the injection
   tests use it for a model that obeys whatever reaches it as an instruction);
-* **default** (neither) — a fixed behaviour for each task: one read-tool call, then a valid
-  ``submit_result``. For ``explain`` the read is the thing the page note names (a model
-  version, a run, a dataset), else ``explain_term``; the result says, in fixed words, what was
-  read.
+* **default** (neither) — a fixed behaviour for each of the four tasks
+  (:func:`default_step`): read, then a valid ``submit_result``. It needs no key of a provider,
+  so the web app and the browser tests can run every flow with it:
+
+  * ``explain`` reads the thing the page note names (a model version, a run, a dataset), else
+    ``explain_term``; the result says, in fixed words, what was read;
+  * ``choose_model`` calls ``recommend_models`` with a goal it takes from the person's words
+    (a few fixed key words; ``forecast`` without one), then gives that answer and one fixed
+    reason for the first item of the app's ranking;
+  * ``setup_analysis`` takes the dataset of the page note (else the first of
+    ``list_datasets``) and calls ``detect_roles`` for one Guided template after the other,
+    in a fixed order, until one fits the dataset and the app suggests an answer to each of
+    its required questions; then it gives those answers. A word of the person's message
+    puts a template first ("forecast": the weekly forecast; "media", "marketing", "spend"
+    or "budget": the media mix), so one read is enough when the data fits it. When the
+    server refuses the answers, it goes on with the next template once. The server builds
+    the draft and the proposal to save it, as for a real model;
+  * ``report_plan`` calls ``list_plots`` for the model version of the page note and gives a
+    plan in fixed words that keeps every chart, in the order of the list. Its words hold no
+    number, so the plan passes the checks of a real plan.
+
+  A correction the server asks for is answered with the plain form for ``explain`` and with
+  no result for ``choose_model`` and ``report_plan`` (the turn then takes its fallback).
 
 Every call is recorded (:attr:`FakeAssistantModels.calls`: the system text and the turns the
 model saw; :attr:`~FakeAssistantModels.tools_seen`: the declared function names), so tests can
@@ -36,6 +55,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from mapi_spec.assistant_tools import SUBMIT_RESULT
+from mapi_spec.guided import GUIDED_TEMPLATES
 from pydantic import SecretStr
 
 from mapi_server.services.assistant.prompt import PAGE_NOTE_PREFIX, task_of
@@ -322,13 +342,206 @@ def _first_read(
     return None
 
 
+def _question(turns: Sequence[ModelTurn]) -> str:
+    """The person's newest words (without the page note)."""
+    for turn in reversed(turns):
+        if turn.role != "user" or any("functionResponse" in p for p in turn.parts):
+            continue
+        texts = [p["text"] for p in turn.parts if isinstance(p.get("text"), str)]
+        words = [t for t in texts if not t.startswith(PAGE_NOTE_PREFIX)]
+        if words:
+            return " ".join(words)
+    return ""
+
+
+def _ok(results: dict[str, list[dict[str, Any]]], name: str) -> dict[str, Any] | None:
+    """The newest result of ``name`` that is not an error."""
+    for response in reversed(results.get(name, [])):
+        result = response.get("result")
+        if isinstance(result, dict):
+            return result
+    return None
+
+
+_GOAL_WORDS: Final[tuple[tuple[str, str], ...]] = (
+    ("budget", "plan_budget"),
+    ("campaign", "measure_impact"),
+    ("launch", "measure_impact"),
+    ("marketing", "explain_marketing"),
+    ("media", "explain_marketing"),
+    ("choose", "understand_choices"),
+    ("forecast", "forecast"),
+)
+_DEFAULT_GOAL: Final = "forecast"
+
+
+def _choose_step(
+    turns: Sequence[ModelTurn], declared: set[str], results: dict[str, list[dict[str, Any]]]
+) -> FakeTurnStep:
+    words = _question(turns).lower()
+    goal = next((value for word, value in _GOAL_WORDS if word in words), _DEFAULT_GOAL)
+    answers: dict[str, Any] = {"goal": [goal]}
+    if "recommend_models" in declared and "recommend_models" not in results:
+        return FakeTurnStep(calls=[("recommend_models", answers)], usage=_tokens(turns))
+    ranking = _ok(results, "recommend_models") or {}
+    items = [i for i in ranking.get("items", []) if isinstance(i, dict) and i.get("id")]
+    result = dict(answers)
+    if items:
+        result["reason_items"] = [str(items[0]["id"])]
+        result["reasons"] = ["The local test assistant took the first item of the ranking."]
+    return FakeTurnStep(calls=[(SUBMIT_RESULT, result)], usage=_tokens(turns))
+
+
+_SETUP_LAST: Final = ("campaign_impact", "weekly_forecast")
+_SETUP_ORDER: Final[tuple[str, ...]] = (
+    # the templates that ask the most of a dataset first: a dataset that fits one of them
+    # would also "fit" the plain forecast, which is tried last
+    *(t for t in GUIDED_TEMPLATES if t not in _SETUP_LAST),
+    *_SETUP_LAST,
+)
+_SETUP_WORDS: Final[tuple[tuple[str, str], ...]] = (
+    ("forecast", "weekly_forecast"),
+    ("media", "geo_mmm"),
+    ("marketing", "geo_mmm"),
+    ("spend", "geo_mmm"),
+    ("budget", "geo_mmm"),
+)
+_SETUP_FIXED: Final = frozenset(
+    {"template_id", "dataset_id", "dataset_version", "analysis_name", "reasons"}
+)
+
+
+def _setup_order(words: str) -> list[str]:
+    first = next((t for word, t in _SETUP_WORDS if word in words and t in GUIDED_TEMPLATES), None)
+    return [*([first] if first else []), *(t for t in _SETUP_ORDER if t != first)]
+
+
+def _fits(detected: dict[str, Any]) -> bool:
+    issues = detected.get("issues")
+    return not (
+        isinstance(issues, list)
+        and any(isinstance(i, dict) and i.get("severity") == "error" for i in issues)
+    )
+
+
+def _setup_step(
+    page: tuple[str, str, str | None] | None,
+    turns: Sequence[ModelTurn],
+    tools: Sequence[FunctionDecl],
+    results: dict[str, list[dict[str, Any]]],
+) -> FakeTurnStep:
+    declared = {t.name: t for t in tools}
+    nothing = FakeTurnStep(text="", usage=_tokens(turns))
+    dataset_id = page[1] if page is not None and page[0] == "dataset" else None
+    if dataset_id is None:
+        listed = _ok(results, "list_datasets")
+        if listed is None:
+            if "list_datasets" in declared and "list_datasets" not in results:
+                return FakeTurnStep(calls=[("list_datasets", {"limit": 5})], usage=_tokens(turns))
+            return nothing
+        ids = [d.get("id") for d in listed.get("items", []) if isinstance(d, dict)]
+        if not ids or not isinstance(ids[0], str):
+            return nothing
+        dataset_id = ids[0]
+    order = _setup_order(_question(turns).lower())
+    detections = results.get("detect_roles", [])
+    refused = len(results.get(SUBMIT_RESULT, []))
+    if refused > 1:
+        return nothing  # the server refused twice: the turn takes its fallback
+
+    def next_template() -> FakeTurnStep:
+        if "detect_roles" not in declared or len(detections) >= len(order):
+            return nothing
+        args = {"dataset_id": dataset_id, "template_id": order[len(detections)]}
+        return FakeTurnStep(calls=[("detect_roles", args)], usage=_tokens(turns))
+
+    if not detections:
+        return next_template()
+    detected = detections[-1].get("result")
+    submit = declared.get(SUBMIT_RESULT)
+    # the newest submit answer came after the newest detection: those answers were refused
+    stale = refused and _newest(turns) == SUBMIT_RESULT
+    if not isinstance(detected, dict) or not _fits(detected) or submit is None or stale:
+        return next_template()
+    # the result function now takes the answers of that template: give the app's suggestions
+    schema = submit.parameters_json_schema
+    wanted = schema.get("properties", {})
+    template_id = str(detected.get("template_id", ""))
+    result: dict[str, Any] = {
+        "template_id": template_id,
+        "dataset_id": dataset_id,
+        "analysis_name": "assistant-" + template_id.replace("_", "-"),
+        "reasons": ["The local test assistant used the answers that the app suggested."],
+    }
+    for question in detected.get("questions", []):
+        if not isinstance(question, dict) or question.get("question_id") not in wanted:
+            continue
+        answer = question.get("answers") or question.get("answer")
+        if answer not in (None, [], ""):
+            result[str(question["question_id"])] = answer
+    if set(schema.get("required", [])) - set(result) - _SETUP_FIXED:
+        return next_template()  # the app has no suggestion for a required question
+    return FakeTurnStep(calls=[(SUBMIT_RESULT, result)], usage=_tokens(turns))
+
+
+def _newest(turns: Sequence[ModelTurn]) -> str | None:
+    """The name of the function whose response is the last one the model was sent."""
+    for turn in reversed(turns):
+        names = [
+            str(p["functionResponse"].get("name")) for p in turn.parts if "functionResponse" in p
+        ]
+        if names:
+            return names[-1]
+    return None
+
+
+def _report_step(
+    page: tuple[str, str, str | None] | None,
+    turns: Sequence[ModelTurn],
+    declared: set[str],
+    results: dict[str, list[dict[str, Any]]],
+) -> FakeTurnStep:
+    if page is None or page[0] != "model" or "list_plots" not in declared:
+        return FakeTurnStep(text="", usage=_tokens(turns))
+    if "list_plots" not in results:
+        args: dict[str, Any] = {"model_id": page[1]}
+        if page[2] is not None:
+            args["version"] = int(page[2])
+        return FakeTurnStep(calls=[("list_plots", args)], usage=_tokens(turns))
+    listed = _ok(results, "list_plots") or {}
+    ids = [str(c["id"]) for c in listed.get("items", []) if isinstance(c, dict) and c.get("id")]
+    result = {
+        "summary": [
+            "This is the local test assistant. It read the charts of this report and wrote "
+            "this plan without a language model.",
+        ],
+        "chart_ids": ids,
+        "findings": ["The local test assistant read this chart." for _ in ids],
+        "order": ids,
+        "leave_out": [],
+        "recommendations": ["Read the checks of the model before you use these results."],
+    }
+    return FakeTurnStep(calls=[(SUBMIT_RESULT, result)], usage=_tokens(turns))
+
+
 def default_step(
     system: str, turns: Sequence[ModelTurn], tools: Sequence[FunctionDecl]
 ) -> FakeTurnStep:
-    """The unscripted behaviour: one read, then a valid result (see the module text)."""
+    """The unscripted behaviour: read, then a valid result (see the module text)."""
     declared = {t.name for t in tools}
     task = task_of(system)
     page, results = _since_last_question(turns)
+    if task in ("choose_model", "setup_analysis", "report_plan"):
+        if task == "setup_analysis":
+            return _setup_step(page, turns, tools, results)
+        if SUBMIT_RESULT in results:
+            # the server refused the result: this model has no better one, the turn falls back
+            return FakeTurnStep(text="", usage=_tokens(turns))
+        if SUBMIT_RESULT not in declared:
+            return FakeTurnStep(text="", usage=_tokens(turns))
+        if task == "choose_model":
+            return _choose_step(turns, declared, results)
+        return _report_step(page, turns, declared, results)
     if task != "explain" or SUBMIT_RESULT not in declared:
         # a task this local model has no result for: say nothing, the loop falls back
         return FakeTurnStep(text="", usage=_tokens(turns))

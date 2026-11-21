@@ -2993,6 +2993,12 @@ export interface paths {
          *     that is empty or too long after links and markup are removed, or one number that is
          *     not in the stored metrics and scorecard of the model version rejects it.
          *
+         *     With the assistant, the plan is one task of the signed-in person: their own model API
+         *     key, their daily allowance and their turns per minute (``429 RATE_LIMITED`` with
+         *     ``Retry-After`` when they asked too often; the turns of ``POST /v1/assistant/turns``
+         *     count together with these). The model gets one repair round with the reasons of a
+         *     plan that failed the checks, then the answer is the template's.
+         *
          *     Web session only: an API token answers ``403``. Nothing is stored.
          */
         post: operations["create_report_narrative"];

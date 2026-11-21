@@ -24,7 +24,26 @@
    exists in the person's project), the body is built with the operation's own request model
    (``ProposeFitArgs.request()`` and its siblings) and a
    :class:`~mapi_spec.assistant.Proposal` comes back whose summary the server wrote from the
-   validated values.
+   validated values: the action, the target by its stored name, and the settings as a short
+   list. No word of the model is in it. The browser confirms a proposal by calling its
+   operation with ``Idempotency-Key: asst-<proposal id>``
+   (:func:`~mapi_spec.assistant.proposal_idempotency_key`).
+
+Proposals and who gets them:
+
+* ``propose_fit`` — a valid revision of a saved spec of the project, for a person who may
+  create runs. In a **Guided-locked** project, a person the lock holds gets it only for a
+  Guided analysis (a spec that keeps to its template, the rule the spec routes apply): the
+  run route itself does not look at the lock, so the check is here;
+* ``propose_exploration`` and ``propose_workflow_run`` — not offered at all to a person the
+  Guided lock holds;
+* ``propose_report_export`` — a model version of the project and, for an uploaded template,
+  one that is ready and makes that format;
+* ``propose_save_spec`` — the Guided draft the server built and validated in this turn
+  (:attr:`ToolEnv.draft_yaml`; ``NO_DRAFT`` without one). ``fit_after`` follows the
+  person's permissions when the call does not say: ``true`` for a person who may create
+  runs, else ``false`` (the card then shows "Save the analysis" and says why it does not
+  fit). An explicit ``fit_after: true`` from a person who may not create runs is refused.
 
 Data levels (what may leave the workspace; never a row or a cell of a dataset):
 
@@ -45,12 +64,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, cast
 from urllib.parse import urlencode
 
 from mapi_spec._dto import new_id
+from mapi_spec.about import ChooserAnswer, ChooserResult
 from mapi_spec.api import RouteScope
 from mapi_spec.assistant import (
     ASSISTANT_MAX_PROPOSALS,
@@ -99,7 +119,9 @@ __all__ = [
     "context_readable",
     "declared_tools",
     "guided_locked_for",
+    "lookup_term",
     "permitted",
+    "recommendations",
     "required_operations",
 ]
 
@@ -132,7 +154,8 @@ REUSES: Final[dict[str, str]] = {
     "list_guided_templates": "mapi_server.api.guided.list_guided_templates (the route handler)",
     "list_workflow_templates": "mapi_server.services.workflows.node_catalog.templates_for "
     "on the base catalog",
-    "explain_term": "mapi_spec.dashboards.GLOSSARY and mapi_spec.scorecard.SCORECARD_CHECKS",
+    "explain_term": "mapi_spec.glossary (the words of the model and run pages), "
+    "mapi_spec.dashboards.GLOSSARY and mapi_spec.scorecard.SCORECARD_CHECKS",
     "list_datasets": "mapi_server.api.datasets.list_datasets (the route handler)",
     "get_dataset_summary": "mapi_server.api.datasets.get_dataset and get_dataset_version "
     "(the route handlers); at details mapi_server.api.guided.dataset_profiles",
@@ -184,8 +207,16 @@ class ToolEnv:
 
     ``ctx`` is the request's own context (``ctx.scope`` is the project of the request and
     ``ctx.request`` the caller). ``declared`` holds the names declared to the model in this
-    turn. ``draft_yaml`` is the spec text of a Guided draft the server built in this turn
-    (``None`` until a task builds one)."""
+    turn. ``guided_locked``: the caller is held to Guided mode in this project.
+
+    ``draft_yaml`` is the spec text of a Guided draft the server built **and validated** in
+    this turn (``None`` until a task builds one); ``draft_target`` and ``draft_settings``
+    are what the card of its proposal shows (the name of the analysis; the template, the
+    dataset and the answers, all read or checked by the server).
+
+    ``report_of`` and ``report_charts`` (the report plan only): the model version the plan
+    is for and the charts of its report, in report order, so ``list_plots`` answers with
+    exactly the charts a narrative may name."""
 
     ctx: ServerContext
     auth: RequestAuth
@@ -193,6 +224,11 @@ class ToolEnv:
     level: AssistantData
     declared: frozenset[str]
     draft_yaml: str | None = None
+    guided_locked: bool = False
+    draft_target: str | None = None
+    draft_settings: tuple[tuple[str, str], ...] = ()
+    report_of: tuple[str, int] | None = None
+    report_charts: tuple[Mapping[str, Any], ...] = field(default=())
 
     def allows(self, needed: AssistantData) -> bool:
         return assistant_data_allows(self.level, needed)
@@ -339,17 +375,30 @@ def _issues(issues: Sequence[Any], limit: int = 10) -> list[dict[str, Any]]:
 # These take a platform session (as their routes do) and read nothing of a tenant.
 
 
-async def _recommend_models(env: ToolEnv, s: AsyncSession, args: BaseModel) -> dict[str, Any]:
+RECOMMENDATION_LIMIT: Final = 5
+"""How many ranked items ``recommend_models`` and the result of ``choose_model`` hold."""
+
+
+async def recommendations(
+    ctx: ServerContext, s: AsyncSession, answers: Sequence[ChooserAnswer]
+) -> ChooserResult:
+    """The app's own ranking of the base catalog for ``answers``: the handler of ``GET
+    /v1/catalog/recommendations`` (so :func:`mapi_spec.about.recommend` on the same
+    candidates as "Help me choose"). ``s`` is a platform session, as that route's."""
     from starlette.requests import Request
 
     from mapi_server.api.meta import recommend_catalog_items
 
     # the route reads its answers from the query: hand it the same answers as a query
-    query = [(a.question_id, v) for a in chooser_answers(args) for v in a.values]
+    query = [(a.question_id, v) for a in answers for v in a.values]
     request = Request(
         {"type": "http", "method": "GET", "headers": [], "query_string": urlencode(query).encode()}
     )
-    result = await recommend_catalog_items(request, env.ctx, s, kind=None, limit=5)
+    return await recommend_catalog_items(request, ctx, s, kind=None, limit=RECOMMENDATION_LIMIT)
+
+
+async def _recommend_models(env: ToolEnv, s: AsyncSession, args: BaseModel) -> dict[str, Any]:
+    result = await recommendations(env.ctx, s, chooser_answers(args))
     return {
         "items": [
             {
@@ -447,12 +496,38 @@ async def _list_workflow_templates(
     }
 
 
-async def _explain_term(env: ToolEnv, s: AsyncSession, args: BaseModel) -> dict[str, Any]:
+def lookup_term(term: str) -> dict[str, Any] | None:
+    """What the app says about one of its words, or ``None`` when it has no stored
+    explanation. In this order:
+
+    1. a name of the model and run pages (:mod:`mapi_spec.glossary`: metrics, the checks of
+       a fit, the rows of the Capabilities card; other spellings and ``coverage_<level>``
+       names count). The assistant works on those pages, so this meaning comes first. When
+       the same word also is a word of a dashboard with **another** meaning (``accuracy``,
+       ``bias``), that meaning is given too, labelled (``on_a_dashboard``);
+    2. a word of a dashboard (:data:`mapi_spec.dashboards.GLOSSARY`);
+    3. a check of the scorecard, by its id, code or metric
+       (:data:`mapi_spec.scorecard.SCORECARD_CHECKS`).
+
+    An explanation's ``terms`` are kept only when this function knows them."""
     from mapi_spec.dashboards import GLOSSARY
+    from mapi_spec.glossary import model_term, model_term_key
     from mapi_spec.scorecard import SCORECARD_CHECKS
 
-    term = str(getattr(args, "term", "")).lower()
+    term = term.strip().lower()
     glossary: dict[str, str] = {str(k): v for k, v in GLOSSARY.items()}
+    found = model_term(term)
+    if found is not None:
+        out: dict[str, Any] = {
+            "term": term,
+            "source": "model_pages",
+            "key": model_term_key(term),
+            "label": found.label,
+            "text": found.text,
+        }
+        if term in glossary and glossary[term] != found.text:
+            out["on_a_dashboard"] = glossary[term]
+        return out
     if term in glossary:
         return {"term": term, "source": "glossary", "text": glossary[term]}
     for check in SCORECARD_CHECKS.values():
@@ -465,11 +540,18 @@ async def _explain_term(env: ToolEnv, s: AsyncSession, args: BaseModel) -> dict[
                 "category": check.category,
                 "what_to_do_when_it_fails": check.suggested_action,
             }
-    raise _ToolError(
-        "NOT_FOUND",
-        "the app has no stored explanation of this word; explain it in plain language "
-        "yourself, and say that it is your own explanation",
-    )
+    return None
+
+
+async def _explain_term(env: ToolEnv, s: AsyncSession, args: BaseModel) -> dict[str, Any]:
+    found = lookup_term(str(getattr(args, "term", "")))
+    if found is None:
+        raise _ToolError(
+            "NOT_FOUND",
+            "the app has no stored explanation of this word; explain it in plain language "
+            "yourself, and say that it is your own explanation",
+        )
+    return found
 
 
 # ============================================================================= project tools
@@ -602,11 +684,14 @@ async def _detect_roles(env: ToolEnv, s: AsyncSession, args: BaseModel) -> dict[
         {"template_id": getattr(args, "template_id", ""), "dataset": ref, "stored": True}
     )
     found = await detect_roles(env.ctx, s, body)
+    asked = _questions_of(found.template_id)
     return {
         "template_id": found.template_id,
+        "dataset_id": ds.id,
         "questions": [
             {
                 "question_id": q.question_id,
+                **asked.get(q.question_id, {}),
                 "answer": q.answer if isinstance(q.answer, str | int | float | bool) else None,
                 "answers": [_t(v, _NAME) for v in q.answer[:20]]
                 if isinstance(q.answer, list)
@@ -622,6 +707,32 @@ async def _detect_roles(env: ToolEnv, s: AsyncSession, args: BaseModel) -> dict[
         "unassigned": [_t(c, _NAME) for c in found.unassigned[:30]],
         "issues": _issues(found.issues),
     }
+
+
+def _questions_of(template_id: str) -> dict[str, dict[str, Any]]:
+    """What each question of a Guided template asks, by question id: its words, its kind,
+    whether it needs an answer, and its choices or number limits. Text of the app's own
+    catalog; it goes to the model in the function result, like every other text."""
+    from mapi_spec.guided import GUIDED_TEMPLATES
+
+    template = GUIDED_TEMPLATES.get(template_id)
+    if template is None:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for q in template.questions:
+        row: dict[str, Any] = {
+            "prompt_plain": _t(q.prompt_plain, _LINE),
+            "kind": q.kind,
+            "required": q.required and q.default is None,
+        }
+        if q.choices:
+            row["choices"] = [
+                {"value": _t(c.value, 64), "label": _t(c.label, _NAME)} for c in q.choices[:32]
+            ]
+        if q.kind == "number":
+            row["minimum"], row["maximum"] = _num(q.minimum), _num(q.maximum)
+        out[q.id] = row
+    return out
 
 
 def _run_row(run: Any) -> dict[str, Any]:
@@ -767,6 +878,24 @@ async def _list_plots(env: ToolEnv, s: AsyncSession, args: BaseModel) -> dict[st
     from mapi_server.api.models import list_plots
 
     mv = await _model_version(env, s, args)
+    if env.report_of == (mv.model_id, mv.version):
+        # the plan of a report: exactly the charts of that report, in report order (the
+        # first 24 as the export picks them), so the plan can name every chart it is given
+        return {
+            "model_id": mv.model_id,
+            "version": mv.version,
+            "report_charts": True,
+            "items": [
+                {
+                    "id": _t(c.get("id"), _NAME),
+                    "title": _t(c.get("title"), _NAME),
+                    "kind": _t(c.get("kind"), 40),
+                    "caption_plain": _t(c.get("caption")),
+                }
+                for c in env.report_charts
+            ],
+            "more": False,
+        }
     page = await list_plots(env.ctx, s, mv.model_id, mv.version, limit=_LIST, cursor=None)
     return {
         "model_id": mv.model_id,
@@ -931,9 +1060,18 @@ def _proposal(
 
 
 async def _propose_fit(env: ToolEnv, s: AsyncSession, args: Any) -> Proposal:
+    from mapi_spec.guided import guided_lock_issues
+
     name, rev = await _spec_revision(env, s, args.spec_id, args.revision)
     if not rev.valid:
         raise _ToolError("INVALID", "this spec revision has validation problems and cannot be fit")
+    if env.guided_locked and guided_lock_issues(rev.document):
+        # the run route does not apply the lock; a locked person gets no proposal for a
+        # spec they could not have written themselves
+        raise _ToolError(
+            "NOT_AVAILABLE",
+            "this project is locked to Guided mode, and this spec is not a Guided analysis",
+        )
     return _proposal(
         args.request(),
         action="Fit the model",
@@ -995,6 +1133,7 @@ async def _propose_workflow_run(env: ToolEnv, s: AsyncSession, args: Any) -> Pro
         args.request(),
         action="Run the workflow",
         target=f"{wf.name}, revision {revision}",
+        settings=[("Revision", revision)],
     )
 
 
@@ -1003,11 +1142,17 @@ async def _propose_save_spec(env: ToolEnv, s: AsyncSession, args: Any) -> Propos
         raise _ToolError(
             "NO_DRAFT", "no analysis was prepared in this turn, so there is nothing to save"
         )
+    if args.fit_after:
+        fit = "yes, after it is saved"
+    elif _allowed(env.auth, ("create_run",)):
+        fit = "no"
+    else:
+        fit = "no: your role in this project cannot start a fit"
     return _proposal(
         args.request(spec_yaml=env.draft_yaml),
         action="Save the analysis" + (" and fit the model" if args.fit_after else ""),
-        target="A new Guided analysis",
-        settings=[("Fit after saving", "yes" if args.fit_after else "no")],
+        target=env.draft_target or "A new Guided analysis",
+        settings=[*env.draft_settings[:11], ("Fit the model", fit)],
         fit_after=bool(args.fit_after),
     )
 
@@ -1052,6 +1197,9 @@ async def call_tool(
             "INVALID_ARGUMENTS",
             "the arguments are not valid: " + ", ".join(f or "(the arguments)" for f in fields),
         )
+    if name == "propose_save_spec" and "fit_after" not in args.model_fields_set:
+        # the default follows the person: fit after saving only when they may create runs
+        args = args.model_copy(update={"fit_after": _allowed(env.auth, ("create_run",))})
     try:
         authorize(env.auth, required_operations(decl, args, env.level))
     except MapiError:

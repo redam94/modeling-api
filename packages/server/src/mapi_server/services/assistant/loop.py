@@ -20,26 +20,35 @@ returns an :class:`~mapi_spec.assistant.AssistantTurnResponse`: the model's answ
    the model;
 5. **the loop**: the fixed instructions (:func:`.prompt.system_prompt`), the history as text
    turns, the page note (typed ids, only after the server read that thing as the person) and
-   the functions of the turn. Before every model call the credential is checked again
-   (:func:`~mapi_server.auth.request.still_authorized`), then the browser's connection, the
-   turn's deadline and the allowance. Each function call runs through
+   the functions of the turn. Before every model call and every function call the caller is
+   resolved again from the request (:func:`fresh_auth`, the check of
+   :func:`~mapi_server.auth.request.still_authorized`): access that is gone ends the turn
+   (``403``), and the roles the function calls are checked against are the roles of **now**,
+   so a role taken away during a turn stops the next call that needs it. Then the browser's
+   connection, the turn's deadline and the allowance. Each function call runs through
    :func:`.tools.call_tool` (permission checked again, as the person, in the request's
    project) and its capped result goes back only as ``functionResponse`` JSON. At most
    ``assistant_max_tool_calls`` calls and :data:`~mapi_spec.assistant.ASSISTANT_MAX_PROPOSALS`
    proposals; each call and the turn have a time limit;
-6. **the result**: the model finishes with one ``submit_result`` call, validated by the
-   task's result model (:class:`TaskSpec`). A result that fails, or an answer without a
-   result, gets one repair round; a second failure is the fallback ``invalid_output``. Text
-   passes :func:`~mapi_server.services.chat.postfilter.clean_reply` and is signed.
+6. **the result**: the model finishes with one ``submit_result`` call, checked by the task
+   (:meth:`TaskRun.finish`): the task's argument model, then the server's own check of what
+   the result claims (numbers, ids, a draft, a ranking). A result that fails, or an answer
+   without a result, gets one repair round whose reasons go back in the function response;
+   a second failure is the fallback ``invalid_output``. Text passes
+   :func:`~mapi_server.services.chat.postfilter.clean_reply` and is signed.
 
 Every model failure is a fallback (:data:`FALLBACK_OF_MODEL_ERROR`), never an error page: a
-refused key marks the key ``invalid`` and answers ``key_invalid``. Tokens are charged to the
-person's allowance after every model call, also a failed one, and the turn's counts go to
-``assistant_usage``. Nothing of a prompt, an answer, a tool result or a key is logged: the log
-line of a turn holds counts and kinds only.
+refused key marks the key ``invalid`` and answers ``key_invalid``. The first model call the
+provider answers marks the key as used, and a key that was stored ``unchecked`` becomes ``ok``
+(:func:`~.keys.mark_working`). Tokens are charged to the person's allowance after every model
+call, also a failed one, and the turn's counts go to ``assistant_usage``. Nothing of a prompt,
+an answer, a tool result or a key is logged: the log line of a turn holds counts and kinds
+only.
 
-A task has a model path when it is registered (:func:`register_task`). v0.24's loop unit
-registers ``explain``; the other tasks answer the fallback ``off`` until their unit adds them.
+A task has a model path when it is registered (:func:`register_task`); :mod:`.tasks`
+registers the four tasks of v0.24 when this module is imported. :func:`run_task` is the loop
+of one task for one request: :func:`run_turn` uses it for the turn route, and the plan of a
+report's narrative uses it from its own route.
 """
 
 from __future__ import annotations
@@ -49,9 +58,10 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, get_args
 
+from mapi_spec.api import RouteScope
 from mapi_spec.assistant import (
     ASSISTANT_FALLBACK_CODES,
     ASSISTANT_MAX_PROPOSALS,
@@ -64,27 +74,21 @@ from mapi_spec.assistant import (
     AssistantFallbackKind,
     AssistantKeyStatus,
     AssistantMessage,
-    AssistantResult,
     AssistantTask,
     AssistantTurnRequest,
     AssistantTurnResponse,
     AssistantTurnTask,
     AssistantUnavailableReason,
     AssistantUsage,
-    Explanation,
+    PageContext,
     Proposal,
     assistant_data_allows,
 )
-from mapi_spec.assistant_tools import (
-    SUBMIT_RESULT,
-    SubmitExplanationArgs,
-    function_parameters,
-    submit_result_declaration,
-)
+from mapi_spec.assistant_tools import SUBMIT_RESULT, SUBMIT_RESULT_SUMMARY, function_parameters
 from mapi_spec.errors import ErrorCode, MapiError
 from pydantic import ValidationError
 
-from mapi_server.auth.request import RequestAuth, still_authorized
+from mapi_server.auth.request import Credential, RequestAuth, _AuthFailure, _resolve
 from mapi_server.db import models as m
 from mapi_server.services.assistant import budget, keys, tools, usage
 from mapi_server.services.assistant.history import (
@@ -97,12 +101,7 @@ from mapi_server.services.assistant.history import (
 )
 from mapi_server.services.assistant.keys import Person
 from mapi_server.services.assistant.model import AssistantModels, model_for_person
-from mapi_server.services.assistant.prompt import (
-    REPAIR_NO_RESULT,
-    TASK_INSTRUCTIONS,
-    page_note,
-    system_prompt,
-)
+from mapi_server.services.assistant.prompt import REPAIR_NO_RESULT, page_note, system_prompt
 from mapi_server.services.assistant.validate import PAID_TIER_MODELS
 from mapi_server.services.chat.model import (
     ChatModel,
@@ -118,6 +117,7 @@ from mapi_server.services.chat.model import (
 )
 from mapi_server.services.chat.postfilter import clean_reply
 from mapi_server.services.quotas import kill_switches
+from mapi_server.services.runs import now
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -127,14 +127,20 @@ if TYPE_CHECKING:
 __all__ = [
     "FALLBACK_OF_MODEL_ERROR",
     "Gates",
+    "ResultInvalid",
+    "TaskFallback",
+    "TaskOutcome",
+    "TaskRun",
     "TaskSpec",
     "advertise_task",
     "availability",
     "check_gates",
+    "fresh_auth",
     "offered_tasks",
     "project_data_level",
     "register_task",
     "registered_tasks",
+    "run_task",
     "run_turn",
     "unregister_task",
 ]
@@ -169,21 +175,79 @@ _ACCEPTED: Final[dict[str, Any]] = {"result": {"accepted": True}}
 # ==================================================================================== tasks
 
 
+class ResultInvalid(ValueError):
+    """A result the server's own check refused. ``message`` goes back to the model in the
+    function response of the repair round: fixed words of the platform with field names, ids
+    and counts, and at most text that a function of this turn already returned."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
 @dataclass(frozen=True, slots=True)
 class TaskSpec:
     """The model path of one task: how its result is asked for and checked.
 
     ``instructions`` is the fixed section of the task in the system instruction (no text of
-    a workspace); ``submit`` is the declaration of ``submit_result`` for the task; ``parse``
-    turns its arguments into the task's result and raises ``ValidationError`` or
-    ``ValueError`` for a result that is not valid (it also cleans every text the person will
-    see); ``reply_text`` is the text of the reply turn (what goes into the signed history)."""
+    a workspace); ``submit`` is the declaration of ``submit_result`` for the task (``None``
+    when the declaration depends on the turn: see :meth:`TaskRun.submit`); ``parse`` turns
+    its arguments into the task's result and raises ``ValidationError`` or ``ValueError``
+    for a result that is not valid (it also cleans every text the person will see);
+    ``reply_text`` is the text of the reply turn (what goes into the signed history).
 
-    task: AssistantTurnTask
+    ``run`` makes the object that follows one turn of the task (:class:`TaskRun`: what the
+    functions returned, the server's check of the result, the proposals that follow from
+    it). The default only calls ``parse``."""
+
+    task: AssistantTask
     instructions: str
-    submit: FunctionDecl
-    parse: Callable[[Mapping[str, Any]], AssistantResult]
-    reply_text: Callable[[AssistantResult], str]
+    submit: FunctionDecl | None
+    parse: Callable[[Mapping[str, Any]], Any]
+    reply_text: Callable[[Any], str]
+    run: Callable[[TaskSpec, tools.ToolEnv, PageContext | None], TaskRun] | None = None
+
+
+class TaskRun:
+    """One turn of one task: what the turn learned and how its result is checked.
+
+    The loop makes one for each turn (:attr:`TaskSpec.run`) and calls :meth:`observe` after
+    every function call, :meth:`submit` before every model call, :meth:`finish` for the
+    arguments of ``submit_result`` and :meth:`proposals` once the result is valid. A subclass
+    holds the server-side check of its task; no result reaches a person without it."""
+
+    hidden: frozenset[str] = frozenset()
+    """Functions of the task that the server calls itself and does not declare to the model
+    (they stay among the functions of the turn, so the server's own call passes the same
+    checks as a call of the model)."""
+
+    def __init__(self, spec: TaskSpec, env: tools.ToolEnv, context: PageContext | None) -> None:
+        self.spec = spec
+        self.context = context
+        del env  # a subclass may read the turn's first view of the request
+
+    def submit(self) -> FunctionDecl | None:
+        """The declaration of ``submit_result`` for the next model call (``None``: the task
+        cannot take a result yet)."""
+        return self.spec.submit
+
+    def reminder(self) -> str:
+        """What the model is told when it answers without a result (fixed text)."""
+        return REPAIR_NO_RESULT
+
+    def observe(self, name: str, args: Mapping[str, Any], outcome: tools.ToolOutcome) -> None:
+        """One function call of the turn and what it returned."""
+
+    async def finish(self, args: Mapping[str, Any], env: tools.ToolEnv) -> Any:
+        """The checked result for the arguments of ``submit_result``. Raises
+        :class:`ResultInvalid`, ``ValidationError`` or ``ValueError`` for a result that must
+        not be shown."""
+        return self.spec.parse(args)
+
+    async def proposals(self, result: Any, env: tools.ToolEnv, so_far: int) -> list[Proposal]:
+        """Proposals that follow from a valid result (built by :func:`.tools.call_tool`
+        only). ``so_far``: how many proposals the turn already has."""
+        return []
 
 
 _TASKS: dict[str, TaskSpec] = {}
@@ -215,44 +279,18 @@ def advertise_task(task: AssistantTask) -> None:
 
 
 def offered_tasks() -> tuple[AssistantTask, ...]:
-    """Every task with a model path (the turn tasks and the advertised ones), in the
+    """Every task with a model path (the registered ones and the advertised ones), in the
     contract's order."""
     return tuple(t for t in get_args(AssistantTask) if t in _TASKS or t in _ADVERTISED)
 
 
-def _submit_decl(task: AssistantTask) -> FunctionDecl:
-    decl = submit_result_declaration(task)
-    params = decl["parameters"]
-    assert isinstance(params, dict)
+def submit_decl(args: type[Any]) -> FunctionDecl:
+    """The declaration of ``submit_result`` with ``args`` as its argument model."""
     return FunctionDecl(
-        name=str(decl["name"]),
-        description=str(decl["description"]),
-        parameters_json_schema=dict(params),
+        name=SUBMIT_RESULT,
+        description=SUBMIT_RESULT_SUMMARY,
+        parameters_json_schema=dict(function_parameters(args)),
     )
-
-
-def _parse_explanation(args: Mapping[str, Any]) -> AssistantResult:
-    given = SubmitExplanationArgs.model_validate(dict(args))
-    text = clean_reply(given.text)[:ASSISTANT_MAX_REPLY_CHARS].strip()
-    if not text:
-        raise ValueError("the explanation has no text")
-    return Explanation(text=text, terms=list(given.terms), next=list(given.next))
-
-
-def _explanation_text(result: AssistantResult) -> str:
-    assert isinstance(result, Explanation)
-    return result.text
-
-
-register_task(
-    TaskSpec(
-        task="explain",
-        instructions=TASK_INSTRUCTIONS["explain"],
-        submit=_submit_decl("explain"),
-        parse=_parse_explanation,
-        reply_text=_explanation_text,
-    )
-)
 
 
 # ==================================================================================== gates
@@ -398,11 +436,51 @@ class _Fallback(Exception):
         self.kind: AssistantFallbackKind = kind
 
 
+TaskFallback = _Fallback
+"""What a task raises from its check when the turn cannot give a result for a reason that is
+not the model's (the catalog is not there, for example): the turn ends with that fallback."""
+
+
 def _access_changed() -> MapiError:
     return MapiError(
         "Your access changed while the assistant was working. Sign in again and ask again.",
         code=ErrorCode.FORBIDDEN,
     )
+
+
+async def fresh_auth(request: Request, auth: RequestAuth) -> RequestAuth | None:
+    """The caller of ``request`` as the server resolves them **now**, or ``None`` when they
+    no longer have the access ``auth`` had.
+
+    It is the check of :func:`~mapi_server.auth.request.still_authorized` (the credential is
+    read again from the request: a deleted or expired session, a disabled person, a lost
+    membership and a suspended tenant all answer ``None``; no request is counted against a
+    rate limit), and it returns what that check resolved instead of dropping it. The roles in
+    it are the roles of now: the loop hands them to every function call that follows, so a
+    role that was taken away during a turn stops the next call that needs it. The same
+    person, the same credential and the same project are required."""
+    if auth.access.scope in (RouteScope.PUBLIC, RouteScope.INTERNAL):
+        return auth
+    ctx: ServerContext = request.app.state.ctx
+    fresh = RequestAuth(
+        operation_id=auth.operation_id,
+        access=auth.access,
+        credential=Credential.ANONYMOUS,
+        request_id=auth.request_id,
+        client_ip=auth.client_ip,
+        user_agent=auth.user_agent,
+    )
+    try:
+        async with ctx.db.session() as s:
+            await _resolve(s, ctx, request, fresh, now(), rate_limited=False)
+    except (MapiError, _AuthFailure):
+        return None
+    same = (
+        fresh.credential is auth.credential
+        and fresh.scope == auth.scope
+        and fresh.principal_id == auth.principal_id
+    )
+    return fresh if same else None
 
 
 # ================================================================================= the loop
@@ -470,18 +548,24 @@ async def _generate(
         raise
 
 
-async def _checkpoint(request: Request, auth: RequestAuth, state: _Turn) -> None:
+async def _checkpoint(request: Request, env: tools.ToolEnv, state: _Turn) -> tools.ToolEnv:
     """Before every model call and every tool call: is the caller still who they were, is
-    the browser still there, is there time left?"""
-    if not await still_authorized(request, auth):
+    the browser still there, is there time left? Returns the turn's view of the request with
+    the caller as resolved now (:func:`fresh_auth`): the next function call is checked
+    against these roles, not against the roles the turn started with."""
+    fresh = await fresh_auth(request, env.auth)
+    if fresh is None:
         raise _access_changed()
     if await request.is_disconnected():
         raise _Fallback("timeout")  # nobody is waiting for the answer any more
     if state.remaining() <= 0:
         raise _Fallback("timeout")
+    if fresh is env.auth:
+        return env
+    return replace(env, auth=fresh, ctx=env.ctx.for_request(fresh))
 
 
-async def _call_tool(env: tools.ToolEnv, call: FunctionCall, state: _Turn) -> dict[str, Any]:
+async def _call_tool(env: tools.ToolEnv, call: FunctionCall, state: _Turn) -> tools.ToolOutcome:
     args: Mapping[str, Any] = call.args if isinstance(call.args, Mapping) else {}
     remaining = state.remaining()
     if remaining <= 0:
@@ -494,15 +578,19 @@ async def _call_tool(env: tools.ToolEnv, call: FunctionCall, state: _Turn) -> di
     except TimeoutError:
         if state.remaining() <= 0:
             raise _Fallback("timeout") from None
-        return {"error": {"code": "TIMEOUT", "message": "this took too long to read"}}
+        return tools.ToolOutcome(
+            {"error": {"code": "TIMEOUT", "message": "this took too long to read"}}, False
+        )
     if outcome.proposal is not None:
         state.proposals.append(outcome.proposal)
-    return outcome.response
+    return outcome
 
 
 def _repair_message(exc: Exception) -> str:
     """What the model is told about a result that failed: the fields and the rule that
     failed, never the values it sent."""
+    if isinstance(exc, ResultInvalid):
+        return ("The result is not valid. " + exc.message)[:1200]
     if isinstance(exc, ValidationError):
         problems = [
             f"{'.'.join(str(p) for p in e['loc']) or 'result'}: {e['msg']}"
@@ -512,28 +600,33 @@ def _repair_message(exc: Exception) -> str:
     return "The result is not valid. Give a text for the person."
 
 
+def _not_ready(run: TaskRun) -> dict[str, Any]:
+    return {"error": {"code": "NOT_READY", "message": run.reminder()[:600]}}
+
+
 async def _loop(
     ctx: ServerContext,
     request: Request,
-    auth: RequestAuth,
     person: Person,
-    task: TaskSpec,
+    run: TaskRun,
     env: tools.ToolEnv,
     model: ChatModel,
     system: str,
-    decls: Sequence[FunctionDecl],
+    tool_decls: Sequence[FunctionDecl],
     turns: list[ModelTurn],
     state: _Turn,
-) -> AssistantResult:
+) -> Any:
     """Model calls and tool calls until the model gives a valid result. Raises
     :class:`_Fallback` when the turn cannot finish."""
     max_model_calls = state.max_tool_calls + 4
     while True:
-        await _checkpoint(request, auth, state)
+        env = await _checkpoint(request, env, state)
         if await budget.exhausted(ctx, person):
             raise _Fallback("budget")
         if state.model_calls >= max_model_calls:
             raise _Fallback("invalid_output")
+        submit = run.submit()
+        decls = [*tool_decls, submit] if submit is not None else list(tool_decls)
         try:
             reply = await _generate(model, system, turns, decls, state)
         except ChatModelError as exc:
@@ -545,7 +638,7 @@ async def _loop(
             log.warning("assistant model call failed: kind=%s status=%s", exc.kind, exc.status)
             if exc.kind == "auth":
                 async with ctx.db.tenant_session(person.tenant_id) as s:
-                    await keys.mark_invalid(s, auth)
+                    await keys.mark_invalid(s, env.auth)
             raise _Fallback(FALLBACK_OF_MODEL_ERROR[exc.kind]) from None
         state.model_calls += 1
         state.add(reply.usage)
@@ -553,13 +646,14 @@ async def _loop(
         if not state.used_key:
             state.used_key = True
             async with ctx.db.tenant_session(person.tenant_id) as s:
-                await keys.mark_used(s, auth)
+                # the provider answered with this key: it is used, and no longer unchecked
+                await keys.mark_working(s, env.auth)
         turns.append(reply.turn)  # unchanged: thought signatures go back as they came
         if not reply.calls:
             if state.repaired:
                 raise _Fallback("invalid_output")
             state.repaired = True
-            turns.append(user_text_turn(REPAIR_NO_RESULT))
+            turns.append(user_text_turn(run.reminder()))
             continue
         if state.tool_calls >= state.max_tool_calls and not any(
             c.name == SUBMIT_RESULT for c in reply.calls
@@ -568,14 +662,20 @@ async def _loop(
             if state.limit_rounds > 1:  # it was told; stop instead of asking again
                 raise _Fallback("invalid_output")
         results: list[tuple[FunctionCall, dict[str, Any]]] = []
-        result: AssistantResult | None = None
+        result: Any = None
+        have_result = False
         for call in reply.calls:
             if call.name == SUBMIT_RESULT:
-                if result is not None:
+                if have_result:
                     results.append((call, _ACCEPTED))
                     continue
+                if run.submit() is None:  # the task cannot take a result yet
+                    results.append((call, _not_ready(run)))
+                    continue
                 try:
-                    result = task.parse(call.args if isinstance(call.args, Mapping) else {})
+                    result = await run.finish(
+                        call.args if isinstance(call.args, Mapping) else {}, env
+                    )
                 except (ValidationError, ValueError) as exc:
                     if state.repaired:
                         raise _Fallback("invalid_output") from None
@@ -587,15 +687,21 @@ async def _loop(
                         )
                     )
                     continue
+                have_result = True
                 results.append((call, _ACCEPTED))
                 continue
             if state.tool_calls >= state.max_tool_calls:
                 results.append((call, _TOOL_LIMIT_RESPONSE))
                 continue
-            await _checkpoint(request, auth, state)
+            env = await _checkpoint(request, env, state)
             state.tool_calls += 1
-            results.append((call, await _call_tool(env, call, state)))
-        if result is not None:
+            outcome = await _call_tool(env, call, state)
+            run.observe(call.name, call.args if isinstance(call.args, Mapping) else {}, outcome)
+            results.append((call, outcome.response))
+        if have_result:
+            env = await _checkpoint(request, env, state)
+            for proposal in await run.proposals(result, env, len(state.proposals)):
+                state.proposals.append(proposal)
             return result
         turns.append(function_response_turn(results))
 
@@ -634,30 +740,62 @@ def _log_turn(task: str, state: _Turn, outcome: str) -> None:
     )
 
 
-async def run_turn(
+@dataclass
+class TaskOutcome:
+    """How one task of one request ended: a checked ``result`` with its ``proposals``, or
+    the ``fallback`` and its kind. ``usage`` is what it spent.
+
+    A fallback is already counted. A result is not: the caller builds its answer first and
+    then calls :meth:`settle` (``ok=False`` when the answer could not be built, which makes
+    the turn a fallback)."""
+
+    task: AssistantTask
+    usage: AssistantUsage
+    result: Any = None
+    proposals: tuple[Proposal, ...] = ()
+    fallback: AssistantFallbackKind | None = None
+    _ctx: ServerContext | None = None
+    _person: Person | None = None
+    _state: _Turn | None = None
+    _settled: bool = False
+
+    async def settle(self, *, ok: bool) -> None:
+        """Write the counts of a turn that got a result (once)."""
+        if self._settled or self._ctx is None or self._person is None or self._state is None:
+            return
+        self._settled = True
+        await _record_quietly(self._ctx, self._person, self._state, not ok)
+        _log_turn(self.task, self._state, "ok" if ok else "invalid_output")
+
+
+async def run_task(
     ctx: ServerContext,
     request: Request,
     auth: RequestAuth,
-    req: AssistantTurnRequest,
     models: AssistantModels | None,
-) -> AssistantTurnResponse:
-    """Answer one turn for the signed-in person of ``auth`` in the request's project (see the
-    module text). Raises ``403`` (not a signed-in member; access lost during the turn), ``400
-    CHAT_HISTORY_INVALID`` and ``429 RATE_LIMITED``; everything else is a ``200`` with the
-    answer or a fallback."""
+    *,
+    task: AssistantTask,
+    context: PageContext | None,
+    turns: Callable[[str | None], list[ModelTurn]],
+    run: Callable[[TaskSpec, tools.ToolEnv, PageContext | None], TaskRun] | None = None,
+    env_extra: Mapping[str, Any] | None = None,
+) -> TaskOutcome:
+    """One task for the signed-in person of ``auth`` in the request's project: the gates,
+    the per-minute limit, the loop and the server's check of the result (see the module
+    text, steps 3 to 6).
+
+    ``turns`` builds what the model is told from the page note (``None`` when the page is
+    not named: no context, a thing the person cannot read, or the data level ``off``);
+    ``run`` replaces the task's own :attr:`TaskSpec.run` (a route that knows more about the
+    turn passes it); ``env_extra`` sets fields of the turn's :class:`~.tools.ToolEnv`.
+
+    Raises ``403`` (not a signed-in member; access lost during the turn) and ``429
+    RATE_LIMITED``; everything else is a :class:`TaskOutcome`."""
     settings = ctx.settings
     person = keys.person_of(auth)
     scope = auth.scope
     if scope is None or scope.tenant_id != person.tenant_id:
         raise MapiError("the assistant works in a project", code=ErrorCode.FORBIDDEN)
-    party = HistoryParty(person.tenant_id, scope.project_id, person.user_id)
-    key = assistant_history_key(ctx.secrets)
-    verify_history(key, party, req)
-    conversation_id = (
-        req.conversation_id
-        if proven_conversation(req) and req.conversation_id is not None
-        else new_conversation_id()
-    )
     state = _Turn(
         deadline=time.monotonic() + settings.assistant_turn_deadline_s,
         request_timeout=settings.assistant_request_timeout_s,
@@ -666,28 +804,21 @@ async def run_turn(
     )
     model_id = models.model_id if models is not None else None
 
-    async def fall_back(
-        kind: AssistantFallbackKind, *, record: bool = True
-    ) -> AssistantTurnResponse:
+    async def fall_back(kind: AssistantFallbackKind, *, record: bool = True) -> TaskOutcome:
         if record:
             await _record_quietly(ctx, person, state, True)
-        _log_turn(req.task, state, kind)
-        return AssistantTurnResponse(
-            conversation_id=conversation_id,
-            task=req.task,
-            fallback=AssistantFallback(kind=kind, code=ASSISTANT_FALLBACK_CODES[kind]),
-            usage=_usage_dto(state, model_id),
-        )
+        _log_turn(task, state, kind)
+        return TaskOutcome(task=task, usage=_usage_dto(state, model_id), fallback=kind)
 
     # ---- gates: none of them calls the model
     gates = await check_gates(ctx, auth, person, models)
-    task = _TASKS.get(req.task)
+    spec = _TASKS.get(task)
     if gates.reason in ("off", "residency"):
         # the assistant is not there for this tenant at all: nothing is counted
         return await fall_back(gates.reason, record=False)
-    if task is None:
+    if spec is None:
         return await fall_back("off", record=False)
-    if not assistant_data_allows(gates.level, ASSISTANT_TASK_DATA[req.task]):
+    if not assistant_data_allows(gates.level, ASSISTANT_TASK_DATA[task]):
         return await fall_back("project_data_off")
     if gates.reason is not None:
         return await fall_back(gates.reason)
@@ -701,52 +832,108 @@ async def run_turn(
     # ---- what the model gets, and the loop (nothing below is an error page)
     try:
         locked = await tools.guided_locked_for(ctx, auth)
-        declared = tools.declared_tools(
-            req.task, level=gates.level, guided_locked=locked, auth=auth
-        )
+        declared = tools.declared_tools(task, level=gates.level, guided_locked=locked, auth=auth)
         env = tools.ToolEnv(
             ctx=ctx,
             auth=auth,
-            task=req.task,
+            task=task,
             level=gates.level,
             declared=frozenset(t.name for t in declared),
+            guided_locked=locked,
         )
-        decls = [
-            *(
-                FunctionDecl(
-                    name=t.name,
-                    description=t.summary_plain,
-                    parameters_json_schema=dict(function_parameters(t.args)),
-                )
-                for t in declared
-            ),
-            task.submit,
-        ]
+        if env_extra:
+            env = replace(env, **env_extra)
+        named: PageContext | None = None
         note: str | None = None
         if (
-            req.context is not None
+            context is not None
             and gates.level != "off"
-            and await tools.context_readable(env, req.context)
+            and await tools.context_readable(env, context)
         ):
-            note = page_note(req.context)
-        system = system_prompt(req.task, task.instructions)
-        turns = _model_turns(req, note)
+            named = context
+            note = page_note(context)
+        following = (run or spec.run or TaskRun)(spec, env, named)
+        tool_decls = [
+            FunctionDecl(
+                name=t.name,
+                description=t.summary_plain,
+                parameters_json_schema=dict(function_parameters(t.args)),
+            )
+            for t in declared
+            if t.name not in following.hidden
+        ]
+        system = system_prompt(task, spec.instructions)
         result = await _loop(
-            ctx, request, auth, person, task, env, model, system, decls, turns, state
+            ctx, request, person, following, env, model, system, tool_decls, turns(note), state
         )
     except _Fallback as exc:
         return await fall_back(exc.kind)
     except MapiError:
         await _record_quietly(ctx, person, state, True)
-        _log_turn(req.task, state, "refused")
+        _log_turn(task, state, "refused")
         raise
     except Exception as exc:  # never an error page for a turn that got this far
         log.warning("assistant turn failed: error=%s", type(exc).__name__)
         return await fall_back("model_error")
+    return TaskOutcome(
+        task=task,
+        usage=_usage_dto(state, model.model_id),
+        result=result,
+        proposals=tuple(state.proposals[:ASSISTANT_MAX_PROPOSALS]),
+        _ctx=ctx,
+        _person=person,
+        _state=state,
+    )
+
+
+async def run_turn(
+    ctx: ServerContext,
+    request: Request,
+    auth: RequestAuth,
+    req: AssistantTurnRequest,
+    models: AssistantModels | None,
+) -> AssistantTurnResponse:
+    """Answer one turn for the signed-in person of ``auth`` in the request's project (see the
+    module text). Raises ``403`` (not a signed-in member; access lost during the turn), ``400
+    CHAT_HISTORY_INVALID`` and ``429 RATE_LIMITED``; everything else is a ``200`` with the
+    answer or a fallback."""
+    person = keys.person_of(auth)
+    scope = auth.scope
+    if scope is None or scope.tenant_id != person.tenant_id:
+        raise MapiError("the assistant works in a project", code=ErrorCode.FORBIDDEN)
+    party = HistoryParty(person.tenant_id, scope.project_id, person.user_id)
+    key = assistant_history_key(ctx.secrets)
+    verify_history(key, party, req)
+    conversation_id = (
+        req.conversation_id
+        if proven_conversation(req) and req.conversation_id is not None
+        else new_conversation_id()
+    )
+
+    def fallen(kind: AssistantFallbackKind, spent: AssistantUsage) -> AssistantTurnResponse:
+        return AssistantTurnResponse(
+            conversation_id=conversation_id,
+            task=req.task,
+            fallback=AssistantFallback(kind=kind, code=ASSISTANT_FALLBACK_CODES[kind]),
+            usage=spent,
+        )
+
+    outcome = await run_task(
+        ctx,
+        request,
+        auth,
+        models,
+        task=req.task,
+        context=req.context,
+        turns=lambda note: _model_turns(req, note),
+    )
+    if outcome.fallback is not None:
+        return fallen(outcome.fallback, outcome.usage)
 
     # ---- the answer
+    spec = _TASKS[req.task]
     try:
-        text = clean_reply(task.reply_text(result))[:ASSISTANT_MAX_REPLY_CHARS].strip()
+        text = clean_reply(spec.reply_text(outcome.result))[:ASSISTANT_MAX_REPLY_CHARS].strip()
         index = len(req.messages)
         response = AssistantTurnResponse(
             conversation_id=conversation_id,
@@ -756,12 +943,18 @@ async def run_turn(
                 text=text,
                 sig=sign_turn(key, party, conversation_id, index, text),
             ),
-            result=result,
-            proposals=state.proposals[:ASSISTANT_MAX_PROPOSALS],
-            usage=_usage_dto(state, model.model_id),
+            result=outcome.result,
+            proposals=list(outcome.proposals),
+            usage=outcome.usage,
         )
     except (ValidationError, ValueError):
-        return await fall_back("invalid_output")
-    await _record_quietly(ctx, person, state, False)
-    _log_turn(req.task, state, "ok")
+        await outcome.settle(ok=False)
+        return fallen("invalid_output", outcome.usage)
+    await outcome.settle(ok=True)
     return response
+
+
+# The tasks of v0.24 register their model paths when this module is imported, so every user of
+# the loop (the routes, the tests) has them. The import is at the end because the tasks are
+# written with the names above.
+from mapi_server.services.assistant import tasks as _tasks  # noqa: E402,F401

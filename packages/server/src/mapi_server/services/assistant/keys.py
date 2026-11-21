@@ -31,7 +31,7 @@ from mapi_spec.assistant import AssistantKeyStatus, AssistantKeyView, key_hint
 from mapi_spec.errors import ErrorCode, MapiError
 from mapi_spec.tenancy import ProjectRole, UserPrincipal
 from pydantic import SecretStr
-from sqlalchemy import delete, select, update
+from sqlalchemy import case, delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,6 +50,7 @@ __all__ = [
     "key_set_subject",
     "mark_invalid",
     "mark_used",
+    "mark_working",
     "open_for",
     "person_of",
     "set_for",
@@ -269,6 +270,27 @@ async def mark_used(
 ) -> None:
     """The signed-in person's key was used for their own request at ``at``."""
     await _mark(session, auth, last_used_at=at or utcnow())
+
+
+async def mark_working(
+    session: AsyncSession, auth: RequestAuth, *, at: datetime | None = None
+) -> None:
+    """The provider answered a model call made with the signed-in person's key at ``at``:
+    the key was used, and a key that was stored ``unchecked`` (the check at entry could not
+    reach the provider) is now known to work, so it becomes ``ok`` with ``at`` as the time
+    it was checked. A key that is ``ok`` keeps its time; a key that is ``invalid`` is not
+    touched here (it is never used, see :func:`open_for`). Unseals nothing."""
+    at = at or utcnow()
+    table = m.AssistantKey
+    unchecked = table.status == "unchecked"
+    await _mark(
+        session,
+        auth,
+        last_used_at=at,
+        status=case((unchecked, "ok"), else_=table.status),
+        checked_at=case((unchecked, at), else_=table.checked_at),
+        updated_at=case((unchecked, at), else_=table.updated_at),
+    )
 
 
 async def mark_invalid(

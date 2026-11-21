@@ -38,6 +38,7 @@ import json
 import logging
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -90,7 +91,7 @@ from mapi_spec.run import Actor, RunState, RunTrigger
 from mapi_spec.scorecard import PERCENT_METRICS, SCORECARD_CHECKS, Scorecard
 from mapi_spec.storage import NotFound, SignedPut, check_segment, quarantine_key
 from mapi_spec.tenancy import ResourceKind
-from pydantic import TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -121,6 +122,7 @@ __all__ = [
     "EXPORT_WINDOW",
     "LABEL_REPORT",
     "LABEL_TEMPLATE",
+    "NarrativeInputs",
     "build_report_job",
     "complete_template_upload",
     "create_template_upload",
@@ -131,6 +133,8 @@ __all__ = [
     "get_export",
     "get_template",
     "list_templates",
+    "narrative_inputs",
+    "plan_from_inputs",
     "plan_narrative",
     "report_key",
     "submit_export",
@@ -625,7 +629,9 @@ async def _report_plots(session: AsyncSession, mv: m.ModelVersion) -> list[m.Plo
 def _chart_facts(plots: Sequence[m.Plot]) -> list[ChartFacts]:
     """What a narrative may know about the charts of a report (the first 24 of ``plots``)."""
     return [
-        ChartFacts(id=p.plot_id, title=p.title, caption=p.caption_plain, persona=p.persona)
+        ChartFacts(
+            id=p.plot_id, title=p.title, caption=p.caption_plain, persona=p.persona, kind=p.kind
+        )
         for p in plots[:MAX_REPORT_CHARTS]
     ]
 
@@ -662,33 +668,72 @@ async def _content(session: AsyncSession, model: m.Model, mv: m.ModelVersion) ->
     }
 
 
-async def plan_narrative(
-    session: AsyncSession,
-    ctx: ServerContext,
-    auth: RequestAuth,
-    model: m.Model,
-    mv: m.ModelVersion,
-    body: ReportNarrativeRequest,
-    *,
-    model_path: NarrativeModelPath | None = None,
-) -> ReportNarrativePlan:
-    """The narrative of the report of ``mv`` for a person to read and change before the
-    export. It is the template's narrative unless the model path gives a candidate that
-    passes every rule of :func:`~mapi_server.services.report_narrative.validate_candidate`;
-    then it is that candidate (``source: "assistant"``). When the model path was asked for
-    and gave nothing usable, the plan carries the ``fallback`` and its kind. Nothing is
-    stored: the plan is a document for the person's browser. ``model_path``: the function
-    that asks the model (default:
-    :func:`~mapi_server.services.report_narrative.assistant_candidate`)."""
+@dataclass(frozen=True, slots=True)
+class NarrativeInputs:
+    """Everything the plan of a narrative reads from the database, read once: the model
+    version it is about, the template's narrative, the charts of the report and what a
+    model's numbers are checked against."""
+
+    model_id: str
+    version: int
+    template: ReportNarrative
+    charts: tuple[ChartFacts, ...]
+    grounding: tuple[JsonValue, ...]
+
+    @property
+    def chart_ids(self) -> list[str]:
+        return [chart.id for chart in self.charts]
+
+
+async def narrative_inputs(
+    session: AsyncSession, model: m.Model, mv: m.ModelVersion, body: ReportNarrativeRequest
+) -> NarrativeInputs:
+    """Read what :func:`plan_from_inputs` needs. After this the session is not needed any
+    more: the route closes it before a model is asked, so no transaction waits on a model."""
     content = ReportContent.model_validate(await _content(session, model, mv))
     charts = _chart_facts(await _report_plots(session, mv))
-    template = template_narrative(content, charts, audience=body.audience)
+    return NarrativeInputs(
+        model_id=model.id,
+        version=mv.version,
+        template=template_narrative(content, charts, audience=body.audience),
+        charts=tuple(charts),
+        grounding=tuple(grounding_payloads(mv.metrics, content.scorecard)),
+    )
+
+
+async def plan_from_inputs(
+    ctx: ServerContext,
+    auth: RequestAuth,
+    inputs: NarrativeInputs,
+    body: ReportNarrativeRequest,
+    *,
+    session: AsyncSession | None = None,
+    model_path: NarrativeModelPath | None = None,
+    **more: Any,
+) -> ReportNarrativePlan:
+    """The plan for ``inputs``: the template's narrative unless the model path gives a
+    candidate that passes every rule of
+    :func:`~mapi_server.services.report_narrative.validate_candidate`. **That check is the
+    gate**: whatever the model path did before, no candidate becomes a plan without passing
+    it here. ``more`` goes to the model path as it is (the web request and the app's model
+    factory, from the route)."""
     if not body.use_assistant:
-        return ReportNarrativePlan(narrative=template, usage=NO_USAGE)
-    chart_ids = [chart.id for chart in charts]
-    grounding = grounding_payloads(mv.metrics, content.scorecard)
+        return ReportNarrativePlan(narrative=inputs.template, usage=NO_USAGE)
+    chart_ids = inputs.chart_ids
+    grounding = list(inputs.grounding)
     ask = model_path if model_path is not None else assistant_candidate
-    attempt = await ask(ctx, session, auth, body, chart_ids=chart_ids, grounding=grounding)
+    attempt = await ask(
+        ctx,
+        session,
+        auth,
+        body,
+        chart_ids=chart_ids,
+        grounding=grounding,
+        model_id=inputs.model_id,
+        version=inputs.version,
+        charts=inputs.charts,
+        **more,
+    )
     kind = attempt.failure
     if attempt.candidate is not None:
         checked = validate_candidate(
@@ -701,7 +746,35 @@ async def plan_narrative(
         kind = "invalid_output"
     assert kind is not None
     fallback = AssistantFallback(kind=kind, code=ASSISTANT_FALLBACK_CODES[kind])
-    return ReportNarrativePlan(narrative=template, fallback=fallback, usage=attempt.usage)
+    return ReportNarrativePlan(narrative=inputs.template, fallback=fallback, usage=attempt.usage)
+
+
+async def plan_narrative(
+    session: AsyncSession,
+    ctx: ServerContext,
+    auth: RequestAuth,
+    model: m.Model,
+    mv: m.ModelVersion,
+    body: ReportNarrativeRequest,
+    *,
+    model_path: NarrativeModelPath | None = None,
+    **more: Any,
+) -> ReportNarrativePlan:
+    """The narrative of the report of ``mv`` for a person to read and change before the
+    export. It is the template's narrative unless the model path gives a candidate that
+    passes every rule of :func:`~mapi_server.services.report_narrative.validate_candidate`;
+    then it is that candidate (``source: "assistant"``). When the model path was asked for
+    and gave nothing usable, the plan carries the ``fallback`` and its kind. Nothing is
+    stored: the plan is a document for the person's browser. ``model_path``: the function
+    that asks the model (default:
+    :func:`~mapi_server.services.report_narrative.assistant_candidate`).
+
+    This is :func:`narrative_inputs` then :func:`plan_from_inputs` inside one session. The
+    route calls the two itself, so that its session is closed while a model is asked."""
+    inputs = await narrative_inputs(session, model, mv, body)
+    return await plan_from_inputs(
+        ctx, auth, inputs, body, session=session, model_path=model_path, **more
+    )
 
 
 async def build_report_job(

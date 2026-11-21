@@ -225,8 +225,11 @@ def args_for(name: str, ids: Mapping[str, Any]) -> dict[str, Any]:
 
 @pytest.fixture
 def all_tasks() -> Iterator[None]:
-    """A model path for the two tasks of later units, so their tools can be reached now."""
-    explain = loop._TASKS["explain"]
+    """Stand-ins for the model paths of ``choose_model`` and ``setup_analysis`` that take any
+    result, so the tests of the tool surface reach the tools of those tasks with a plain
+    script. (The tasks' own checks have their own tests.) The real paths come back after."""
+    real = dict(loop._TASKS)
+    explain = real["explain"]
     setup = SetupPlan.model_validate(SetupPlan.model_json_schema()["examples"][0])
     loop.register_task(
         TaskSpec("choose_model", "Test.", explain.submit, lambda _: ChooserPlan(), lambda _: "ok")
@@ -237,8 +240,8 @@ def all_tasks() -> Iterator[None]:
     try:
         yield
     finally:
-        loop.unregister_task("choose_model")
-        loop.unregister_task("setup_analysis")
+        loop._TASKS.clear()
+        loop._TASKS.update(real)
 
 
 @pytest.fixture

@@ -25,6 +25,7 @@ from mapi_spec.assistant_tools import (
     FUNCTION_SCHEMA_KEYWORDS,
     SUBMIT_RESULT,
     SUBMIT_RESULT_ARGS,
+    SUBMIT_RESULT_SUMMARY,
     ProposeExplorationArgs,
     ProposeFitArgs,
     ProposeReportExportArgs,
@@ -359,10 +360,15 @@ def test_submit_result_is_not_a_tool_and_is_declared_last() -> None:
             turn_ = assistant_turn_declarations("explain", data=level, guided_locked=locked)
             # the tools of a turn are the declared tools, unchanged, then the result
             assert turn_[:-1] == tools_ and turn_[-1] == submit_result_declaration("explain")
-    # a task without a result model has no declaration yet
-    assert set(SUBMIT_RESULT_ARGS) == {"explain"}
+    # three tasks have one result model each; a setup has one for each Guided template, so
+    # its result function exists only once a template is chosen
+    assert set(SUBMIT_RESULT_ARGS) == {"explain", "choose_model", "report_plan"}
     with pytest.raises(KeyError):
-        submit_result_declaration("choose_model")
+        submit_result_declaration("setup_analysis")
+    for task in SUBMIT_RESULT_ARGS:
+        turn_ = assistant_turn_declarations(task, data="details", guided_locked=False)
+        assert turn_[-1] == submit_result_declaration(task) and turn_[-1]["name"] == SUBMIT_RESULT
+        assert turn_[-1]["description"] == SUBMIT_RESULT_SUMMARY
 
 
 def test_the_explain_result_arguments_are_the_fields_of_an_explanation() -> None:

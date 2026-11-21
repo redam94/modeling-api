@@ -73,6 +73,8 @@ CANARY = "Kq7h.2mX9-vL4p.R8tW-1cN6.bZ3d-F5gJ.0uY7-eTzq7Q"
 never leave the sealed column (the same canary as the key tests)."""
 SECOND = "Wn3B.8yT5-uE2w.Z7xC-4vM1.kH6j-G9fD.0aLq-8RNp4X"
 
+ALL_TASKS = ["explain", "choose_model", "setup_analysis", "report_plan"]
+
 EXPLANATION = {
     "text": "The model did not settle on one answer.",
     "terms": ["r_hat"],
@@ -322,7 +324,7 @@ async def test_availability_names_the_model_the_level_and_the_tasks(
     a = AssistantAvailability.model_validate(r.json())
     assert (a.available, a.reason, a.data, a.key_status) == (True, None, "summaries", "ok")
     assert a.model == FAKE_ASSISTANT_MODEL_ID and a.needs_paid_key is False
-    assert a.tasks == ["explain"]  # the tasks that have a model path in this unit
+    assert a.tasks == ALL_TASKS  # every task of v0.24 has a model path
 
     # no key yet: not available, but the model is still named (the key card needs it)
     b = AssistantAvailability.model_validate((await who["editor"].get(AVAILABLE)).json())
@@ -347,12 +349,12 @@ async def test_availability_follows_the_projects_data_level(
     who = await people(ctx, client)
     await set_level(ctx, "acme", "default", "off")
     a = AssistantAvailability.model_validate((await who["viewer"].get(AVAILABLE)).json())
-    # explain needs summaries; choosing a model (which needs nothing of the project) has no
-    # model path in this unit, so nothing is offered at ``off``
-    assert (a.available, a.reason, a.data, a.tasks) == (False, "project_data_off", "off", [])
+    # choosing a model needs nothing of the project (the catalog and the person's words), so
+    # it is the one task left at ``off``; the others need at least ``summaries``
+    assert (a.available, a.reason, a.data, a.tasks) == (True, None, "off", ["choose_model"])
     await set_level(ctx, "acme", "default", "details")
     b = AssistantAvailability.model_validate((await who["viewer"].get(AVAILABLE)).json())
-    assert (b.available, b.data, b.tasks) == (True, "details", ["explain"])
+    assert (b.available, b.data, b.tasks) == (True, "details", ALL_TASKS)
     await set_level(ctx, "acme", "default", None)  # the deployment's default
     c = AssistantAvailability.model_validate((await who["viewer"].get(AVAILABLE)).json())
     assert c.data == "summaries"
@@ -532,10 +534,15 @@ async def test_a_project_that_sends_nothing_falls_back_without_a_model_call(
 
 
 async def test_a_task_without_a_model_path_falls_back_without_a_model_call(
-    ctx: ServerContext, client: httpx.AsyncClient, models: FakeAssistantModels
+    ctx: ServerContext,
+    client: httpx.AsyncClient,
+    models: FakeAssistantModels,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     who = await people(ctx, client)
+    assert loop.registered_tasks() == ("explain", "choose_model", "setup_analysis")
     for task in ("choose_model", "setup_analysis"):
+        monkeypatch.delitem(loop._TASKS, task)  # a deployment without this task's model path
         assert task not in loop.registered_tasks()
         r = await who["viewer"].post(TURNS, json={**ask(), "task": task})
         await _no_call(models, r, "off")
@@ -1012,7 +1019,9 @@ async def test_long_ids_are_counted_purged_and_aged_like_short_ones(ctx: ServerC
     long_tenant = "t" + "_a-" * 21
     person = Person(long_tenant, "usr_" + "z" * 60)
     neighbour = Person("t" + "_a-" * 20 + "xa-", person.user_id)  # differs where LIKE has "_"
-    at = now()
+    # midday of today (UTC): "an hour later" below must stay inside the day, at any time that
+    # the test runs (with the real time it failed between 23:00 and midnight UTC)
+    at = now().replace(hour=12, minute=0, second=0, microsecond=0)
     async with ctx.db.session() as s:
         for who in (person, neighbour):
             await charge_daily(s, budget.tokens_subject(who), 5, at)
@@ -1200,22 +1209,32 @@ async def test_the_models_turns_go_back_exactly_as_they_came(
 
 
 async def test_a_task_of_another_route_can_be_advertised(
-    ctx: ServerContext, client: httpx.AsyncClient
+    ctx: ServerContext, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``report_plan`` is not a task of the turn route. The unit that serves its route says
     that it has a model path, and the project's data level still decides."""
     who = await people(ctx, client)
-    assert loop.offered_tasks() == ("explain",)
+    # as the loop alone leaves it: the tasks of the turn route, and nothing advertised
+    monkeypatch.setattr(loop, "_ADVERTISED", set())
+    monkeypatch.setattr(
+        loop, "_TASKS", {k: v for k, v in loop._TASKS.items() if k != "report_plan"}
+    )
+    assert loop.offered_tasks() == ("explain", "choose_model", "setup_analysis")
     loop.advertise_task("report_plan")
-    try:
-        a = AssistantAvailability.model_validate((await who["viewer"].get(AVAILABLE)).json())
-        assert a.tasks == ["explain", "report_plan"]
-        await set_level(ctx, "acme", "default", "off")
-        b = AssistantAvailability.model_validate((await who["viewer"].get(AVAILABLE)).json())
-        assert (b.available, b.reason, b.tasks) == (False, "project_data_off", [])
-    finally:
-        loop._ADVERTISED.discard("report_plan")
-    assert loop.registered_tasks() == ("explain",)  # the turn route's tasks did not change
+    a = AssistantAvailability.model_validate((await who["viewer"].get(AVAILABLE)).json())
+    assert a.tasks == ALL_TASKS
+    await set_level(ctx, "acme", "default", "off")
+    b = AssistantAvailability.model_validate((await who["viewer"].get(AVAILABLE)).json())
+    assert (b.available, b.tasks) == (True, ["choose_model"])  # the data level still decides
+    # the turn route's tasks did not change: the plan of a report is not a turn
+    assert loop.registered_tasks() == ("explain", "choose_model", "setup_analysis")
+    r = await who["viewer"].post(TURNS, json={**ask(), "task": "report_plan"})
+    assert r.status_code == 422
+
+
+def test_the_report_plan_is_registered_and_advertised_when_the_loop_is_imported() -> None:
+    assert "report_plan" in loop._TASKS and "report_plan" in loop._ADVERTISED
+    assert loop.offered_tasks() == tuple(ALL_TASKS)
 
 
 # ================================================== development: the fake provider, as it is
@@ -1262,7 +1281,7 @@ class TestTheFakeProviderAsADevelopmentServerRunsIt:
         r = await client.put(KEY_URL.format(tenant="default"), json={"key": CANARY})
         assert r.status_code == 200 and r.json()["status"] == "ok", r.text
         a = AssistantAvailability.model_validate((await client.get(AVAILABLE)).json())
-        assert (a.available, a.data, a.tasks) == (True, "summaries", ["explain"])
+        assert (a.available, a.data, a.tasks) == (True, "summaries", ALL_TASKS)
 
         first = await client.post(TURNS, json=body)
         t = turn(first)

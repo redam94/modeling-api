@@ -145,8 +145,14 @@ async def test_when_the_assistant_is_not_available_the_plan_falls_back(
     plan = await _plan(kit)  # use_assistant defaults to true
     assert plan.narrative == template
     assert plan.fallback is not None
-    assert (plan.fallback.kind, plan.fallback.code.value) == ("off", "ASSISTANT_UNAVAILABLE")
-    assert plan.usage == rn.NO_USAGE
+    # this deployment's default lets a project send nothing to a model provider, so the plan
+    # is the template's and no model is asked (the gates of the assistant decide: see
+    # test_report_narrative_assistant.py for every state)
+    assert (plan.fallback.kind, plan.fallback.code.value) == (
+        "project_data_off",
+        "ASSISTANT_UNAVAILABLE",
+    )
+    assert plan.usage.total_tokens == 0 and plan.usage.model_calls == 0
     # the plan stores nothing: no run, no export, no audit of a read
     assert await _count(ctx, m.ReportExport) == 0
 

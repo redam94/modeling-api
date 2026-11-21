@@ -246,6 +246,7 @@ async def create_model_report(
 async def create_report_narrative(
     ctx: Ctx,
     auth: Auth,
+    request: Request,
     model_id: ModelId,
     version: VersionNo,
     body: ReportNarrativeRequest,
@@ -263,10 +264,25 @@ async def create_report_narrative(
     that is empty or too long after links and markup are removed, or one number that is
     not in the stored metrics and scorecard of the model version rejects it.
 
+    With the assistant, the plan is one task of the signed-in person: their own model API
+    key, their daily allowance and their turns per minute (``429 RATE_LIMITED`` with
+    ``Retry-After`` when they asked too often; the turns of ``POST /v1/assistant/turns``
+    count together with these). The model gets one repair round with the reasons of a
+    plan that failed the checks, then the answer is the template's.
+
     Web session only: an API token answers ``403``. Nothing is stored."""
     async with ctx.data_session() as session:
         model, mv = await _mv(ctx, session, model_id, version)
-        return await svc.plan_narrative(session, ctx, auth, model, mv, body)
+        inputs = await svc.narrative_inputs(session, model, mv, body)
+    # the session is closed: no transaction waits while a model is asked
+    return await svc.plan_from_inputs(
+        ctx,
+        auth,
+        inputs,
+        body,
+        http=request,
+        models=getattr(request.app.state, "assistant_models", None),
+    )
 
 
 @reports_router.get("/{report_id}", response_model=ReportExport, **_op("get_report"))
