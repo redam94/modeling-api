@@ -228,4 +228,5 @@ def test_tenant_counter_subjects() -> None:
         "tenant:acme", "egress:acme", "token:tok_1", "mcp:tok_1", "chattok:dsh_a_1",
         "chattokshare:shr_1", "chatshare:shr_1", "mcpshare:shr_1",
     }  # fmt: skip
-    assert prefixes == ["chat:dsh\\_a\\_1:"]  # LIKE wildcards in ids are escaped
+    # LIKE wildcards in ids are escaped; v0.24 adds the assistant's per-person counters
+    assert prefixes == ["chat:dsh\\_a\\_1:", "asstok:acme:", "asst:acme:"]

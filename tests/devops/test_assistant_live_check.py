@@ -452,8 +452,8 @@ def test_the_key_can_come_from_an_environment_variable_that_is_named(check: Modu
 def test_a_variable_that_is_not_set_stops_the_script_and_says_nothing_secret(
     check: ModuleType, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("MAPI_TEST_NO_SUCH_KEY", raising=False)
-    assert check.main(["--key-env", "MAPI_TEST_NO_SUCH_KEY"]) == 2
+    monkeypatch.delenv("NO_SUCH_KEY_FOR_THIS_TEST", raising=False)
+    assert check.main(["--key-env", "NO_SUCH_KEY_FOR_THIS_TEST"]) == 2
     out = capsys.readouterr()
     assert "not set" in out.err and out.out == ""
     # a key given where the name belongs is refused, and is not repeated

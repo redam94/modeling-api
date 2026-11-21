@@ -37,6 +37,8 @@ __all__ = [
     "GLOBAL_TABLES",
     "TENANT_TABLES",
     "ApiToken",
+    "AssistantKey",
+    "AssistantUsage",
     "AuditEvent",
     "Base",
     "Catalog",
@@ -199,6 +201,9 @@ TENANT_TABLES: tuple[str, ...] = (
     # v0.23 report templates and report exports (0025_reports)
     "report_templates",
     "report_exports",
+    # v0.24 the assistant: each person's own model API key, and usage counts (0026_assistant)
+    "assistant_keys",
+    "assistant_usage",
 )
 """Tables with row-level security on ``tenant_id = current_setting('app.tenant_id')``
 (``tenants`` itself is isolated on ``id``). New tenant tables must be added here and get
@@ -252,6 +257,12 @@ PROJECT_KINDS: tuple[str, ...] = ("standard", "sample", "sample_retired")
 ``sample`` while installed and ``sample_retired`` once a tenant admin retires it."""
 
 
+ASSISTANT_DATA_LEVELS: tuple[str, ...] = ("off", "summaries", "details")
+"""``mapi_spec.assistant.AssistantData``: ``projects.assistant_data`` (0026)."""
+ASSISTANT_KEY_STATUSES: tuple[str, ...] = ("ok", "invalid", "unchecked")
+"""``mapi_spec.assistant.AssistantKeyStatus`` of a stored key (``none`` is the absent row)."""
+
+
 class _Scoped:
     """``tenant_id`` + ``project_id`` on every row (RLS keys in M2)."""
 
@@ -298,10 +309,17 @@ class Project(Base):
     guided_locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # v0.18 (0021): a tenant's sample project is ``sample`` until a tenant admin retires it
     kind: Mapped[str] = mapped_column(String(16), default="standard", server_default="standard")
+    # v0.24 (0026): what the assistant may send to the model provider about this project;
+    # NULL is the deployment's default (``Settings.assistant_data_default``)
+    assistant_data: Mapped[str | None] = mapped_column(String(16))
 
     __table_args__ = (
         CheckConstraint("project_id = id", name="project_id_is_id"),
         CheckConstraint(f"kind in ({_in(PROJECT_KINDS)})", name="kind"),
+        CheckConstraint(
+            f"assistant_data IS NULL OR assistant_data in ({_in(ASSISTANT_DATA_LEVELS)})",
+            name="assistant_data",
+        ),
     )
 
 
@@ -2879,4 +2897,61 @@ class ReportExport(_Scoped, Base):
         Index("ix_report_exports_hash", "tenant_id", "project_id", "request_hash"),
         Index("ix_report_exports_user", "tenant_id", "created_by", "created_at"),
         Index("ix_report_exports_expiry", "expires_at"),
+    )
+
+
+# ====================================================================== the assistant (v0.24)
+
+
+class AssistantKey(Base):
+    """One person's own model API key in one tenant (v0.24, 0026). ``key_sealed`` is the key
+    under AES-GCM with ``"<tenant_id>:<user_id>"`` as associated data
+    (:mod:`mapi_server.services.assistant.keys` is the only reader); ``key_hint`` is its last
+    four characters, the only part kept in the clear. Row-level security isolates tenants,
+    not people: the accessor takes the person from the authenticated request."""
+
+    __tablename__ = "assistant_keys"
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key_sealed: Mapped[str] = mapped_column(String(1024))
+    key_hint: Mapped[str] = mapped_column(String(4))
+    status: Mapped[str] = mapped_column(String(16))
+    checked_at: Mapped[datetime | None] = mapped_column()
+    last_used_at: Mapped[datetime | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(server_default=_now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=_now())
+
+    __table_args__ = (
+        CheckConstraint(f"status in ({_in(ASSISTANT_KEY_STATUSES)})", name="status"),
+        CheckConstraint("char_length(key_hint) = 4", name="key_hint"),
+    )
+
+
+class AssistantUsage(Base):
+    """What one person used of the assistant in one tenant on one UTC day (v0.24, 0026):
+    counts only, never prompt or answer text."""
+
+    __tablename__ = "assistant_usage"
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    turns: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    tool_calls: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    fallbacks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(server_default=_now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "turns >= 0 AND tool_calls >= 0 AND input_tokens >= 0 AND output_tokens >= 0 "
+            "AND fallbacks >= 0",
+            name="counts",
+        ),
     )

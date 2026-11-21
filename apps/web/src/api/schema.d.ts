@@ -4638,6 +4638,37 @@ export interface paths {
         patch: operations["update_tenant"];
         trace?: never;
     };
+    "/v1/tenants/{tenant_id}/assistant/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant Key
+         * @description Whether you stored a model API key in this workspace: its last four characters, its
+         *     status and when it was checked. Never the key.
+         */
+        get: operations["get_assistant_key"];
+        /**
+         * Put Assistant Key
+         * @description Store your own model API key for this workspace, sealed, in place of the one before.
+         *     The model provider checks it first: a refused key is not stored, and a key the check
+         *     could not judge is stored as ``unchecked``.
+         */
+        put: operations["put_assistant_key"];
+        post?: never;
+        /**
+         * Delete Assistant Key
+         * @description Delete your stored model API key (``204`` also when none is stored).
+         */
+        delete: operations["delete_assistant_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/audit": {
         parameters: {
             query?: never;
@@ -6526,6 +6557,57 @@ export interface components {
              * @example run_01jaf3q2x8m9v7k5h4g3f2e1d0
              */
             upload_id: string;
+        };
+        /**
+         * AssistantKeySet
+         * @description ``PUT /v1/tenants/{tenant_id}/assistant/key``: your own Gemini API key for this
+         *     workspace. It replaces the key you stored before. It is stored sealed, it is never
+         *     returned, and it is used for your own requests only.
+         *
+         *     This model has no example and is in no exported schema file: a secret never round-trips
+         *     through a dump (``model_dump`` and ``repr`` show ``**********``).
+         */
+        AssistantKeySet: {
+            /**
+             * Key
+             * Format: password
+             * @description The API key (write-only)
+             */
+            key: string;
+        };
+        /**
+         * AssistantKeyView
+         * @description ``GET`` and ``PUT /v1/tenants/{tenant_id}/assistant/key``: what the app may know about
+         *     your key. Never the key.
+         * @example {
+         *       "checked_at": "2026-10-15T09:30:00Z",
+         *       "hint": "x7Qd",
+         *       "status": "ok"
+         *     }
+         * @example {
+         *       "status": "none"
+         *     }
+         * @example {
+         *       "hint": "x7Qd",
+         *       "status": "unchecked"
+         *     }
+         */
+        AssistantKeyView: {
+            /**
+             * Checked At
+             * @description When the provider last accepted or refused the key
+             */
+            checked_at?: string | null;
+            /**
+             * Hint
+             * @description The last four characters of the key
+             */
+            hint?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "none" | "ok" | "invalid" | "unchecked";
         };
         /**
          * AuditAction
@@ -22189,6 +22271,11 @@ export interface components {
          *     }
          */
         Project: {
+            /**
+             * Assistant Data
+             * @description v0.24: what the assistant may send to the model provider about this project, as a project admin set it (mapi_spec.assistant.AssistantData; never raw rows). Left out while no admin has chosen: the server's default applies
+             */
+            assistant_data?: ("off" | "summaries" | "details") | null;
             /**
              * Created At
              * Format: date-time
@@ -44711,6 +44798,218 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_assistant_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantKeyView"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_assistant_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantKeySet"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantKeyView"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID, ASSISTANT_KEY_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: ASSISTANT_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_assistant_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

@@ -17,6 +17,15 @@ from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 from urllib.parse import urlsplit
 
+from mapi_spec.assistant import (
+    ASSISTANT_DEFAULT_TOKENS_PER_DAY,
+    ASSISTANT_MAX_OUTPUT_TOKENS,
+    ASSISTANT_MAX_TOOL_CALLS,
+    ASSISTANT_REQUEST_TIMEOUT_S,
+    ASSISTANT_TURN_DEADLINE_S,
+    ASSISTANT_TURNS_PER_MINUTE,
+    AssistantData,
+)
 from mapi_spec.executor import RunKind
 from mapi_spec.localdev import (
     API_PORT,
@@ -1168,6 +1177,75 @@ class Settings(BaseSettings):
     dashboard_read_tokens_per_user: int = Field(
         5, ge=1, le=100, description="Active read tokens of one user on one dashboard"
     )
+    # ------------------------------------------------------------ the assistant (v0.24)
+    # Each person brings their own model API key (stored sealed, per person and tenant).
+    # Nothing here reads MAPI_GEMINI_API_KEY: that key is the dashboard chat's only.
+    assistant_provider: Literal["off", "gemini", "fake"] = Field(
+        "off",
+        description="The assistant's model: off (no assistant; every task takes its "
+        "template path), gemini (each person enters their own Gemini API key) or fake (a "
+        "fixed local model for development and tests; refused in the multi-tenant profile, "
+        "with cloudrun-jobs, with gcs and on Cloud Run)",
+    )
+    assistant_model: str = Field(
+        "gemini-4-neon",
+        pattern=r"^[a-z0-9][a-z0-9.\-]{1,62}$",
+        description="The pinned Gemini model id of the assistant (its own setting: the "
+        "dashboard chat keeps MAPI_CHAT_MODEL). Gemini 4 Neon works only with a paid-tier "
+        "key",
+    )
+    assistant_thinking_level: Literal["low", "medium", "high", "xhigh"] = Field(
+        "medium",
+        description="Thinking level the assistant sends to the model: low, medium, high or "
+        "xhigh. Gemini 4 models do not accept minimal, and their thinking cannot be turned "
+        "off",
+    )
+    assistant_request_timeout_s: float = Field(
+        ASSISTANT_REQUEST_TIMEOUT_S,
+        gt=0,
+        le=120,
+        description="Time limit of one model call of the assistant (seconds)",
+    )
+    assistant_turn_deadline_s: float = Field(
+        ASSISTANT_TURN_DEADLINE_S,
+        gt=0,
+        le=300,
+        description="Time limit of one assistant turn, all model and tool calls included (seconds)",
+    )
+    assistant_max_output_tokens: int = Field(
+        ASSISTANT_MAX_OUTPUT_TOKENS,
+        ge=64,
+        le=32768,
+        description="Most answer tokens of one model call of the assistant",
+    )
+    assistant_max_tool_calls: int = Field(
+        ASSISTANT_MAX_TOOL_CALLS,
+        ge=1,
+        le=ASSISTANT_MAX_TOOL_CALLS,
+        description="Most tool calls of one assistant turn",
+    )
+    assistant_tokens_per_day: int = Field(
+        ASSISTANT_DEFAULT_TOKENS_PER_DAY,
+        ge=1,
+        description="Model tokens one person may spend in one tenant in a day (UTC)",
+    )
+    assistant_turns_per_minute: int = Field(
+        ASSISTANT_TURNS_PER_MINUTE,
+        ge=1,
+        description="Assistant turns one person may start in one tenant in a minute",
+    )
+    assistant_key_sets_per_minute: int = Field(
+        5,
+        ge=1,
+        description="Times one person may send an API key to be checked and stored in a "
+        "minute, all tenants together (so the route cannot test keys in bulk)",
+    )
+    assistant_data_default: AssistantData | None = Field(
+        None,
+        description="What the assistant may send to the model provider about a project "
+        "whose admin has not chosen: off, summaries or details (never raw rows). Unset: off "
+        "in the multi-tenant profile, summaries elsewhere",
+    )
     tenant_deletion_grace_s: float = Field(
         7 * 86400.0,
         ge=0,
@@ -1438,6 +1516,24 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _assistant(self) -> Settings:
+        # v0.24: the fake model is a development allowance, as the fake chat model is. The
+        # endpoint rules of ``_chat`` hold for the assistant too (it has no endpoint of its
+        # own), and no key is needed here: each person brings their own.
+        if self.assistant_provider == "fake":
+            reasons = self._cloud_deployment_reasons()
+            if reasons:
+                raise ValueError(
+                    "MAPI_ASSISTANT_PROVIDER=fake is for local development and tests only. "
+                    "It is refused because " + "; ".join(reasons) + ". Use gemini or off."
+                )
+        if self.assistant_request_timeout_s > self.assistant_turn_deadline_s:
+            raise ValueError(
+                "MAPI_ASSISTANT_REQUEST_TIMEOUT_S must not exceed MAPI_ASSISTANT_TURN_DEADLINE_S"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _preview_default(self) -> Settings:
         # live recipe previews wait on a render run: a Cloud Run Jobs start is too slow for
         # a live control, so they are off there unless the operator turns them on
@@ -1535,6 +1631,19 @@ class Settings(BaseSettings):
         """May a tenant with this data residency use chat (``chat_allowed_residencies``,
         exact match: a single-region residency is not covered by its multi-region)?"""
         return residency in self.chat_allowed_residencies
+
+    def assistant_residency_allowed(self, residency: str) -> bool:
+        """May a tenant with this data residency use the assistant? The same rule as the
+        dashboard chat (``chat_allowed_residencies``): a person's own key does not lift it,
+        because the server still sends the tenant's data to the same global endpoint."""
+        return self.chat_residency_allowed(residency)
+
+    def effective_assistant_data_default(self) -> AssistantData:
+        """``assistant_data_default``, else ``off`` in the multi-tenant profile and
+        ``summaries`` elsewhere (v0.24 D2): the level of a project whose admin set none."""
+        if self.assistant_data_default is not None:
+            return self.assistant_data_default
+        return "off" if self.profile is Profile.MULTI_TENANT else "summaries"
 
     def effective_operator_emails(self) -> list[str]:
         """``operator_emails`` plus, in the dev profile, the first development account."""

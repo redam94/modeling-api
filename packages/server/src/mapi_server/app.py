@@ -39,6 +39,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 import mapi_server
 from mapi_server.api import (
     admin,
+    assistant,
     compare,
     dashboard_chat,
     dashboard_read_tokens,
@@ -87,6 +88,7 @@ from mapi_server.context import FinalizeQueue, ServerContext
 from mapi_server.db import Database, acting_as_gateway, resolve_database_url
 from mapi_server.devidp import DevIdP, mount_devidp
 from mapi_server.errors import install_error_handlers
+from mapi_server.services.assistant.validate import build_key_validator
 from mapi_server.services.catalog import CatalogService
 from mapi_server.services.chat.model import build_chat_model
 from mapi_server.services.cost import PRICE_TABLE_INFO_KEY, load_price_table
@@ -193,6 +195,12 @@ V023_BODY_LIMITS: tuple[tuple[tuple[str, ...], int, tuple[str, ...]], ...] = (
     (reports.REPORT_BODY_PATHS, REPORT_EXPORT_BODY_MAX_BYTES, ("POST",)),
 )
 """JSON body caps of the v0.23 routes, with the methods they cover."""
+
+V024_BODY_LIMITS: tuple[tuple[tuple[str, ...], int, tuple[str, ...]], ...] = (
+    # your own model API key: one field of at most 256 characters
+    (assistant.KEY_BODY_PATHS, assistant.KEY_BODY_MAX_BYTES, ("PUT",)),
+)
+"""JSON body caps of the v0.24 routes, with the methods they cover."""
 
 _DASHBOARD = r"/v1/dashboards/[^/]+"
 V020_BODY_LIMITS: tuple[tuple[tuple[str, ...], int, tuple[str, ...]], ...] = (
@@ -457,6 +465,9 @@ def create_app(
     # v0.20: the chat model, built once (no I/O); None when MAPI_CHAT_PROVIDER=off. The chat
     # routes read it with dashboard_chat.get_chat_model (tests replace it with a fake).
     app.state.chat_model = build_chat_model(settings)
+    # v0.24: the check of a person's own model API key at entry, built once (no I/O); None
+    # when MAPI_ASSISTANT_PROVIDER=off. It never holds a key: each call gets the person's.
+    app.state.assistant_key_validator = build_key_validator(settings)
     base_openapi = app.openapi
 
     def openapi() -> dict[str, Any]:
@@ -527,6 +538,9 @@ def create_app(
         app.add_middleware(JsonBodyLimit, paths=paths, max_bytes=max_bytes, methods=methods)
     # v0.23: report templates (small control bodies) and report exports (attached pictures)
     for paths, max_bytes, methods in V023_BODY_LIMITS:
+        app.add_middleware(JsonBodyLimit, paths=paths, max_bytes=max_bytes, methods=methods)
+    # v0.24: a person's own model API key
+    for paths, max_bytes, methods in V024_BODY_LIMITS:
         app.add_middleware(JsonBodyLimit, paths=paths, max_bytes=max_bytes, methods=methods)
     # Public embed views: no credentials, readable cross-origin by the plot sandbox only
     # (outside the app's CORS policy, which is the web origin's, with credentials).
@@ -600,6 +614,8 @@ def create_app(
         reports.router,
         reports.models_router,
         reports.reports_router,
+        # v0.24 the assistant: each person's own model API key
+        assistant.router,
         internal.router,
         *trust.ROUTERS,
     ):

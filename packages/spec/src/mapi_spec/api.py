@@ -5547,7 +5547,9 @@ serves it: see :data:`V024_SERVED_OPERATIONS`."""
 _V024_SERVED: Final[tuple[str, ...]] = (
     # Each server unit of v0.24 adds its own line here, in the commit that serves the routes
     # (as v0.23 added its rows with its routes). Nothing else has to change in this module.
-    # keys:    "get_assistant_key", "put_assistant_key", "delete_assistant_key",
+    "get_assistant_key",
+    "put_assistant_key",
+    "delete_assistant_key",
     # loop:    "get_assistant", "post_assistant_turn",
     # reports: "create_report_narrative",
 )

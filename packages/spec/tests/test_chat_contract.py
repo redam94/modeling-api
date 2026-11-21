@@ -433,9 +433,17 @@ def test_dashboard_token_routes_and_session_only_operations() -> None:
         == SESSION_ONLY_OPERATIONS - api.V024_SESSION_ONLY_OPERATIONS
     )
     assert set(ROUTE_ACCESS) >= SESSION_ONLY_OPERATIONS
-    # session-only routes resolve a credential (never public)
-    for op in SESSION_ONLY_OPERATIONS:
+    # session-only routes resolve a credential (never public): the v0.20 ones in a project
+    for op in SESSION_ONLY_OPERATIONS - api.V024_SESSION_ONLY_OPERATIONS:
         assert ROUTE_ACCESS[op].scope is RouteScope.PROJECT, op
+    # v0.24 D1: a model API key is one person's in one workspace, so its three routes are
+    # tenant routes (no project header), and every other served v0.24 route is a project's
+    key_routes = {"get_assistant_key", "put_assistant_key", "delete_assistant_key"}
+    assert key_routes <= SESSION_ONLY_OPERATIONS
+    for op in SESSION_ONLY_OPERATIONS & api.V024_SESSION_ONLY_OPERATIONS:
+        expected = RouteScope.TENANT if op in key_routes else RouteScope.PROJECT
+        assert ROUTE_ACCESS[op].scope is expected, op
+        assert ROUTE_ACCESS[op].scope is not RouteScope.PUBLIC, op
     for name in ("DASHBOARD_TOKEN_ROUTES", "SESSION_ONLY_OPERATIONS", "ChatRequest",
                  "ChatResponse", "ReadTokenCreated"):  # fmt: skip
         assert name in api.__all__, name

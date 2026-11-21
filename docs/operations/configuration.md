@@ -222,6 +222,17 @@ Refer to [Client dashboards](../guides/client-dashboards.md) and
 | `MAPI_MCP_RATE_PER_MINUTE` | `120` | The MCP requests of one read token or share link in each minute |
 | `MAPI_DASHBOARD_READ_TOKEN_MAX_DAYS` | `90` | The longest life of a dashboard read token |
 | `MAPI_DASHBOARD_READ_TOKENS_PER_USER` | `5` | The active read tokens of one person on one dashboard. More get `409 READ_TOKEN_LIMIT` |
+| `MAPI_ASSISTANT_PROVIDER` | `off` | The model of the assistant (v0.24): `off`, `gemini` or `fake`. With `gemini`, each person enters their own Gemini API key in their settings; the server stores it sealed and uses it only for that person. The assistant never uses `MAPI_GEMINI_API_KEY`, and the dashboard chat never uses a person's key. `fake` is a fixed local model that makes no network call, for development and tests. The server does not start with `fake` in the `multi-tenant` profile, with `cloudrun-jobs`, with the `gcs` object store or on Cloud Run. The assistant sends its requests to `MAPI_GEMINI_ENDPOINT`, and a tenant can use it only when its data residency is in `MAPI_CHAT_ALLOWED_RESIDENCIES` |
+| `MAPI_ASSISTANT_MODEL` | `gemini-4-neon` | The pinned model of the assistant. It is a different setting from `MAPI_CHAT_MODEL`. Gemini 4 Neon works only with a paid-tier Gemini API key: a free-tier key does not work |
+| `MAPI_ASSISTANT_THINKING_LEVEL` | `medium` | The thinking level that the assistant sends to the model: `low`, `medium`, `high` or `xhigh`. Gemini 4 models do not accept `minimal`, and you cannot turn their thinking off |
+| `MAPI_ASSISTANT_REQUEST_TIMEOUT_S` | `30.0` | The time limit of one model call of the assistant. It cannot be more than `MAPI_ASSISTANT_TURN_DEADLINE_S` |
+| `MAPI_ASSISTANT_TURN_DEADLINE_S` | `90.0` | The time limit of one turn of the assistant, with all its model and tool calls |
+| `MAPI_ASSISTANT_MAX_OUTPUT_TOKENS` | `4096` | The most answer tokens of one model call of the assistant |
+| `MAPI_ASSISTANT_MAX_TOOL_CALLS` | `12` | The most tool calls in one turn of the assistant (at most 12) |
+| `MAPI_ASSISTANT_TOKENS_PER_DAY` | `200000` | The model tokens that one person can use in one tenant in each day (UTC) |
+| `MAPI_ASSISTANT_TURNS_PER_MINUTE` | `10` | The turns that one person can start in one tenant in each minute |
+| `MAPI_ASSISTANT_KEY_SETS_PER_MINUTE` | `5` | The API keys that one person can send for a check in each minute, in all tenants together. More get `429 RATE_LIMITED` |
+| `MAPI_ASSISTANT_DATA_DEFAULT` | unset | What the assistant can send to the model provider about a project when no project admin made a choice: `off` (only catalog text and the person's own words), `summaries` (also names, the data schema, metrics, the scorecard, problems and chart captions) or `details` (also column profiles, the end of a run log and spec text). The assistant never sends raw rows. Unset: `off` in the `multi-tenant` profile and `summaries` in the other profiles |
 
 **Object storage**
 
