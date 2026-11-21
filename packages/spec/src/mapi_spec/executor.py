@@ -122,6 +122,14 @@ class RunKind(StrEnum):
     PLUGIN_DESCRIBE = "plugin_describe"
     """v0.19: mount an uploaded wheel, export its catalog entries and run the kits
     (:class:`mapi_spec.jobs.PluginDescribeJob`, output ``plugin/describe.json``). Untrusted."""
+    TEMPLATE_CHECK = "template_check"
+    """v0.23: check an uploaded report template in the sandbox, first with the standard
+    library only, then with the document libraries (:class:`mapi_spec.reports.TemplateCheckJob`,
+    output ``template/inspection.json``). The file is read as data; nothing in it runs."""
+    REPORT = "report"
+    """v0.23: write the report of a model version as a PowerPoint or PDF file
+    (:class:`mapi_spec.reports.ReportJob`, outputs ``report/report.<format>`` and
+    ``report/report.json``)."""
 
     @property
     def is_parent(self) -> bool:

@@ -44,6 +44,16 @@ inspect                                                 as an archive, never imp
 plugin_    :class:`PluginDescribeJob` (v0.19)           none (the wheel is mounted as an
 describe                                                overlay from ``RunSpec.overlays``);
                                                         output ``plugin/describe.json``
+template_  :class:`~mapi_spec.reports.TemplateCheck-    ``template`` (the uploaded file, read as
+check      Job` (v0.23)                                 data); output ``template/inspection.json``
+                                                        and, when accepted, the checked copy
+                                                        and a sample report
+report     :class:`~mapi_spec.reports.ReportJob`        ``plots`` (a ``plots.json``),
+           (v0.23)                                      ``chart.<i>.plotdata.<n>``,
+                                                        ``chart.<i>.png``, ``template`` (a stored
+                                                        template); outputs
+                                                        ``report/report.<format>`` and
+                                                        ``report/report.json``
 ========== ============================================ ======================================
 
 ``workflow`` runs are parents (the orchestrator walks the DAG) and never execute.
@@ -99,6 +109,7 @@ from mapi_spec.plugins import (
     upload_dist_name,
 )
 from mapi_spec.refs import UseRef
+from mapi_spec.reports import ReportJob, TemplateCheckJob
 from mapi_spec.run import INPUT_BUNDLE, INPUT_DATASET
 from mapi_spec.spec import ModelSpec, ScoreRequest
 from mapi_spec.tree import MAX_TREE_NODES
@@ -169,7 +180,9 @@ __all__ = [
     "RecipePreviewRequest",
     "RecipePreviewResult",
     "RenderJob",
+    "ReportJob",
     "ScoreJob",
+    "TemplateCheckJob",
     "WorkflowNodeJob",
     "parse_job",
     "parse_model_job_params",
@@ -598,6 +611,8 @@ Job = (
     | GovernanceJob
     | PluginInspectJob
     | PluginDescribeJob
+    | TemplateCheckJob
+    | ReportJob
 )
 
 
@@ -698,6 +713,10 @@ def parse_job(kind: RunKind, spec: dict[str, Any]) -> Job:
             return PluginInspectJob.model_validate(spec)
         if kind is RunKind.PLUGIN_DESCRIBE:
             return PluginDescribeJob.model_validate(spec)
+        if kind is RunKind.TEMPLATE_CHECK:
+            return TemplateCheckJob.model_validate(spec)
+        if kind is RunKind.REPORT:
+            return ReportJob.model_validate(spec)
     except (ValidationError, ValueError) as exc:
         raise _invalid(kind, exc) from None
     except MapiError:
