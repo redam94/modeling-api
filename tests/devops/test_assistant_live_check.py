@@ -76,6 +76,20 @@ def _call(args: dict[str, Any]) -> httpx.Response:
     )
 
 
+def _submit(args: dict[str, Any]) -> httpx.Response:
+    part = {
+        "functionCall": {"id": "call_9", "name": "submit_result", "args": args},
+        "thoughtSignature": "c2lnbmF0dXJl",
+    }
+    return httpx.Response(
+        200,
+        json={
+            "candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}],
+            "usageMetadata": USAGE,
+        },
+    )
+
+
 class FakeGemini:
     """Enough of the Gemini API for the script, and a record of what was sent."""
 
@@ -106,6 +120,9 @@ class FakeGemini:
             return _bad_key(f"the request with key {KEY} has a schema that is too complex")
         if "tools" not in body or "Do not call a tool" in json.dumps(body["contents"]):
             return _text("OK")
+        declared = [d["name"] for tool in body["tools"] for d in tool["functionDeclarations"]]
+        if "submit_result" in declared:  # a turn of a task: the model gives its result
+            return _submit({"text": "The forecast is usually within 6 percent.", "terms": []})
         if any("functionResponse" in p for c in body["contents"] for p in c["parts"]):
             return _text("Example forecast")
         return _call(self.options.get("call_args", {"goal": ["forecast"]}))
@@ -132,7 +149,7 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
 ) -> None:
     fake = FakeGemini()
     results, output = await _run(check, fake)
-    assert [r.passed for r in results] == [True] * 12
+    assert [r.passed for r in results] == [True] * 13
     assert [r.name for r in results] == [
         "key check refuses a wrong key",
         "key check accepts your key",
@@ -146,6 +163,7 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
         "VALIDATED accepts the tools of dashboard chat",
         "the server's key check says 'refused' for a wrong key",
         "the server's key check says 'ok' for your key",
+        "one turn of the task explain (the assistant's model, prompt and tools)",
     ]
     assert results[9].reason == "14 tools declared"
     assert results[0].status == 400 and "INVALID_ARGUMENT/API_KEY_INVALID" in results[0].reason
@@ -153,12 +171,13 @@ async def test_every_step_passes_against_a_provider_that_follows_the_reference(
     assert results[2].tokens == {"in": 40, "out": 6, "thoughts": 0, "total": 46}
     assert results[3].tokens["total"] == 92  # two model calls
     assert "1 call(s) with call ids" in results[3].reason
-    assert "result: 12 of 12 steps passed" in output
+    assert "result: 13 of 13 steps passed" in output
+    assert results[12].reason.startswith("a valid result after 1 model call(s) and 0 tool call(s)")
     assert results[10].reason == "verdict refused" and results[10].status == 400
     assert results[11].reason == "verdict ok" and results[11].status == 200
     assert "one turn per task: not in this version of the script" in output
     assert "----- paste from here -----" in output and "----- to here -----" in output
-    for i in range(1, 13):
+    for i in range(1, 14):
         assert f"\n{i}. " in "\n" + output
     _no_key_in(output)
 
@@ -192,11 +211,26 @@ async def test_every_request_is_one_that_a_gemini_4_model_accepts(check: ModuleT
     assert bodies
     key_checks = [b for b in bodies if b["generationConfig"]["maxOutputTokens"] == 1]
     assert len(key_checks) == 2  # the server's own check: a wrong key, then the real one
+
+    def declares_submit(body: dict[str, Any]) -> bool:
+        return any(
+            d["name"] == "submit_result"
+            for tool in body.get("tools", [])
+            for d in tool["functionDeclarations"]
+        )
+
+    turns = [b for b in bodies if declares_submit(b)]
+    assert len(turns) == 1  # the turn of a task, with the assistant's own settings
     for body in bodies:
         generation = body["generationConfig"]
-        assert generation["thinkingConfig"] == {"thinkingLevel": "low"}
         assert generation.get("temperature", 0.0) == 0.0
         assert "topP" not in generation and "topK" not in generation
+        if body in turns:
+            # the server's defaults for the assistant: no sampling value at all
+            assert generation["thinkingConfig"] == {"thinkingLevel": "medium"}
+            assert "temperature" not in generation and generation["maxOutputTokens"] == 4096
+            continue
+        assert generation["thinkingConfig"] == {"thinkingLevel": "low"}
         if body in key_checks:
             assert "temperature" not in generation and "tools" not in body
         else:
@@ -236,8 +270,12 @@ async def test_the_round_runs_in_both_modes_with_two_declared_schemas(check: Mod
     # the last two bodies are the server's own key check (no tools); before them, the
     # dashboard chat's list
     with_tools = [b for b in fake.bodies if "tools" in b]
-    assert ["tools" in b for b in fake.bodies[-2:]] == [False, False]
-    *assistant_bodies, dashboard = with_tools
+    assert ["tools" in b for b in fake.bodies[-3:]] == [False, False, True]
+    # the last body with tools is the turn of a task (the assistant's tools and the result
+    # function); before it, the dashboard chat's list
+    *assistant_bodies, dashboard, turn = with_tools
+    assistant_bodies.append(turn)
+    assert turn["tools"][0]["functionDeclarations"][-1]["name"] == "submit_result"
     for body in assistant_bodies:
         for decl in body.get("tools", [{}])[0].get("functionDeclarations", []):
             assert set(decl) == {"name", "description", "parametersJsonSchema"}
@@ -260,7 +298,7 @@ async def test_arguments_that_do_not_match_the_schema_fail_the_round(check: Modu
     ]
     assert "do not match its schema at:" in failed[0].reason
     assert "goal" in failed[0].reason and "not_a_goal" not in failed[0].reason  # where, not what
-    assert "result: 10 of 12 steps passed" in output
+    assert "result: 11 of 13 steps passed" in output
 
 
 # ------------------------------------------------------------------------- nothing secret
@@ -285,7 +323,8 @@ async def test_an_exception_that_holds_the_key_is_not_shown(check: ModuleType) -
     assert not any(r.passed for r in results[2:])
     assert all("unavailable" in r.reason for r in results[2:10])  # the kind, never the message
     # the server's own key check turns a network failure into "unchecked", never into a message
-    assert [r.reason for r in results[10:]] == ["verdict unchecked", "verdict unchecked"]
+    assert [r.reason for r in results[10:12]] == ["verdict unchecked", "verdict unchecked"]
+    assert not results[12].passed and "unavailable" in results[12].reason
     assert "could not connect" not in output and "x-goog-api-key" not in output
     _no_key_in(output)
 
@@ -397,7 +436,7 @@ def test_main_prints_the_block_and_the_exit_code_says_pass_or_fail(
     check: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(check, "read_key", lambda: KEY)
-    for options, code, count in (({}, 0, "12 of 12"), ({"refuse_generate": True}, 1, "3 of 12")):
+    for options, code, count in (({}, 0, "13 of 13"), ({"refuse_generate": True}, 1, "3 of 13")):
         fake = FakeGemini(**options)
         monkeypatch.setattr(check, "_real_transport", fake.transport)
         assert check.main([]) == code
@@ -427,7 +466,7 @@ async def test_the_connection_stays_open_until_the_last_step(check: ModuleType) 
     inner = ClosingTransport(FakeGemini())
     lines: list[str] = []
     results = await check.run_checks(KEY, transport=inner, emit=lines.append)
-    assert [r.passed for r in results] == [True] * 12, lines
+    assert [r.passed for r in results] == [True] * 13, lines
     assert inner.closed == 1  # once, when the run is over
 
 

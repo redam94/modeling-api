@@ -463,7 +463,86 @@ async def step_task_tools(
 # results. Each is a function ``(key, model, recorder, timeout_s) -> StepResult`` added to
 # this tuple; :func:`run_checks` runs them after the steps above, and :func:`paste_block`
 # then stops saying that they are not in the script.
-TASK_TURNS: Final[tuple[Callable[[str, str, Recorder, float], Awaitable[StepResult]], ...]] = ()
+_EXPLAIN_QUESTION: Final = (
+    "A weekly sales forecast has a holdout error of 6 percent. Explain in two short sentences "
+    "what that means for a person who plans stock. This is a check of the connection: there "
+    "is no workspace data, so do not look for any."
+)
+_NO_DATA: Final[dict[str, Any]] = {
+    "result": {"note": "This check has no workspace data. Answer from what you know."}
+}
+MAX_TURN_CALLS: Final = 4
+
+
+async def turn_explain(key: str, model: str, recorder: Recorder, timeout_s: float) -> StepResult:
+    """One turn of the task ``explain`` as the server runs it: the assistant's own model
+    settings, its system prompt and its tool list, until the model gives its result through
+    ``submit_result``. Tool calls are answered here with invented placeholder values."""
+    name = "one turn of the task explain (the assistant's model, prompt and tools)"
+
+    async def body() -> StepResult:
+        from mapi_server.services.assistant.model import GeminiAssistantModels
+        from mapi_server.services.assistant.prompt import system_prompt
+        from mapi_server.services.chat.model import (
+            FunctionDecl,
+            function_response_turn,
+            user_text_turn,
+        )
+        from mapi_server.settings import Settings
+        from mapi_spec.assistant_tools import (
+            SUBMIT_RESULT,
+            SUBMIT_RESULT_ARGS,
+            assistant_turn_declarations,
+        )
+        from pydantic import SecretStr, ValidationError
+
+        settings = Settings(assistant_provider="gemini", assistant_model=model)
+        chat = GeminiAssistantModels(settings, transport=recorder).build(SecretStr(key))
+        decls = [
+            FunctionDecl(
+                name=str(d["name"]),
+                description=str(d["description"]),
+                parameters_json_schema=dict(d["parameters"]),  # type: ignore[arg-type]
+            )
+            for d in assistant_turn_declarations("explain", data="details", guided_locked=False)
+        ]
+        system = system_prompt("explain")
+        turns = [user_text_turn(_EXPLAIN_QUESTION)]
+        tokens: dict[str, int] = {}
+        tool_calls = 0
+        for model_calls in range(1, MAX_TURN_CALLS + 1):
+            reply = await chat.generate(
+                system=system, turns=turns, tools=decls, timeout_s=timeout_s
+            )
+            tokens = _add(tokens, _usage(reply.usage)) if tokens else _usage(reply.usage)
+            submit = [c for c in reply.calls if c.name == SUBMIT_RESULT]
+            if submit:
+                try:
+                    SUBMIT_RESULT_ARGS["explain"].model_validate(submit[0].args)
+                except ValidationError as exc:
+                    where = ",".join(_word(".".join(map(str, e["loc"]))) for e in exc.errors()[:3])
+                    reason = f"the result does not match its schema at: {where}"
+                    return StepResult(name, False, recorder.status, tokens, reason)
+                reason = (
+                    f"a valid result after {model_calls} model call(s) "
+                    f"and {tool_calls} tool call(s); {len(decls)} tools declared"
+                )
+                return StepResult(name, True, recorder.status, tokens, reason)
+            if not reply.calls:
+                reason = f"the model answered in text, not through {SUBMIT_RESULT}"
+                return StepResult(name, False, recorder.status, tokens, reason)
+            tool_calls += len(reply.calls)
+            answers = [(call, _CANNED.get(call.name, _NO_DATA)) for call in reply.calls]
+            turns = [*turns, reply.turn, function_response_turn(answers)]
+        reason = f"no result after {MAX_TURN_CALLS} model calls"
+        return StepResult(name, False, recorder.status, tokens, reason)
+
+    return await _guarded(name, recorder, body)
+
+
+TASK_TURNS: Final[tuple[Callable[[str, str, Recorder, float], Awaitable[StepResult]], ...]] = (
+    turn_explain,
+)
 
 TASKS: Final = ("explain", "choose_model", "setup_analysis", "report_plan")
 DASHBOARD_CHAT: Final = "dashboard chat"
