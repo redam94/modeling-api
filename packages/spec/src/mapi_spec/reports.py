@@ -47,6 +47,7 @@ from mapi_spec.text_safety import normalize_untrusted_text
 __all__ = [
     "BUILTIN_TEMPLATES",
     "BUILTIN_TEMPLATE_NAMES",
+    "CHART_LEFT_OUT_MESSAGE",
     "CHART_OMIT_MESSAGES",
     "LAYOUT_NAMES",
     "MAX_REPORT_ATTACHED_BYTES",
@@ -59,6 +60,7 @@ __all__ = [
     "MAX_REPORT_METRICS",
     "MAX_REPORT_NARRATIVE_POINTS",
     "MAX_TEMPLATES_PER_PROJECT",
+    "NARRATIVE_AI_NOTICE",
     "REPORT_CHART_INPUT_PREFIX",
     "REPORT_CONTENT_TYPES",
     "REPORT_EXPORTS_PER_USER_PER_DAY",
@@ -70,6 +72,7 @@ __all__ = [
     "REPORT_RESULT_OUTPUT",
     "REPORT_TEMPLATE_ID_RE",
     "REPORT_TEMPLATE_UPLOAD_TTL_SECONDS",
+    "SUMMARY_LAYOUT_NAME",
     "TEMPLATE_INPUT",
     "TEMPLATE_INSPECTION_OUTPUT",
     "TEMPLATE_REFUSALS",
@@ -77,6 +80,7 @@ __all__ = [
     "BuiltinTemplateName",
     "BuiltinTemplateRef",
     "ChartOmitReason",
+    "ChartOutcomeReason",
     "PdfMargins",
     "PdfOptions",
     "ReportAudience",
@@ -147,6 +151,10 @@ LAYOUT_NAMES: Final[Mapping[ReportLayoutRole, str]] = {
     "closing": "MAPI Closing",
 }
 """The slide layout names a PowerPoint template is looked up by first."""
+SUMMARY_LAYOUT_NAME: Final = "MAPI Summary"
+"""v0.24: an optional fifth layout. The summary page of a report (the narrative's summary)
+uses the layout of this name when a template has one, and the content layout when it has
+none. A template never needs it, and its absence is not a warning."""
 
 # ----------------------------------------------------------------------------------- limits
 
@@ -651,6 +659,33 @@ def chart_omit_message(reason: ChartOmitReason) -> str:
     return CHART_OMIT_MESSAGES[reason]
 
 
+ChartOutcomeReason = Literal[
+    "no_image",
+    "unsafe",
+    "too_large",
+    "renderer_missing",
+    "render_failed",
+    "image_invalid",
+    "data_missing",
+    "left_out",
+]
+"""Why a chart of the job is not a picture in the file: every :data:`ChartOmitReason` (the
+chart is a note page), and ``left_out`` (v0.24): the narrative of the report left the chart
+out by choice, so it has no page and the Caveats page names it. ``left_out`` is a result
+only: a job never gives it as the reason of a chart."""
+
+CHART_LEFT_OUT_MESSAGE: Final = (
+    "This chart was left out of the report by choice. Open the model in the app to see the chart."
+)
+"""What the result of a report says about a chart that its narrative left out."""
+
+NARRATIVE_AI_NOTICE: Final = (
+    "Written with an AI model. Check the numbers against the pages that follow."
+)
+"""The line on the summary page of a report whose narrative a language model wrote
+(``ReportNarrative.source == "assistant"``). A narrative of the template has no such line."""
+
+
 class ReportChart(StrictModel):
     """One chart of a report, in report order.
 
@@ -981,12 +1016,13 @@ class ReportJob(StrictModel):
 
 
 class ReportChartOutcome(StrictModel):
-    """What became of one chart of the job: a picture (``drawn``) or a visible note."""
+    """What became of one chart of the job: a picture (``drawn``), a visible note, or (v0.24,
+    ``reason == "left_out"``) a line on the Caveats page because the narrative left it out."""
 
     id: str = Field(..., max_length=128)
     title: str = Field(..., max_length=300)
     drawn: bool
-    reason: ChartOmitReason | None = None
+    reason: ChartOutcomeReason | None = None
     message: str | None = Field(None, max_length=500)
 
     @model_validator(mode="after")
@@ -1014,7 +1050,13 @@ class ReportResult(StrictModel):
 
     @property
     def omitted(self) -> int:
-        return sum(1 for c in self.charts if not c.drawn)
+        """Charts that are a note page with a reason (not the charts left out by choice)."""
+        return sum(1 for c in self.charts if not c.drawn and c.reason != "left_out")
+
+    @property
+    def left_out(self) -> int:
+        """Charts the narrative left out by choice (v0.24)."""
+        return sum(1 for c in self.charts if c.reason == "left_out")
 
 
 def report_request_hash(
@@ -1182,7 +1224,10 @@ class ReportExportRequest(RequestModel):
         None,
         description="v0.24: the narrative to draw, as the person read and changed it (from "
         "the report-narrative route). A chart id that is not a chart of the report is "
-        "refused with 422",
+        "refused with 422. Without one, the platform writes the narrative of the template, "
+        "so every report has a summary. The numbers of a narrative are checked when it is "
+        "planned, not here: after a person changes the text, only its shape, its chart ids, "
+        "its lengths and its characters are checked",
         exclude_if=lambda v: v is None,
     )
 

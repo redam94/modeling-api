@@ -229,15 +229,49 @@ The report holds these pages, in this sequence:
 | Page | What it holds |
 |---|---|
 | Cover | The title, the model, the data and the date |
+| Summary <span class="mapi-badge">v0.24</span> | What the report says, in a maximum of five points |
 | Headline | The result of the scorecard as one plain sentence |
 | Key numbers | A maximum of six metrics |
 | Checks | The checks of the scorecard, by category |
-| Charts | One chart on each page, with its title and its caption |
+| Charts | One chart on each page. The title of the page is the finding of the chart. Below the chart are the text that tells what the finding means, and the name of the chart |
+| What to do next <span class="mapi-badge">v0.24</span> | A maximum of five recommendations. A report with no recommendation has no such page |
 | Method notes | How the platform made the model |
-| Caveats | The checks that need attention, and each chart that is a note |
+| Caveats | The checks that need attention, each chart that is a note, and each chart that the narrative left out |
 | Closing | A closing line |
 
-These rules apply:
+#### The narrative of a report <span class="mapi-badge">v0.24</span> { #report-narrative }
+
+Each report has a narrative. The narrative is the text that tells the story of the report
+to a business reader: the summary, the finding of each chart, and the recommendations.
+
+| Part | Where the template gets it |
+|---|---|
+| Summary | The name of the model and of the data. One plain message of a check. A sentence that tells how far you can trust the model, from the result of the scorecard. The message of the check that needs the most attention |
+| Finding of a chart | The sentence of the chart's caption that gives a result with a number. If there is none, the title of the chart |
+| Text below a chart | The other sentences of the caption |
+| Recommendations | The suggested action of each check that did not pass, with its reason |
+
+The template does not write a result that the platform did not store. Each number in its
+text comes from the scorecard, the metrics or the caption of a chart. A stored percentage
+error of 2.785 shows as 2.8%.
+
+These rules apply to the narrative:
+
+- **You can change it.** Before the export starts, you can read the narrative and change
+  its text, the sequence of the charts, and the charts that the report leaves out.
+- **A chart that you leave out.** The chart has no page. The Caveats page lists it below
+  "Charts left out of this report by choice". The report never drops a chart silently.
+- **A narrative from the assistant.** If the assistant wrote the narrative, the Summary
+  page has this line: "Written with an AI model. Check the numbers against the pages that
+  follow." A narrative from the template has no such line.
+- **Numbers.** The platform accepts a narrative from the assistant only if each number in
+  it is in the metrics or the scorecard of the model version. After you change the text,
+  the platform does not make this check again. You are responsible for the numbers that
+  you write.
+- **Text.** The report shows the narrative as plain text. The platform removes links,
+  markup and control characters.
+
+These rules apply to the export:
 
 - **Templates.** The built-in templates **Light** and **Midnight** make PowerPoint reports
   and PDF reports. A PowerPoint template that your team uploaded makes only PowerPoint
@@ -262,6 +296,11 @@ Thus each interactive chart becomes a note, unless the program sends a PNG pictu
 chart in `images`. In the Python client, `client.reports.export(...)` starts the export and
 waits, and `client.reports.download(...)` gets the file. See the
 [HTTP API reference](../reference/http-api.md#v023).
+
+A program that sends no `narrative` gets the narrative of the template. To get a report
+without the Summary page and the other narrative pages, send a narrative that has no
+summary, no chart notes and no recommendations: `{"source": "template"}`. The
+[HTTP API reference](../reference/http-api.md#v024-report-narrative) gives the rules.
 
 ## From Python and the command line
 

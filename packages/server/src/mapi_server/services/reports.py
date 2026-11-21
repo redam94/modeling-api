@@ -12,7 +12,9 @@ moves bytes and reads facts about objects (size, generation, SHA-256); the sandb
   bucket (``t/{tenant}/p/{project}/report-templates/{id}/``). Only a ``ready`` template can
   be used for an export; a refused one keeps its problems so the member sees why;
 * an export builds the whole :class:`~mapi_spec.reports.ReportJob` from the model version
-  (the run never calls back), writes the plot documents as the ``plots`` run input, pins the
+  (the run never calls back), with its narrative (v0.24: the one the request carries, else
+  the template's, :mod:`mapi_server.services.report_narrative`), writes the plot documents
+  as the ``plots`` run input, pins the
   bundle data each plot reads (``chart.<i>.plotdata.<n>``) and stores each attached picture
   as untrusted bytes (``chart.<i>.png``). The finalizer copies the file out of the run's
   scratch into the data bucket (``t/{tenant}/p/{project}/reports/{id}/``). An identical
@@ -35,10 +37,17 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
 from mapi_spec.api import new_id
+from mapi_spec.assistant import (
+    ASSISTANT_FALLBACK_CODES,
+    AssistantFallback,
+    ReportNarrativePlan,
+    ReportNarrativeRequest,
+)
 from mapi_spec.audit import AuditAction
 from mapi_spec.capabilities import Diagnostic
 from mapi_spec.errors import ErrorCode, MapiError, Problem
@@ -58,9 +67,11 @@ from mapi_spec.reports import (
     BuiltinTemplateRef,
     PdfMargins,
     PdfOptions,
+    ReportContent,
     ReportExport,
     ReportExportRequest,
     ReportJob,
+    ReportNarrative,
     ReportTemplate,
     ReportTemplateUploadRequest,
     ReportTemplateUploadTicket,
@@ -91,6 +102,16 @@ from mapi_server.services.audit import write_audit
 from mapi_server.services.bundles import BundleIntegrityError, verified_bundle_object
 from mapi_server.services.datasets import admit_upload
 from mapi_server.services.quotas import charge_egress
+from mapi_server.services.report_narrative import (
+    NO_USAGE,
+    ChartFacts,
+    NarrativeModelPath,
+    assistant_candidate,
+    check_edited,
+    grounding_payloads,
+    template_narrative,
+    validate_candidate,
+)
 from mapi_server.services.runs import apply_transition, create_run, now
 from mapi_server.services.runspec import StoredRef
 from mapi_server.services.sharing import render_input_key
@@ -110,6 +131,7 @@ __all__ = [
     "get_export",
     "get_template",
     "list_templates",
+    "plan_narrative",
     "report_key",
     "submit_export",
     "template_copy_key",
@@ -582,6 +604,106 @@ def _check_images(body: ReportExportRequest, plots: list[m.Plot]) -> None:
         )
 
 
+async def _report_plots(session: AsyncSession, mv: m.ModelVersion) -> list[m.Plot]:
+    """Every chart of ``mv`` in report order: the charts for business readers first, then by
+    plot id. A report holds the first :data:`~mapi_spec.reports.MAX_REPORT_CHARTS` of them.
+    The export and the plan of its narrative both read this one list, so a narrative names
+    exactly the charts that the export shows."""
+    plots = list(
+        (
+            await session.execute(
+                select(m.Plot).where(m.Plot.model_version_id == mv.id).order_by(m.Plot.plot_id)
+            )
+        ).scalars()
+    )
+    # by plot id in code-point order inside each group (never the database's collation:
+    # the web app picks the same charts when it attaches pictures)
+    plots.sort(key=lambda plot: (_persona_rank(plot), plot.plot_id))
+    return plots
+
+
+def _chart_facts(plots: Sequence[m.Plot]) -> list[ChartFacts]:
+    """What a narrative may know about the charts of a report (the first 24 of ``plots``)."""
+    return [
+        ChartFacts(id=p.plot_id, title=p.title, caption=p.caption_plain, persona=p.persona)
+        for p in plots[:MAX_REPORT_CHARTS]
+    ]
+
+
+async def _content(session: AsyncSession, model: m.Model, mv: m.ModelVersion) -> dict[str, Any]:
+    """Everything a report of ``mv`` says that is not a chart and not its narrative, as the
+    JSON of a :class:`~mapi_spec.reports.ReportContent`, from what is stored."""
+    lineage = mv.lineage or {}
+    scorecard = None
+    if mv.scorecard is not None:
+        with contextlib.suppress(ValidationError):
+            scorecard = Scorecard.model_validate(mv.scorecard).model_dump(mode="json")
+    diagnostics: list[Any] = []
+    with contextlib.suppress(ValidationError):
+        diagnostics = [
+            d.model_dump(mode="json") for d in _DIAGNOSTICS.validate_python(mv.diagnostics or [])
+        ][:500]
+    day = mv.created_at.date().isoformat()
+    return {
+        "title": model.name,
+        "model_ref": f"{model.name} v{mv.version}",
+        "data_description": await _data_description(session, mv),
+        # the day of the fit, not of the export: the same request gives the same file
+        "date": day,
+        "scorecard": scorecard,
+        "metrics": _metrics(mv),
+        "diagnostics": diagnostics,
+        "method": {
+            "family": lineage.get("plugin"),
+            "inference": lineage.get("engine"),
+            "fitted_at": day,
+            "spec_hash": mv.spec_hash,
+        },
+    }
+
+
+async def plan_narrative(
+    session: AsyncSession,
+    ctx: ServerContext,
+    auth: RequestAuth,
+    model: m.Model,
+    mv: m.ModelVersion,
+    body: ReportNarrativeRequest,
+    *,
+    model_path: NarrativeModelPath | None = None,
+) -> ReportNarrativePlan:
+    """The narrative of the report of ``mv`` for a person to read and change before the
+    export. It is the template's narrative unless the model path gives a candidate that
+    passes every rule of :func:`~mapi_server.services.report_narrative.validate_candidate`;
+    then it is that candidate (``source: "assistant"``). When the model path was asked for
+    and gave nothing usable, the plan carries the ``fallback`` and its kind. Nothing is
+    stored: the plan is a document for the person's browser. ``model_path``: the function
+    that asks the model (default:
+    :func:`~mapi_server.services.report_narrative.assistant_candidate`)."""
+    content = ReportContent.model_validate(await _content(session, model, mv))
+    charts = _chart_facts(await _report_plots(session, mv))
+    template = template_narrative(content, charts, audience=body.audience)
+    if not body.use_assistant:
+        return ReportNarrativePlan(narrative=template, usage=NO_USAGE)
+    chart_ids = [chart.id for chart in charts]
+    grounding = grounding_payloads(mv.metrics, content.scorecard)
+    ask = model_path if model_path is not None else assistant_candidate
+    attempt = await ask(ctx, session, auth, body, chart_ids=chart_ids, grounding=grounding)
+    kind = attempt.failure
+    if attempt.candidate is not None:
+        checked = validate_candidate(
+            attempt.candidate, chart_ids=chart_ids, payloads=grounding, request=body
+        )
+        if isinstance(checked, ReportNarrative):
+            return ReportNarrativePlan(narrative=checked, usage=attempt.usage)
+        # counts and field names only: no text of the candidate reaches a log
+        log.info("report narrative: candidate rejected (%s: %s)", checked.reason, checked.detail)
+        kind = "invalid_output"
+    assert kind is not None
+    fallback = AssistantFallback(kind=kind, code=ASSISTANT_FALLBACK_CODES[kind])
+    return ReportNarrativePlan(narrative=template, fallback=fallback, usage=attempt.usage)
+
+
 async def build_report_job(
     session: AsyncSession,
     ctx: ServerContext,
@@ -593,19 +715,17 @@ async def build_report_job(
 ) -> tuple[ReportJob, bytes | None, dict[str, dict[str, Any]], dict[int, bytes]]:
     """The job of a report of ``mv``, built from what is stored: no file is opened.
 
+    The job carries a narrative (v0.24): ``body.narrative`` as the person read and changed
+    it, else the narrative of the template. A given narrative is checked again for its
+    shape, its chart ids and its characters only
+    (:func:`~mapi_server.services.report_narrative.check_edited`); its numbers were checked
+    when it was planned. The narrative is part of the job, so it is part of the hash an
+    export is reused by.
+
     Returns the job, the body of its ``plots`` input (``None`` without a drawn chart), the
     pinned bundle objects by input name and the attached pictures by chart number (bytes
     that only the run decodes)."""
-    plots = list(
-        (
-            await session.execute(
-                select(m.Plot).where(m.Plot.model_version_id == mv.id).order_by(m.Plot.plot_id)
-            )
-        ).scalars()
-    )
-    # by plot id in code-point order inside each group (never the database's collation:
-    # the web app picks the same charts when it attaches pictures)
-    plots.sort(key=lambda plot: (_persona_rank(plot), plot.plot_id))
+    plots = await _report_plots(session, mv)
     _check_images(body, plots)
     images = {image.plot_id: image.png_base64 for image in body.images}
     charts: list[dict[str, Any]] = []
@@ -644,38 +764,22 @@ async def build_report_job(
         else:
             chart |= {"source": "none", "reason": "no_image"}
         charts.append(chart)
-    lineage = mv.lineage or {}
-    scorecard = None
-    if mv.scorecard is not None:
-        with contextlib.suppress(ValidationError):
-            scorecard = Scorecard.model_validate(mv.scorecard).model_dump(mode="json")
-    diagnostics: list[Any] = []
-    with contextlib.suppress(ValidationError):
-        diagnostics = [
-            d.model_dump(mode="json") for d in _DIAGNOSTICS.validate_python(mv.diagnostics or [])
-        ][:500]
-    day = mv.created_at.date().isoformat()
+    content = await _content(session, model, mv)
+    facts = _chart_facts(plots)
+    # every report has a narrative: the one the person read (and maybe changed), else the
+    # template's. Both go through the same check, so a request that sends the template's
+    # narrative unchanged is the same request as one that sends none, and reuses its export
+    narrative = body.narrative
+    if narrative is None:
+        narrative = template_narrative(ReportContent.model_validate(content), facts)
+    narrative = check_edited(narrative, [chart.id for chart in facts])
+    content["narrative"] = narrative.model_dump(mode="json")
     job = ReportJob.model_validate(
         {
             "format": body.format,
             "template": template.model_dump(mode="json"),
             "pdf": None if pdf is None else pdf.model_dump(mode="json"),
-            "content": {
-                "title": model.name,
-                "model_ref": f"{model.name} v{mv.version}",
-                "data_description": await _data_description(session, mv),
-                # the day of the fit, not of the export: the same request gives the same file
-                "date": day,
-                "scorecard": scorecard,
-                "metrics": _metrics(mv),
-                "diagnostics": diagnostics,
-                "method": {
-                    "family": lineage.get("plugin"),
-                    "inference": lineage.get("engine"),
-                    "fitted_at": day,
-                    "spec_hash": mv.spec_hash,
-                },
-            },
+            "content": content,
             "charts": charts,
             "charts_left_out": [p.title for p in plots[MAX_REPORT_CHARTS:]][:200],
         }

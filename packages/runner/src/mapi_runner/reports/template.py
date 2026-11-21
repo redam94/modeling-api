@@ -34,6 +34,7 @@ from typing import Any, Final, Literal
 
 from mapi_spec.reports import (
     LAYOUT_NAMES,
+    SUMMARY_LAYOUT_NAME,
     ReportLayoutRole,
     TemplateCheck,
     TemplateLayout,
@@ -56,6 +57,7 @@ __all__ = [
     "repack",
     "resolve_layouts",
     "save_presentation",
+    "summary_layout",
 ]
 
 ROLES: Final[tuple[ReportLayoutRole, ...]] = ("cover", "section", "content", "closing")
@@ -348,6 +350,18 @@ def resolve_layouts(prs: Any) -> dict[ReportLayoutRole, ResolvedLayout]:
             footers = {k: v for k, v in slots[blank].items() if k not in _CONTENT_SLOTS}
             resolved[role] = ResolvedLayout(role, layouts[blank], "fallback", footers)
     return resolved
+
+
+def summary_layout(prs: Any) -> ResolvedLayout | None:
+    """The optional layout of the summary page: the layout named
+    :data:`~mapi_spec.reports.SUMMARY_LAYOUT_NAME`, as a content layout. ``None`` when the
+    template has none: the summary page then uses the content layout. It is looked up by
+    name only, and a template without it gets no warning."""
+    wanted = SUMMARY_LAYOUT_NAME.casefold()
+    for layout in prs.slide_layouts:
+        if str(layout.name).strip().casefold() == wanted:
+            return ResolvedLayout("content", layout, "name", _layout_slots(layout, {}))
+    return None
 
 
 _NEEDED: Final[dict[ReportLayoutRole, tuple[tuple[str, ...], ...]]] = {

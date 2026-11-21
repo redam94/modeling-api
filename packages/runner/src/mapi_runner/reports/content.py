@@ -4,15 +4,28 @@
 reason there is none) of each of its charts into the pages of the report, in this order:
 
 1. cover: title, model, data, date;
-2. headline: the scorecard's result as one plain sentence;
-3. key numbers: up to six metrics;
-4. checks, by category;
-5. one page per chart, in the job's order. A chart without a picture gets a page all the
-   same, with its title, its caption and the reason. **No chart is ever left out**;
-6. method notes;
-7. caveats: every check that needs attention, every chart without a picture with its
-   reason, and the charts the control plane left out of the job;
-8. closing.
+2. summary (v0.24, a job with a narrative): what the report says, in a few points;
+3. headline: the scorecard's result as one plain sentence;
+4. key numbers: up to six metrics;
+5. checks, by category;
+6. one page per chart, in the job's order. A chart without a picture gets a page all the
+   same, with its title, its caption and the reason. **No chart is ever left out
+   silently**;
+7. what to do next (v0.24, a narrative with recommendations);
+8. method notes;
+9. caveats: every check that needs attention, every chart without a picture with its
+   reason, the charts the narrative left out by choice and the charts the control plane
+   left out of the job;
+10. closing.
+
+The narrative of a job (:class:`~mapi_spec.reports.ReportNarrative`, v0.24) changes four
+things and nothing else. It adds the summary page and the page of recommendations. A chart
+with a note of the narrative has the note's finding as the title of its page, the "so what"
+under the picture and the chart's own title in the caption line. The charts come in the
+narrative's order. A chart the narrative leaves out has no page, and the Caveats page and
+the result name it. A job without a narrative gives the pages it gave before v0.24. The
+template's narrative and a language model's are drawn by the same code: the only difference
+is one line on the summary page that says a model wrote it.
 
 :func:`paginate` then cuts one page to the room a file format has for it: text that does
 not fit goes on continuation pages ("Checks (2 of 3)"), and titles and captions are cut
@@ -28,18 +41,26 @@ from dataclasses import dataclass, field, replace
 from typing import Final, Literal
 
 from mapi_spec.reports import (
+    CHART_LEFT_OUT_MESSAGE,
     MAX_REPORT_CHARTS,
     MAX_REPORT_METRICS,
+    NARRATIVE_AI_NOTICE,
     ChartOmitReason,
+    ReportChart,
+    ReportChartNote,
     ReportChartOutcome,
     ReportJob,
     ReportLayoutRole,
+    ReportNarrative,
     chart_omit_message,
 )
 from mapi_spec.text_safety import normalize_untrusted_text
 
 __all__ = [
+    "LEFT_OUT_HEADING",
     "NOTE_HEADING",
+    "RECOMMENDATIONS_TITLE",
+    "SUMMARY_TITLE",
     "Budget",
     "ChartPicture",
     "ChartResult",
@@ -49,16 +70,22 @@ __all__ = [
     "build_plan",
     "char_wrap",
     "clip",
+    "left_out_ids",
     "paginate",
 ]
 
 ParaStyle = Literal["body", "heading", "item", "muted"]
 Section = Literal[
-    "cover", "headline", "numbers", "checks", "chart", "method", "caveats", "closing"
+    "cover", "summary", "headline", "numbers", "checks", "chart", "recommendations", "method",
+    "caveats", "closing",
 ]  # fmt: skip
 
 NOTE_HEADING: Final = "This chart is not in this file"
 """The heading of the page that stands in for a chart without a picture."""
+SUMMARY_TITLE: Final = "Summary"
+RECOMMENDATIONS_TITLE: Final = "What to do next"
+LEFT_OUT_HEADING: Final = "Charts left out of this report by choice"
+"""The heading of the Caveats page over the charts the narrative left out."""
 _ELLIPSIS: Final = "…"
 _STATUS_WORDS: Final = {"pass": "Passed", "warn": "Warning", "fail": "Failed"}
 _SEVERITY_STATUS: Final = {"info": "pass", "warning": "warn", "error": "fail"}
@@ -89,13 +116,18 @@ class ChartPicture:
 
 @dataclass(frozen=True, slots=True)
 class ChartResult:
-    """What the worker has for one chart of the job: its picture, or why there is none."""
+    """What the worker has for one chart of the job: its picture, or why there is none.
+    ``left_out`` (v0.24): the narrative leaves the chart out, so nobody drew it."""
 
     picture: ChartPicture | None = None
     reason: ChartOmitReason | None = None
+    left_out: bool = False
 
     def __post_init__(self) -> None:
-        if (self.picture is None) == (self.reason is None):
+        if self.left_out:
+            if self.picture is not None or self.reason is not None:
+                raise ValueError("a chart that is left out has no picture and no reason")
+        elif (self.picture is None) == (self.reason is None):
             raise ValueError("a chart has a picture, or the reason it has none")
 
 
@@ -111,7 +143,8 @@ class Para:
 class Page:
     """One page of the report before it is cut to size. ``second`` is the text under the
     title of a cover, headline or closing page; a content page holds ``paras``, or a
-    ``table`` (a header row and rows), or a ``picture`` with its ``caption``."""
+    ``table`` (a header row and rows), or a ``picture`` with its ``caption``. ``takeaway``
+    (v0.24) is the "so what" of a chart: it stands under the picture, over the caption."""
 
     role: ReportLayoutRole
     section: Section
@@ -123,6 +156,7 @@ class Page:
     caption: str = ""
     chart_id: str | None = None
     note: bool = False
+    takeaway: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +183,9 @@ class Budget:
     """Characters per column of a table."""
     table_rows: Callable[[Sequence[tuple[str, ...]]], int] | None = None
     """How many of the given rows fit on one page, the header row first (default: all)."""
+    takeaway_chars: int = 400
+    """Characters of the "so what" under a chart picture (default: the most a narrative
+    holds)."""
 
 
 def _t(text: object, limit: int = 2000) -> str:
@@ -275,9 +312,12 @@ def _method_paras(job: ReportJob) -> list[Para]:
 
 
 def _caveat_paras(
-    job: ReportJob, omitted: Sequence[tuple[str, ChartOmitReason]]
+    job: ReportJob,
+    omitted: Sequence[tuple[str, ChartOmitReason]],
+    left_out: Sequence[str] = (),
 ) -> tuple[list[Para], bool]:
-    """The paragraphs of the Caveats page, and whether there is any caveat at all."""
+    """The paragraphs of the Caveats page, and whether there is any caveat at all.
+    ``left_out``: the titles of the charts the narrative left out by choice."""
     content = job.content
     paras: list[Para] = []
     attention: list[Para] = []
@@ -314,6 +354,10 @@ def _caveat_paras(
                     "item",
                 )
             )
+    if left_out:
+        paras.append(Para(LEFT_OUT_HEADING, "heading"))
+        paras.extend(Para(title, "item") for title in left_out)
+        paras.append(Para("Open the model in the app to see these charts.", "muted"))
     if paras:
         return paras, True
     calm = "All charts of this report are in this file."
@@ -322,16 +366,91 @@ def _caveat_paras(
     return [Para(calm)], False
 
 
+def left_out_ids(job: ReportJob) -> frozenset[str]:
+    """The ids of the charts the narrative of ``job`` leaves out (none without one). The
+    worker does not draw them."""
+    narrative = job.content.narrative
+    return frozenset(narrative.leave_out) if narrative is not None else frozenset()
+
+
+def _summary_page(narrative: ReportNarrative) -> Page | None:
+    """The summary page: the points of the narrative, and one line that says so when a
+    language model wrote it (a report of a model's words always has this page)."""
+    paras = [Para(point, "item") for point in narrative.summary]
+    if narrative.source == "assistant":
+        paras.append(Para(NARRATIVE_AI_NOTICE, "muted"))
+    if not paras:
+        return None
+    return Page("content", "summary", SUMMARY_TITLE, paras=tuple(paras))
+
+
+def _page_order(job: ReportJob, narrative: ReportNarrative | None) -> list[int]:
+    """The charts that get a page, as indexes into ``job.charts``, in page order: the charts
+    the narrative orders first, then the others in the job's order; never one it leaves
+    out. The job itself is never reordered: its inputs and its result go by its order."""
+    if narrative is None:
+        return list(range(len(job.charts)))
+    index = {chart.id: i for i, chart in enumerate(job.charts)}
+    left = set(narrative.leave_out)
+    first = [index[cid] for cid in narrative.order if cid in index and cid not in left]
+    placed = set(first)
+    rest = [i for i, chart in enumerate(job.charts) if i not in placed and chart.id not in left]
+    return first + rest
+
+
+def _chart_page(
+    chart: ReportChart, result: ChartResult, note: ReportChartNote | None
+) -> tuple[Page, ReportChartOutcome, ChartOmitReason | None]:
+    caption = chart.caption or ""
+    if result.picture is not None:
+        outcome = ReportChartOutcome(id=chart.id, title=chart.title, drawn=True)
+        if note is None:
+            page = Page(
+                "content", "chart", chart.title,
+                picture=result.picture, caption=caption, chart_id=chart.id,
+            )  # fmt: skip
+        else:
+            # the chart's own title goes to the caption line, unless it is the finding
+            # itself (the template has nothing better to say about some charts)
+            same = " ".join(note.finding.split()) == " ".join(chart.title.split())
+            page = Page(
+                "content", "chart", note.finding,
+                picture=result.picture, caption="" if same else chart.title,
+                chart_id=chart.id, takeaway=note.so_what or "",
+            )  # fmt: skip
+        return page, outcome, None
+    if result.reason is None:
+        raise ValueError(f"chart {chart.id!r} has no picture and no reason")
+    message = chart_omit_message(result.reason)
+    paras = [Para(NOTE_HEADING, "heading"), Para(message)]
+    if caption:
+        paras.append(Para(f"What it shows: {caption}", "muted"))
+    page = Page("content", "chart", chart.title, paras=tuple(paras), chart_id=chart.id, note=True)
+    outcome = ReportChartOutcome(
+        id=chart.id, title=chart.title, drawn=False, reason=result.reason, message=message
+    )
+    return page, outcome, result.reason
+
+
 def build_plan(job: ReportJob, charts: Sequence[ChartResult]) -> ReportPlan:
     """The pages of the report of ``job``; ``charts`` has one result per chart of the job,
-    in the same order."""
+    in the same order. Every chart of the job is a picture page, a note page with its
+    reason, or (a chart the narrative leaves out) a line of the Caveats page."""
     if len(charts) != len(job.charts):
         raise ValueError("every chart of the job needs a picture or a reason")
     content = job.content
+    narrative = content.narrative
+    left = left_out_ids(job)
+    for chart, result in zip(job.charts, charts, strict=True):
+        if result.left_out and chart.id not in left:
+            raise ValueError(f"chart {chart.id!r} is not left out by the narrative")
     cover_lines = [content.subtitle, content.model_ref, content.data_description, content.date]
     pages: list[Page] = [
         Page("cover", "cover", content.title, second="\n".join(x for x in cover_lines if x))
     ]
+    summary_page = _summary_page(narrative) if narrative is not None else None
+    if summary_page is not None:
+        pages.append(summary_page)
     headline, summary = _headline(job)
     pages.append(Page("section", "headline", headline, second=summary))
     numbers = _numbers_page(job)
@@ -341,40 +460,32 @@ def build_plan(job: ReportJob, charts: Sequence[ChartResult]) -> ReportPlan:
     if checks:
         pages.append(Page("content", "checks", "Checks", paras=tuple(checks)))
 
-    outcomes: list[ReportChartOutcome] = []
+    notes = {n.chart_id: n for n in narrative.chart_notes} if narrative is not None else {}
+    by_index: dict[int, ReportChartOutcome] = {}
     omitted: list[tuple[str, ChartOmitReason]] = []
-    for chart, result in zip(job.charts, charts, strict=True):
-        caption = chart.caption or ""
-        if result.picture is not None:
-            pages.append(
-                Page(
-                    "content",
-                    "chart",
-                    chart.title,
-                    picture=result.picture,
-                    caption=caption,
-                    chart_id=chart.id,
-                )
-            )
-            outcomes.append(ReportChartOutcome(id=chart.id, title=chart.title, drawn=True))
+    for i in _page_order(job, narrative):
+        chart = job.charts[i]
+        page, outcome, reason = _chart_page(chart, charts[i], notes.get(chart.id))
+        pages.append(page)
+        by_index[i] = outcome
+        if reason is not None:
+            omitted.append((chart.title, reason))
+    left_titles: list[str] = []
+    for i, chart in enumerate(job.charts):
+        if i in by_index:
             continue
-        assert result.reason is not None
-        message = chart_omit_message(result.reason)
-        paras = [Para(NOTE_HEADING, "heading"), Para(message)]
-        if caption:
-            paras.append(Para(f"What it shows: {caption}", "muted"))
-        pages.append(
-            Page("content", "chart", chart.title, paras=tuple(paras), chart_id=chart.id, note=True)
-        )
-        omitted.append((chart.title, result.reason))
-        outcomes.append(
-            ReportChartOutcome(
-                id=chart.id, title=chart.title, drawn=False, reason=result.reason, message=message
-            )
-        )
+        left_titles.append(chart.title)
+        by_index[i] = ReportChartOutcome(
+            id=chart.id, title=chart.title, drawn=False, reason="left_out",
+            message=CHART_LEFT_OUT_MESSAGE,
+        )  # fmt: skip
+    outcomes = [by_index[i] for i in range(len(job.charts))]
 
+    if narrative is not None and narrative.recommendations:
+        todo = tuple(Para(text, "item") for text in narrative.recommendations)
+        pages.append(Page("content", "recommendations", RECOMMENDATIONS_TITLE, paras=todo))
     pages.append(Page("content", "method", "Method notes", paras=tuple(_method_paras(job))))
-    caveats, _any = _caveat_paras(job, omitted)
+    caveats, _any = _caveat_paras(job, omitted, left_titles)
     pages.append(Page("content", "caveats", "Caveats", paras=tuple(caveats)))
     closing = content.closing_note or f"{content.model_ref} · {content.date}"
     pages.append(Page("closing", "closing", "End of report", second=closing))
@@ -430,7 +541,15 @@ def paginate(page: Page, budget: Budget) -> list[Page]:
         lines = [clip(line, budget.second_chars) for line in page.second.split("\n") if line]
         return [replace(page, title=title, second="\n".join(lines))]
     if page.picture is not None:
-        return [replace(page, title=title, caption=clip(page.caption, budget.caption_chars))]
+        takeaway = clip(page.takeaway, budget.takeaway_chars) if page.takeaway else ""
+        return [
+            replace(
+                page,
+                title=title,
+                caption=clip(page.caption, budget.caption_chars),
+                takeaway=takeaway,
+            )
+        ]
     if page.table:
         widths = budget.cell_chars
         rows = tuple(

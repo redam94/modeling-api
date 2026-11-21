@@ -45,6 +45,12 @@ _TOP_SHARE: Final = 0.60
 """Cover text stays in the left 60 percent of the content area, and the text of a headline
 or closing page in its top 60 percent (the art of a template is on the other side)."""
 _INDENT: Final = 1.1
+_TAKEAWAY_LINES: Final = 5
+"""The most lines of the "so what" under a chart picture (400 characters take about four)."""
+_TAKEAWAY_PAD: Final = 0.7
+"""The space between a chart picture and the "so what" under it, in units of the body type."""
+_UNDER_SHARE: Final = 0.45
+"""The most of the body of a chart page that the texts under the picture take together."""
 _TABLE_SHARES: Final = {2: (0.60, 0.40), 3: (0.30, 0.20, 0.50)}
 """The share of the width each column of a table takes, by the number of columns."""
 _registered = False
@@ -163,7 +169,18 @@ class _Sheet:
             wrap=self.wrap,
             cell_chars=(per_line // 2, per_line // 4, per_line),
             table_rows=self.table_rows,
+            takeaway_chars=per_line * _TAKEAWAY_LINES,
         )
+
+    def takeaway_lines(self, text: str, strip: float) -> list[str]:
+        """The lines of the "so what" under a chart picture, over a caption ``strip`` high:
+        a few lines of body type, and fewer on a small page, so that the texts under the
+        picture take at most :data:`_UNDER_SHARE` of the body (at least one line is drawn,
+        and a text that is cut ends with an ellipsis)."""
+        room = (self.body_top - self.body_bottom) * _UNDER_SHARE - strip
+        fit = int((room - self.body * _TAKEAWAY_PAD) / (self.body * _LEADING))
+        limit = min(max(fit, 1), _TAKEAWAY_LINES)
+        return _ellipsis(_split(text, assets.FONT_REGULAR, self.body, self.inner_w), limit)
 
     def row_cells(self, row: tuple[str, ...], header: bool) -> list[list[str]]:
         """The lines of each cell of one table row."""
@@ -270,12 +287,19 @@ class _Drawer:
         caption = _ellipsis(_split(page.caption, assets.FONT_REGULAR, s.small, s.inner_w), 3)
         caption = caption if page.caption else []
         strip = len(caption) * s.small * _LEADING + (s.small if caption else 0)
-        box_h = s.body_top - s.body_bottom - strip
+        # the "so what" of the chart stands over the caption line, in the body type
+        takeaway = s.takeaway_lines(page.takeaway, strip) if page.takeaway else []
+        above = len(takeaway) * s.body * _LEADING + (s.body * _TAKEAWAY_PAD if takeaway else 0)
+        box_h = s.body_top - s.body_bottom - strip - above
         width, height = fit_inside(page.picture.width, page.picture.height, s.inner_w, box_h)
         x = s.left + (s.inner_w - width) / 2
-        y = s.body_bottom + strip + (box_h - height) / 2
+        y = s.body_bottom + strip + above + (box_h - height) / 2
         self.pdf.drawImage(ImageReader(io.BytesIO(page.picture.png)), x, y, width, height,
                            mask="auto")  # fmt: skip
+        if takeaway:
+            # a clear gap under the picture, then the first line
+            top = s.body_bottom + strip + above - s.body * (_TAKEAWAY_PAD + 0.85)
+            self._lines(takeaway, assets.FONT_REGULAR, s.body, s.left, top, self.ink)
         if caption:
             top = s.body_bottom + strip - s.small * 1.6
             self._lines(caption, assets.FONT_REGULAR, s.small, s.left, top, self.quiet)

@@ -28,7 +28,7 @@ from mapi_spec.reports import (
 )
 from mapi_spec.run import RunnerPhase
 
-from mapi_runner.reports.content import ChartResult
+from mapi_runner.reports.content import ChartResult, left_out_ids
 from mapi_runner.reports.render import render_report
 from mapi_runner.worker.context import WorkerContext
 from mapi_runner.worker.render import MAX_DATA_BYTES
@@ -64,8 +64,13 @@ def run_report(ctx: WorkerContext, job: ReportJob) -> list[str]:
         picture = name.endswith(".png")
         return _read(ctx, name, MAX_REPORT_CHART_PNG_BYTES if picture else MAX_DATA_BYTES)
 
+    left_out = left_out_ids(job)
     for i, chart in enumerate(job.charts):
         ctx.cancel.check()
+        if chart.id in left_out:
+            # the narrative leaves this chart out: it has no page, so nothing draws it
+            results.append(ChartResult(left_out=True))
+            continue
         result = chart_result(chart, i, load, plots)
         if result.reason is not None:
             ctx.warning("REPORT_CHART_OMITTED", f"chart {i} is a note: {result.reason}")
@@ -77,9 +82,8 @@ def run_report(ctx: WorkerContext, job: ReportJob) -> list[str]:
     names = [report_output(job.format), REPORT_RESULT_OUTPUT]
     ctx.write_output(names[0], data)
     ctx.write_output(names[1], result_doc.model_dump_json().encode("utf-8"))
-    ctx.progress(
-        1.0,
-        f"report written: {result_doc.pages} page(s), {result_doc.omitted} chart(s) as notes",
-        force=True,
-    )
+    done = f"report written: {result_doc.pages} page(s), {result_doc.omitted} chart(s) as notes"
+    if result_doc.left_out:
+        done += f", {result_doc.left_out} chart(s) left out by choice"
+    ctx.progress(1.0, done, force=True)
     return names

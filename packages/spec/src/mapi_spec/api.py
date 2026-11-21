@@ -5551,7 +5551,7 @@ _V024_SERVED: Final[tuple[str, ...]] = (
     "put_assistant_key",
     "delete_assistant_key",
     # loop:    "get_assistant", "post_assistant_turn",
-    # reports: "create_report_narrative",
+    "create_report_narrative",  # reports: the plan of a report's narrative
 )
 V024_SERVED_OPERATIONS: Final[frozenset[str]] = frozenset(_V024_SERVED)
 """The v0.24 operations this version of the server serves. :data:`ENDPOINTS`,

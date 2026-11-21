@@ -1625,6 +1625,94 @@ curl -s -X POST "$MAPI/v1/models/$MODEL/versions/3/reports" \
   -d '{"format": "pdf", "template": {"kind": "builtin", "name": "light"}}'
 ```
 
+### The narrative of a report <span class="mapi-badge">v0.24</span> { #v024-report-narrative }
+
+v0.24 gives each report a narrative: a summary, a finding for each chart and
+recommendations. [The narrative of a report](../guides/model-explorer.md#report-narrative)
+tells what a reader sees. One route plans a narrative, and the export route carries it.
+
+| Endpoint | Purpose | Request | Response | Success | Errors |
+|---|---|---|---|---|---|
+| `POST /v1/models/{model_id}/versions/{version}/report-narrative` | Plan the narrative of the report of a model version. The answer is the narrative of the template when the assistant does not write it | `ReportNarrativeRequest` | `ReportNarrativePlan` | 200 | `SCHEMA_INVALID`, `NOT_FOUND`, `FORBIDDEN`, `RATE_LIMITED` |
+| `POST /v1/models/{model_id}/versions/{version}/reports` | The export route of v0.23. Its request can hold a `narrative` | `ReportExportRequest` | `ReportExport` | 200 | `SCHEMA_INVALID`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `QUOTA_EXCEEDED` |
+
+These access rules apply to `create_report_narrative`:
+
+- It needs `model` `read`, as the export does. The lowest project role is viewer.
+- It needs a web session. An API token gets `403 FORBIDDEN`, with each scope.
+- A client user, a share link and a dashboard read token cannot use it.
+- It stores nothing. The answer is a document for the person to read and change.
+
+These rules apply to the plan:
+
+- **The charts.** The narrative names only the charts of the report. These are the first 24
+  charts of the model version, in the sequence that the export uses.
+- **The template.** `use_assistant: false` asks for the narrative of the template. The
+  template writes the `full` length only. Its narrative has `length: "full"` for each
+  request.
+- **The assistant.** `use_assistant: true` (the default) asks the assistant. When the
+  assistant is not available to the caller, or its answer does not pass the checks below,
+  the answer is the narrative of the template with a `fallback`. `fallback.kind` gives the
+  cause. In this release the route does not call the assistant, and the kind is `off`.
+- **The checks on a narrative of the assistant.** The platform accepts it only as a whole.
+  One of these problems rejects it, and the kind is then `invalid_output`:
+    - a chart id that is not a chart of the report, or a chart that a list names two times
+    - a text that is empty, or longer than its limit, after the platform removes links,
+      markup and control characters (the platform does not cut a text to make it fit)
+    - a number that is not in the stored metrics or the scorecard of the model version
+- **The number rule.** A number is correct when it is equal to a stored value after
+  rounding to the digits that it shows. A number with `%` can also be 100 times a stored
+  value, because the platform reads each stored value as a fraction. Thus a stored `mape`
+  of 2.785 (in percent) permits "2.8%" and does not permit "278.5%". A whole number from 0
+  to 10 without a unit is a count, and the platform does not check it. A date must be in a
+  message of the scorecard. A number that is only in the caption of a chart, or in the name
+  of the model or the dataset, rejects the narrative.
+
+These rules apply to an export with a `narrative`:
+
+- **Without a narrative.** The platform writes the narrative of the template. Thus each
+  report has a narrative. A request without a narrative and a request that sends the
+  narrative of the template without changes are the same request, and the second one
+  returns the stored export.
+- **A report without the narrative pages.** Send a narrative that has no summary, no chart
+  notes and no recommendations: `{"source": "template"}`.
+- **What the export checks.** The shape of the narrative, its chart ids, the lengths of its
+  texts and the characters of its texts. A chart id that is not a chart of the report gets
+  `422 SCHEMA_INVALID`, and `pointer` gives the place, for example
+  `/body/narrative/order/1`. The platform removes links, markup and control characters. It
+  cuts a text that is too long at its limit.
+- **What the export does not check.** The numbers. The platform checks the numbers when it
+  plans a narrative. After a person changes the text, the person is responsible for it.
+- **`source`.** The export uses the `source` of the request. A narrative with
+  `source: "assistant"` gets this line on the Summary page: "Written with an AI model.
+  Check the numbers against the pages that follow."
+- **Reuse.** The narrative is a part of the request. Two requests with different narratives
+  are two exports.
+- **A chart that the narrative leaves out.** It has no page. The Caveats page lists it, and
+  its entry in `ReportExport.charts` has `drawn: false` and `reason: "left_out"`.
+- **A runner from before v0.24.** It refuses a job that has a narrative. Deploy the runner
+  image of v0.24 before the server.
+
+The DTOs:
+
+- `ReportNarrativeRequest` (`audience`: `business` or `analyst`, `length`: `executive` or
+  `full`, `use_assistant`) and `ReportNarrativePlan` (`narrative`, `fallback`, `usage`).
+  These two are in `mapi_spec.assistant`.
+- `ReportNarrative` (`audience`, `length`, `summary`: a maximum of 5 texts of 400
+  characters, `chart_notes`: `ReportChartNote` with `chart_id`, `finding` of a maximum of
+  200 characters and `so_what` of a maximum of 400 characters, `order`, `leave_out`,
+  `recommendations`: a maximum of 5 texts of 400 characters, `source`: `template` or
+  `assistant`). It is in `mapi_spec.reports`.
+
+```bash
+curl -s -X POST "$MAPI/v1/models/$MODEL/versions/3/reports" \
+  -H "Authorization: Bearer $MAPI_TOKEN" -H "X-Mapi-Project: growth" \
+  -H "Content-Type: application/json" -H "Prefer: wait=30" \
+  -d '{"format": "pptx", "narrative": {"source": "template",
+       "summary": ["Sales follow the season. The forecast is correct for the last 8 weeks."],
+       "leave_out": ["core.convergence"]}}'
+```
+
 ## DTO index
 
 All of these models are in `mapi_spec.api`, unless the table gives a different module. Each

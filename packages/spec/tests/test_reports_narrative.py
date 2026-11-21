@@ -234,3 +234,69 @@ def test_the_hash_covers_the_narrative() -> None:
     assert report_request_hash(told, inputs) == report_request_hash(
         ReportJob.model_validate(told.model_dump(mode="json")), inputs
     )
+
+
+# ------------------------------------------------------------- the charts a narrative leaves out
+
+
+def test_left_out_is_a_reason_of_a_result_and_never_of_a_job() -> None:
+    """A chart the narrative leaves out is named in the result with ``left_out``. The result
+    knows every reason a chart is a note, plus that one; a job never gives it (a chart of a
+    job is drawn, attached, or a note with the reason it has no picture)."""
+    from typing import get_args
+
+    from mapi_spec.reports import (
+        CHART_LEFT_OUT_MESSAGE,
+        CHART_OMIT_MESSAGES,
+        ChartOmitReason,
+        ChartOutcomeReason,
+        ReportChart,
+        ReportChartOutcome,
+    )
+
+    assert get_args(ChartOutcomeReason) == (*get_args(ChartOmitReason), "left_out")
+    assert "left_out" not in CHART_OMIT_MESSAGES
+    outcome = ReportChartOutcome(
+        id="net.graph", title="Network", drawn=False, reason="left_out",
+        message=CHART_LEFT_OUT_MESSAGE,
+    )  # fmt: skip
+    assert outcome.reason == "left_out" and "by choice" in CHART_LEFT_OUT_MESSAGE
+    for reason in get_args(ChartOmitReason):  # what a run of before v0.24 wrote still parses
+        ReportChartOutcome(id="a", title="A", drawn=False, reason=reason)
+    with pytest.raises(ValidationError):
+        ReportChartOutcome(id="a", title="A", drawn=True, reason="left_out")
+    chart = {"id": "a", "title": "A", "kind": "plotly", "source": "none", "reason": "left_out"}
+    with pytest.raises(ValidationError):
+        ReportChart.model_validate(chart)
+    with pytest.raises(ValidationError):
+        ReportJob.model_validate({**REPORT, "charts": [chart]})
+
+
+def test_a_result_counts_notes_and_charts_left_out_apart() -> None:
+    from mapi_spec.reports import ReportResult
+
+    result = ReportResult.model_validate(
+        {
+            "format": "pptx", "pages": 9, "size_bytes": 10, "sha256": "sha256:" + "ab" * 32,
+            "charts": [
+                {"id": "a", "title": "A", "drawn": True},
+                {"id": "b", "title": "B", "drawn": False, "reason": "no_image"},
+                {"id": "c", "title": "C", "drawn": False, "reason": "render_failed"},
+                {"id": "d", "title": "D", "drawn": False, "reason": "left_out"},
+            ],
+        }
+    )  # fmt: skip
+    # a note is a page with a reason; a chart left out by choice is neither drawn nor a note
+    assert (result.drawn, result.omitted, result.left_out) == (1, 2, 1)
+    assert result.drawn + result.omitted + result.left_out == len(result.charts)
+
+
+def test_the_words_a_report_adds_for_a_narrative_are_fixed() -> None:
+    from mapi_spec.reports import LAYOUT_NAMES, NARRATIVE_AI_NOTICE, SUMMARY_LAYOUT_NAME
+
+    assert NARRATIVE_AI_NOTICE == (
+        "Written with an AI model. Check the numbers against the pages that follow."
+    )
+    # the summary layout is optional: it is not one of the four a template is checked for
+    assert SUMMARY_LAYOUT_NAME == "MAPI Summary"
+    assert SUMMARY_LAYOUT_NAME not in LAYOUT_NAMES.values() and len(LAYOUT_NAMES) == 4
