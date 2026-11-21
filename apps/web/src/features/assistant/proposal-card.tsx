@@ -8,14 +8,16 @@
  * text, so words in an answer cannot change what the card says the action is.
  *
  * Nothing runs when the card renders. Start runs the operation one time; the card is then
- * used (also after a refusal, and after "Not now"). An operation this build does not know, a
+ * used (also after a refusal, and after "Not now"). Its use is kept outside the component
+ * (`proposal-phases.ts`), so a card that the panel takes away and shows again (another tab,
+ * the panel closed and opened) is still used. An operation this build does not know, a
  * proposal without valid ids, and an Expert-only action in a project locked to Guided mode
  * have no Start at all.
  */
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Download } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId } from "react";
 
 import { useProjectScope } from "@/api/queries";
 import { ErrorNotice, ProblemNotice, Spinner } from "@/components/common";
@@ -27,10 +29,8 @@ import { saveBytes } from "@/lib/download";
 import { bodyFields, operationInfo, proposalPath, specText } from "./operations";
 import { CARD } from "./panel-copy";
 import type { Proposal } from "./turns";
-import { useProposalRunner, type Outcome, type OutcomeLink } from "./use-confirm";
-import { useLive } from "./use-live";
-
-type Phase = { at: "idle" } | { at: "running" } | { at: "done"; outcome: Outcome } | { at: "refused"; error: unknown } | { at: "dismissed" };
+import { phaseOf, setPhase, usePhase } from "./proposal-phases";
+import { useProposalRunner, type OutcomeLink } from "./use-confirm";
 
 const LINK = "link text-sm";
 
@@ -110,9 +110,8 @@ function ReportFile({ reportId }: { reportId: string }) {
 }
 
 export function ProposalCard({ proposal, locked }: { proposal: Proposal; locked: boolean }) {
-  const [phase, setPhase] = useState<Phase>({ at: "idle" });
+  const phase = usePhase(proposal.id);
   const titleId = useId();
-  const live = useLive();
   const info = operationInfo(proposal.operation_id);
   const path = proposalPath(proposal);
   const run = useProposalRunner(path?.workflow_id ?? "");
@@ -121,19 +120,15 @@ export function ProposalCard({ proposal, locked }: { proposal: Proposal; locked:
   const fields = bodyFields(proposal);
   const yaml = specText(proposal);
 
-  /** The card was used. A ref, so two clicks in one moment (before the next render) are still one use. */
-  const used = useRef(false);
+  /** The store is read at the click, so two clicks in one moment (before the next render) are one use. */
+  const unused = () => phaseOf(proposal.id).at === "idle";
   const start = () => {
-    if (used.current || blocked) return;
-    used.current = true;
-    setPhase({ at: "running" });
+    if (!unused() || blocked) return;
+    setPhase(proposal.id, { at: "running" });
+    // the answer is kept also when the card is not on the page any more
     run(proposal).then(
-      (outcome) => {
-        if (live.current) setPhase({ at: "done", outcome });
-      },
-      (error: unknown) => {
-        if (live.current) setPhase({ at: "refused", error });
-      },
+      (outcome) => setPhase(proposal.id, { at: "done", outcome }),
+      (error: unknown) => setPhase(proposal.id, { at: "refused", error }),
     );
   };
 
@@ -186,9 +181,7 @@ export function ProposalCard({ proposal, locked }: { proposal: Proposal; locked:
               variant="outline"
               disabled={phase.at === "running"}
               onClick={() => {
-                if (used.current) return;
-                used.current = true;
-                setPhase({ at: "dismissed" });
+                if (unused()) setPhase(proposal.id, { at: "dismissed" });
               }}
             >
               {CARD.notNow}

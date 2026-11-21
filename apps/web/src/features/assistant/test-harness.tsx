@@ -21,6 +21,8 @@ import { useScope } from "@/stores/scope";
 import { useToasts } from "@/stores/toast";
 import { useUi } from "@/stores/ui";
 
+import { forgetProposalPhases } from "./proposal-phases";
+
 export interface RecordedCall {
   method: string;
   url: string;
@@ -74,6 +76,7 @@ export function startMockApi(): Harness {
     harness.state = createState();
     harness.server.resetHandlers(...createHandlers(harness.state));
     harness.calls.length = 0;
+    forgetProposalPhases(); // the mock gives the same proposal ids in each test
     localStorage.clear();
     sessionStorage.clear();
     spies.length = 0;

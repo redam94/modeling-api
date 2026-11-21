@@ -118,6 +118,59 @@ describe.each(KINDS)("nothing starts without a click: $name", ({ proposal, calls
   });
 });
 
+describe("a used card stays used when the panel shows it again", () => {
+  // The panel unmounts a card when the person changes tab or closes the panel. The card's
+  // use must not live in the component: it came back with Start, and a second click sent
+  // the request again.
+  it("after Start: the outcome is still there, there is no Start, and nothing is sent again", async () => {
+    const p = make().fit();
+    const first = mount(<ProposalCard proposal={p} locked={false} />, { persona: "ana", path: "/models" });
+    const card = await screen.findByTestId("proposal-card", {}, T);
+    fireEvent.click(within(card).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(card.getAttribute("data-state")).toBe("done"), T);
+    first.unmount();
+
+    mount(<ProposalCard proposal={p} locked={false} />, { persona: "ana", path: "/models" });
+    const again = await screen.findByTestId("proposal-card", {}, T);
+    expect(again.getAttribute("data-state")).toBe("done");
+    expect(within(again).queryByRole("button", { name: "Start" })).toBeNull();
+    expect(within(again).getByTestId("proposal-outcome")).toBeInTheDocument();
+    await quiet();
+    expect(writes().map(shape)).toEqual([["POST", "/v1/runs", `asst-${p.id}`]]);
+  });
+
+  it("a card that is taken away while its action runs shows the outcome when it comes back", async () => {
+    const p = make().fit();
+    const first = mount(<ProposalCard proposal={p} locked={false} />, { persona: "ana", path: "/models" });
+    const card = await screen.findByTestId("proposal-card", {}, T);
+    fireEvent.click(within(card).getByRole("button", { name: "Start" }));
+    first.unmount(); // before the answer
+    await waitFor(() => expect(writes()).toHaveLength(1), T);
+    await quiet();
+
+    mount(<ProposalCard proposal={p} locked={false} />, { persona: "ana", path: "/models" });
+    const again = await screen.findByTestId("proposal-card", {}, T);
+    await waitFor(() => expect(again.getAttribute("data-state")).toBe("done"), T);
+    expect(within(again).queryByRole("button", { name: "Start" })).toBeNull();
+    expect(writes().map(shape)).toEqual([["POST", "/v1/runs", `asst-${p.id}`]]);
+  });
+
+  it("after Not now: the card still says that nothing was started", async () => {
+    const p = make().fit();
+    const first = mount(<ProposalCard proposal={p} locked={false} />, { persona: "ana", path: "/models" });
+    const card = await screen.findByTestId("proposal-card", {}, T);
+    fireEvent.click(within(card).getByRole("button", { name: "Not now" }));
+    first.unmount();
+
+    mount(<ProposalCard proposal={p} locked={false} />, { persona: "ana", path: "/models" });
+    const again = await screen.findByTestId("proposal-card", {}, T);
+    expect(again.getAttribute("data-state")).toBe("dismissed");
+    expect(within(again).queryByRole("button", { name: "Start" })).toBeNull();
+    await quiet();
+    expect(writes()).toEqual([]);
+  });
+});
+
 describe("an answer of the model starts nothing", () => {
   function Host() {
     const button = useRef<HTMLButtonElement>(null);
