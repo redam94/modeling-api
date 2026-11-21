@@ -514,8 +514,8 @@ image. It fits the model,
 makes the residual maps and the image grid, does a posterior predictive check and writes a
 report.
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and then the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Image model check** and click **Run on my data**.
 3. In **1. Your data**, select `dannhauser2022_unc13_dstorm` in **Dataset**.
 4. In **2. What the recipe needs to know**, type `sci.storm_localisation@^1` in **Model**.

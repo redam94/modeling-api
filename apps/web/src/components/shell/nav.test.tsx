@@ -34,7 +34,7 @@ afterAll(() => server.close());
 
 describe("the nav lists", () => {
   it("gives Guided mode seven items, then the rest behind More", () => {
-    expect(GUIDED_PRIMARY_NAV.map((n) => n.label)).toEqual(["Guided", "Help me choose", "Recipes", "Dashboards", "Datasets", "Models", "Make your own"]);
+    expect(GUIDED_PRIMARY_NAV.map((n) => n.label)).toEqual(["Guided", "Help me choose", "Workflows", "Dashboards", "Datasets", "Models", "Make your own"]);
     expect(GUIDED_MORE_NAV.map((n) => n.label)).toEqual(["Build", "Runs", "Experiments", "Score", "Governance", "Integrations", "Catalog"]);
     expect(GUIDED_MODE_NAV).toEqual([...GUIDED_PRIMARY_NAV, ...GUIDED_MORE_NAV]);
     expect(inGuidedMore("/runs")).toBe(true);
@@ -137,7 +137,7 @@ describe("the sidebar", () => {
       const nav = await screen.findByRole("navigation", { name: "Primary" }, T);
       await waitFor(() => expect(within(nav).queryByRole("link", { name: "Datasets" })).toBeNull());
       const project = new Set(["Usage", "Members", "Tokens"]);
-      expect(within(nav).getAllByRole("link").map((a) => a.textContent).filter((l) => !project.has(l ?? ""))).toEqual(["Guided", "Help me choose", "Recipes", "Integrations"]);
+      expect(within(nav).getAllByRole("link").map((a) => a.textContent).filter((l) => !project.has(l ?? ""))).toEqual(["Guided", "Help me choose", "Workflows", "Integrations"]);
       expect(within(nav).queryByTestId("nav-more")).toBeNull();
     } finally {
       localStorage.removeItem("mapi.mock.guidedLocked");

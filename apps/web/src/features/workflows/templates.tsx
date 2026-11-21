@@ -27,7 +27,12 @@ import type { WorkflowDoc, WorkflowTemplate } from "./types";
 
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
-export function TemplateGallery({ guided }: { guided: boolean }) {
+/**
+ * `guided` picks the plain presentation (easy recipes first, no "add your own"). `locked` says
+ * that the Guided lock applies to this user: the cards then offer no way to make a workflow.
+ * In Guided mode without the lock, a card offers "Use this template" as in Expert mode (v0.23).
+ */
+export function TemplateGallery({ guided, locked = false }: { guided: boolean; locked?: boolean }) {
   const templates = useWorkflowTemplates();
   const team = useTeamTemplates();
   const ws = useWorkspace();
@@ -62,7 +67,7 @@ export function TemplateGallery({ guided }: { guided: boolean }) {
               <Play /> Run on my data
             </Button>
           )}
-          {guided || !mayCreate ? null : (
+          {locked || !mayCreate ? null : (
             <Button size="sm" variant="outline" asChild>
               <Link to="/workflows/new" search={{ template: t.id }}>
                 <Wand2 /> Use this template

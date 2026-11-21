@@ -346,8 +346,8 @@ them. A convergence gate needs the largest R-hat below `rhat_max` (1.01) and the
 ESS at or above `min_ess` (400). Only then does it do a posterior predictive check, a prior
 sensitivity check and a recovery check on simulated data. It writes a report with the plots.
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and then the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Bayesian workflow audit** and click **Run on my data**.
 3. In **1. Your data**, select `scratch_assay_pc3` in **Dataset**.
 4. In **2. What the recipe needs to know**, type `sci.fisher_kpp@^1` in **Model**.
