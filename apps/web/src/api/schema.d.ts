@@ -2310,6 +2310,11 @@ export interface paths {
          *     profiles of a stored version come from its ingest run (``columns.json``: the uploaded
          *     columns, for MFF uploads the pivoted variables) or, for older versions, from its dims
          *     and variables.
+         *
+         *     v0.23: ``stored: true`` (with ``dataset``) answers in the dataset's own dims and
+         *     variables, for a draft on ``stored_dataset``: every column question lists its
+         *     ``options``, ``columns`` describes them, and a required question the dataset cannot
+         *     answer is an ``error`` issue that names the question (the dataset does not fit).
          */
         post: operations["detect_roles"];
         delete?: never;
@@ -2333,6 +2338,12 @@ export interface paths {
          *     for the request's project, and the static validator's findings. ``422
          *     GUIDED_ANSWERS_INVALID`` points at ``/answers/<question>`` for a missing or impossible
          *     answer; problems the validator finds come back as ``issues`` (200).
+         *
+         *     v0.23: with ``stored_dataset`` the draft uses a dataset version of the request's project
+         *     that is already stored: the answers name its dims and variables, ``mapping`` is ``null``
+         *     and the spec is validated against the version's own schema. ``404`` when the project has
+         *     no such ready version; ``422 GUIDED_ANSWERS_INVALID`` names the question a dataset cannot
+         *     answer.
          */
         post: operations["create_guided_draft"];
         delete?: never;
@@ -2806,27 +2817,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/models/{model_id}/versions/{version}/explore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Compute Model Explorer sections (an explore run)
-         * @description Forecasts, backtests (refits on a split plan) and comparisons on demand; the fit
-         *     sections were already written by the fit.
-         */
-        post: operations["explore_model_version"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/models/{model_id}/versions/{version}/explorations": {
         parameters: {
             query?: never;
@@ -2847,6 +2837,27 @@ export interface paths {
         get: operations["list_model_explorations"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/models/{model_id}/versions/{version}/explore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Compute Model Explorer sections (an explore run)
+         * @description Forecasts, backtests (refits on a split plan) and comparisons on demand; the fit
+         *     sections were already written by the fit.
+         */
+        post: operations["explore_model_version"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2925,8 +2936,10 @@ export interface paths {
         put?: never;
         /**
          * Create Model Report
-         * @description Export the report of a model version as a PowerPoint or PDF file (Prefer: wait=N
-         *     -> 200 if ready, else 202; an identical request returns the stored export)
+         * @description Export the report of a model version as a PowerPoint or PDF file. An identical
+         *     request of this project returns the stored export (``reused``) and starts nothing.
+         *     ``Prefer: wait=N`` (at most 60) waits up to N s: ``200`` when the export is ready or
+         *     failed, else ``202`` (poll ``GET /v1/reports/{report_id}``).
          */
         post: operations["create_model_report"];
         delete?: never;
@@ -3561,13 +3574,15 @@ export interface paths {
         };
         /**
          * List Report Templates
-         * @description The built-in templates and the templates of the project, newest first
+         * @description The built-in templates, then the templates of the project, newest first.
          */
         get: operations["list_report_templates"];
         put?: never;
         /**
          * Create Report Template
-         * @description The file is uploaded: start its check in the sandbox (202, state checking)
+         * @description The file is uploaded: check its size, hash it and start its check in the sandbox.
+         *     The template is ``checking`` until the run ends; then it is ``ready`` or ``refused``
+         *     (``inspection.problems`` says why, in plain words).
          */
         post: operations["create_report_template"];
         delete?: never;
@@ -3587,8 +3602,9 @@ export interface paths {
         put?: never;
         /**
          * Create Report Template Upload
-         * @description Get a signed PUT for one template file (.pptx or .pdf, at most 20 MiB; at most 20
-         *     templates in a project)
+         * @description Get a signed PUT for one template file (``.pptx`` or ``.pdf``). Send the file to
+         *     ``upload.url`` with ``upload.headers``, then complete it with
+         *     ``POST /v1/report-templates``.
          */
         post: operations["create_report_template_upload"];
         delete?: never;
@@ -3604,17 +3620,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Report Template
-         * @description One template with the result of its check (the problems of a refused file, in
-         *     plain words)
-         */
+        /** Get Report Template */
         get: operations["get_report_template"];
         put?: never;
         post?: never;
         /**
          * Delete Report Template
-         * @description Delete an uploaded template and its files (reports made with it stay)
+         * @description Delete an uploaded template and its files. Reports made with it stay.
          */
         delete: operations["delete_report_template"];
         options?: never;
@@ -3631,8 +3643,7 @@ export interface paths {
         };
         /**
          * Preview Report Template
-         * @description The sample report made with a ready template, as a file (the layouts found are in
-         *     the template's inspection)
+         * @description The sample report that the check made with a ready template, as a file.
          */
         get: operations["preview_report_template"];
         put?: never;
@@ -3652,7 +3663,7 @@ export interface paths {
         };
         /**
          * Get Report
-         * @description An export and, once it is ready, what is in the file
+         * @description An export and, once it is ready, what is in the file.
          */
         get: operations["get_report"];
         put?: never;
@@ -3672,7 +3683,7 @@ export interface paths {
         };
         /**
          * Download Report
-         * @description The exported file (until it expires, 30 days after the export)
+         * @description The exported file. Only the stored file of this export is served.
          */
         get: operations["download_report"];
         put?: never;
@@ -6521,7 +6532,7 @@ export interface components {
          * @description Audited actions (``<resource>.<verb>``). New actions are additive.
          * @enum {string}
          */
-        AuditAction: "auth.login" | "auth.login_failed" | "auth.logout" | "tenant.create" | "tenant.update" | "tenant.suspend" | "tenant.reactivate" | "tenant.delete" | "project.create" | "project.update" | "project.delete" | "member.add" | "member.update" | "member.remove" | "token.create" | "token.revoke" | "token.auth_failed" | "quota.update" | "quota.delete" | "quota.denied" | "kill_switch.update" | "executor.evidence_update" | "executor.update" | "run.create" | "run.cancel" | "run.integrity_failure" | "dataset.download" | "model.artifact_link" | "endpoint.promote" | "plugin.publish" | "plugin.yank" | "event.rejected" | "auth.signup" | "auth.signup_rejected" | "auth.email_verified" | "auth.signup_flagged" | "auth.signup_review" | "tenant.verification_update" | "tenant.deletion_request" | "tenant.deletion_cancel" | "tenant.deletion_retry" | "tenant.purged" | "tenant.export" | "project.guided_lock" | "endpoint.create" | "endpoint.promote_override" | "endpoint.rollback" | "endpoint.delete" | "webhook.create" | "webhook.update" | "webhook.delete" | "webhook.secret_rotate" | "webhook.replay" | "webhook.disabled" | "webhook.url_blocked" | "plot.embed_create" | "plot.embed_revoke" | "workflow.create" | "workflow.revision" | "workflow.update" | "workflow.delete" | "workflow.run" | "workflow.run_cancel" | "workflow.schedule_create" | "workflow.schedule_update" | "workflow.schedule_delete" | "workflow.trigger_create" | "workflow.trigger_delete" | "policy.create" | "policy.update" | "policy.delete" | "model.validation_request" | "model.validation_transition" | "model.approve" | "model.reject" | "model.deprecate" | "model.evidence_export" | "endpoint.promote_not_validated" | "dataset.about_update" | "run.update" | "run.log" | "experiment.create" | "experiment.update" | "experiment.delete" | "run_view.save" | "run_view.delete" | "dashboard.create" | "dashboard.publish" | "dashboard.archive" | "dashboard.grant" | "dashboard.ungrant" | "dashboard.share_create" | "dashboard.share_revoke" | "dashboard.share_unlock_failed" | "dashboard.actuals_submit" | "dashboard.readout_review" | "dashboard.refit_request" | "dashboard.refit_decide" | "dashboard.upgraded" | "dashboard.readout_keep" | "dashboard.batch_download" | "library.create" | "library.revise" | "library.archive" | "library.promote" | "catalog.describe" | "sample.install" | "sample.join" | "sample.retry" | "sample.retire" | "plugin.claim" | "plugin.approval_request" | "plugin.approve" | "plugin.reject" | "plugin.purge" | "plugin.settings_update" | "plugin.uploader_attest" | "plugin.uploader_revoke" | "dashboard.chat_settings" | "dashboard.chat_transcript_delete" | "dashboard.read_token_create" | "dashboard.read_token_revoke";
+        AuditAction: "auth.login" | "auth.login_failed" | "auth.logout" | "tenant.create" | "tenant.update" | "tenant.suspend" | "tenant.reactivate" | "tenant.delete" | "project.create" | "project.update" | "project.delete" | "member.add" | "member.update" | "member.remove" | "token.create" | "token.revoke" | "token.auth_failed" | "quota.update" | "quota.delete" | "quota.denied" | "kill_switch.update" | "executor.evidence_update" | "executor.update" | "run.create" | "run.cancel" | "run.integrity_failure" | "dataset.download" | "model.artifact_link" | "endpoint.promote" | "plugin.publish" | "plugin.yank" | "event.rejected" | "auth.signup" | "auth.signup_rejected" | "auth.email_verified" | "auth.signup_flagged" | "auth.signup_review" | "tenant.verification_update" | "tenant.deletion_request" | "tenant.deletion_cancel" | "tenant.deletion_retry" | "tenant.purged" | "tenant.export" | "project.guided_lock" | "endpoint.create" | "endpoint.promote_override" | "endpoint.rollback" | "endpoint.delete" | "webhook.create" | "webhook.update" | "webhook.delete" | "webhook.secret_rotate" | "webhook.replay" | "webhook.disabled" | "webhook.url_blocked" | "plot.embed_create" | "plot.embed_revoke" | "workflow.create" | "workflow.revision" | "workflow.update" | "workflow.delete" | "workflow.run" | "workflow.run_cancel" | "workflow.schedule_create" | "workflow.schedule_update" | "workflow.schedule_delete" | "workflow.trigger_create" | "workflow.trigger_delete" | "policy.create" | "policy.update" | "policy.delete" | "model.validation_request" | "model.validation_transition" | "model.approve" | "model.reject" | "model.deprecate" | "model.evidence_export" | "endpoint.promote_not_validated" | "dataset.about_update" | "run.update" | "run.log" | "experiment.create" | "experiment.update" | "experiment.delete" | "run_view.save" | "run_view.delete" | "dashboard.create" | "dashboard.publish" | "dashboard.archive" | "dashboard.grant" | "dashboard.ungrant" | "dashboard.share_create" | "dashboard.share_revoke" | "dashboard.share_unlock_failed" | "dashboard.actuals_submit" | "dashboard.readout_review" | "dashboard.refit_request" | "dashboard.refit_decide" | "dashboard.upgraded" | "dashboard.readout_keep" | "dashboard.batch_download" | "library.create" | "library.revise" | "library.archive" | "library.promote" | "catalog.describe" | "sample.install" | "sample.join" | "sample.retry" | "sample.retire" | "plugin.claim" | "plugin.approval_request" | "plugin.approve" | "plugin.reject" | "plugin.purge" | "plugin.settings_update" | "plugin.uploader_attest" | "plugin.uploader_revoke" | "dashboard.chat_settings" | "dashboard.chat_transcript_delete" | "dashboard.read_token_create" | "dashboard.read_token_revoke" | "report_template.upload" | "report_template.refuse" | "report_template.delete" | "report.export" | "report.download";
         /**
          * AuditEvent
          * @description One audit row. ``tenant_id`` is ``None`` for platform-level actions.
@@ -11851,6 +11862,10 @@ export interface components {
          * DetectRolesRequest
          * @description ``POST /v1/guided/detect-roles``: exactly one of ``dataset`` (a stored version:
          *     its schema and profile are used) or ``columns`` (profiled in the browser).
+         *
+         *     With ``dataset``, ``stored`` asks for answers in the dataset's own dims and variables
+         *     (what a draft on ``GuidedAnswers.stored_dataset`` takes) instead of the columns of the
+         *     upload the version was ingested from.
          * @example {
          *       "columns": [
          *         {
@@ -14829,6 +14844,12 @@ export interface components {
          *     Column answers are *column names* of the upload (a list for ``columns`` questions).
          *     ``dataset`` names the dataset the upload will become (``dataset://<project>/<name>``);
          *     ``columns`` (optional) lets the draft use detected types and frequencies.
+         *
+         *     v0.23: give ``stored_dataset`` instead of ``dataset`` to use a dataset version that is
+         *     already stored, as it is. Column answers then name its *dims and variables* (a wide
+         *     question takes the one variable that holds every channel), nothing is ingested and the
+         *     draft has no mapping; ``columns`` and a ``format`` other than the default describe an
+         *     upload and are refused.
          * @example {
          *       "answers": {
          *         "controls": [
@@ -14922,7 +14943,8 @@ export interface components {
         /**
          * GuidedDraft
          * @description The draft a template and its answers produce: how to ingest the upload, the spec,
-         *     the spec as YAML ("View as YAML") and anything worth a second look.
+         *     the spec as YAML ("View as YAML") and anything worth a second look. ``mapping`` is
+         *     ``null`` for a draft on a stored dataset (v0.23): there is nothing to ingest.
          * @example {
          *       "dataset_ref": "dataset://growth/eu_media_weekly@latest",
          *       "issues": [],
@@ -23122,9 +23144,15 @@ export interface components {
              * @enum {string}
              */
             format: "pptx" | "pdf";
-            /** Id */
+            /**
+             * Id
+             * @example rpt_01jbz3q2x8m9v7k5h4g3f2e1d1
+             */
             id: string;
-            /** Model Id */
+            /**
+             * Model Id
+             * @example run_01jaf3q2x8m9v7k5h4g3f2e1d0
+             */
             model_id: string;
             /** Model Name */
             model_name: string;
@@ -23136,7 +23164,10 @@ export interface components {
              * @default false
              */
             reused?: boolean;
-            /** Run Id */
+            /**
+             * Run Id
+             * @example run_01jaf3q2x8m9v7k5h4g3f2e1d0
+             */
             run_id: string;
             /** Size Bytes */
             size_bytes?: number | null;
@@ -23160,6 +23191,13 @@ export interface components {
          *       "template": {
          *         "kind": "builtin",
          *         "name": "midnight"
+         *       }
+         *     }
+         * @example {
+         *       "format": "pdf",
+         *       "template": {
+         *         "kind": "uploaded",
+         *         "template_id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1"
          *       }
          *     }
          */
@@ -23188,6 +23226,16 @@ export interface components {
          *       "id": "light",
          *       "name": "Light",
          *       "state": "ready"
+         *     }
+         * @example {
+         *       "created_at": "2026-10-15T09:30:00Z",
+         *       "formats": [
+         *         "pptx"
+         *       ],
+         *       "id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1",
+         *       "name": "Brand deck",
+         *       "size_bytes": 482133,
+         *       "state": "checking"
          *     }
          */
         ReportTemplate: {
@@ -23233,7 +23281,10 @@ export interface components {
          *     }
          */
         ReportTemplateCreate: {
-            /** Template Id */
+            /**
+             * Template Id
+             * @example rtp_01jbz3q2x8m9v7k5h4g3f2e1d1
+             */
             template_id: string;
         };
         /**
@@ -23265,6 +23316,19 @@ export interface components {
          * ReportTemplateUploadTicket
          * @description Where to PUT the file (send ``upload.headers`` as given), and the id to complete the
          *     upload with (``POST /v1/report-templates``).
+         * @example {
+         *       "expires_at": "2026-10-15T09:30:00Z",
+         *       "template_id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1",
+         *       "upload": {
+         *         "expires_at": "2026-10-15T09:30:00Z",
+         *         "headers": {
+         *           "x-goog-if-generation-match": "0"
+         *         },
+         *         "max_bytes": 482133,
+         *         "name": "t/acme/report-templates/rtp_01jbz3q2x8m9v7k5h4g3f2e1d1",
+         *         "url": "https://storage.googleapis.com/mapi-quarantine/t/acme/report-templates/rtp_01jbz3q2x8m9v7k5h4g3f2e1d1?X-Goog-Signature=abc"
+         *       }
+         *     }
          */
         ReportTemplateUploadTicket: {
             /**
@@ -23272,7 +23336,10 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
-            /** Template Id */
+            /**
+             * Template Id
+             * @example rtp_01jbz3q2x8m9v7k5h4g3f2e1d1
+             */
             template_id: string;
             upload: components["schemas"]["SignedPut"];
         };
@@ -27644,7 +27711,10 @@ export interface components {
              * @enum {string}
              */
             kind: "uploaded";
-            /** Template Id */
+            /**
+             * Template Id
+             * @example rtp_01jbz3q2x8m9v7k5h4g3f2e1d1
+             */
             template_id: string;
         };
         /**
@@ -38701,6 +38771,49 @@ export interface operations {
             };
         };
     };
+    list_model_explorations: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                model_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Exploration_"];
+                };
+            };
+            /** @description Problem document (application/problem+json) - `NOT_FOUND`: Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     explore_model_version: {
         parameters: {
             query?: never;
@@ -38762,49 +38875,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    list_model_explorations: {
-        parameters: {
-            query?: {
-                limit?: number;
-            };
-            header?: never;
-            path: {
-                model_id: string;
-                version: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_Exploration_"];
-                };
-            };
-            /** @description Problem document (application/problem+json) - `NOT_FOUND`: Not found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -38939,7 +39009,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReportExport"];
                 };
             };
-            /** @description Still running */
+            /** @description Still running (poll the report) */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -41199,6 +41269,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Problem: RATE_LIMITED */
             429: {
                 headers: {
@@ -41339,6 +41418,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Problem: PAYLOAD_TOO_LARGE */
             413: {
                 headers: {
@@ -41415,6 +41503,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
             /** @description Problem: RATE_LIMITED */
             429: {
                 headers: {
@@ -41480,6 +41577,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
             /** @description Problem: RATE_LIMITED */
             429: {
                 headers: {
@@ -41507,9 +41613,7 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/octet-stream": unknown;
-                };
+                content?: never;
             };
             /** @description Problem: UNAUTHENTICATED */
             401: {
@@ -41545,6 +41649,15 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             /** @description Problem: RATE_LIMITED */
@@ -41605,6 +41718,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
             /** @description Problem: RATE_LIMITED */
             429: {
                 headers: {
@@ -41632,9 +41754,7 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/octet-stream": unknown;
-                };
+                content?: never;
             };
             /** @description Problem: UNAUTHENTICATED */
             401: {
@@ -41670,6 +41790,15 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             /** @description Problem: RATE_LIMITED */
