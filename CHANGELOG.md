@@ -5,6 +5,86 @@ milestone releases are tagged on `main`.
 
 ## [Unreleased]
 
+### Reports, saved results and plain words for people who do not write code (v0.23)
+
+A fitted model can be exported as a PowerPoint or PDF report, on a built-in template or on
+a template that you upload. The Model Explorer shows what was computed before. A Guided
+analysis can start from a dataset that is already in the project. Workflows have one name
+and a visible way to make one. Errors, metric names and finished runs are told in plain
+words.
+
+#### Added
+- Reports: **Export report** on the model page, in the Model Explorer and in the Guided
+  results step makes a PowerPoint (`.pptx`) or PDF report of a model version: a cover, a
+  headline, the key numbers, the checks, one chart for each page, the method notes, the
+  caveats and a closing page. A chart that cannot be drawn gets a page that says why, and a
+  line in the caveats. A chart is never left out silently. Any member of the project can
+  export. An export that is the same as an earlier one is answered from that one. The
+  platform keeps a report file for 30 days, and one person can start 30 new exports in 24
+  hours.
+- Reports: two built-in templates, **Light** and **Midnight**. Their background images were
+  generated with fal (`packages/runner/src/mapi_runner/report_templates/PROVENANCE.md`).
+- Reports: the page **Report templates** (under Make your own). An editor uploads a
+  PowerPoint or PDF template. A sandboxed run checks the file and makes a sample report.
+  The page shows the result in plain words and the reason for each refusal. A PowerPoint
+  template uses the slide layouts `MAPI Cover`, `MAPI Section`, `MAPI Content` and
+  `MAPI Closing`. A PDF template is one to three background pages with margins that you
+  set. The guide [Make a report template](docs/guides/report-templates.md) has three sample
+  files.
+- Reports, API: nine endpoints (`/v1/report-templates…`,
+  `POST /v1/models/{model_id}/versions/{version}/reports`, `/v1/reports/{report_id}…`), the
+  run kinds `report` and `template_check`, migration `0025_reports` and the Python client
+  calls.
+- Model Explorer: `GET /v1/models/{model_id}/versions/{version}/explorations` lists the
+  finished explore runs of a model version. The Explorer shows the newest good result of
+  each section when you open a model, with no click and no `?run=` in the address.
+- Guided: the data step has **Use a dataset in this project**. The questions are answered
+  from the dimensions and variables of the dataset, and the analysis uses the dataset as it
+  is. A dataset that cannot answer a necessary question is refused with a sentence that
+  names what is missing. The CLI has `mapi guided detect --stored` and
+  `mapi guided draft --stored-dataset`.
+- Workflows: the steps `model.fit`, `model.backtest` and `search.grid` show the settings
+  form of the model that you chose. A parameter, an expression and a setting that the form
+  does not know stay as they are.
+- Web app: each of the 102 error codes of the API has a plain headline, a sentence and a
+  next step. Each validation problem is a sentence about a named field. The code, the
+  pointer and the text of the server are under **Details**.
+- Web app: help on metric and check names (for example MAPE, coverage, R-hat, ESS) on the
+  model page and the run page.
+- Web app: when a fit or another long run that you started is done, fails or is cancelled,
+  the app tells you on the page that you are on, with a link to the result. You can also
+  turn on a browser notification for a tab that is in the background.
+
+#### Changed
+- Workflows: the sidebar item is **Workflows** in each mode. For Guided users it was
+  "Recipes". The ready-made recipes are a tab of that page. **New workflow** and **Start
+  from a template** are in the page header and in the empty state for each person who can
+  make a workflow. A project that is locked to Guided mode does not show them.
+- Guided: a forecast, a scenario or an exact run that is the same as an earlier one is
+  answered from the earlier run. The result shows again after you load the page again in
+  the same tab.
+- Runner images: `python-pptx`, `reportlab` and `pypdf` are new dependencies. The server
+  image does not get them. The server never opens a template or a report.
+- Web build: the budget of the recipe playground chunk is 36 KiB (it was 32 KiB).
+
+#### Fixed
+- Settings forms: a setting with a fixed number of values, for example the ARIMA `order`,
+  was sent as text (`["1", "1", "1"]`) and the server refused it. The form now sends each
+  value with its declared type, checks the number of values and tells you how many values
+  it needs.
+
+#### Known limits
+- The Data Explorer does not yet show results that were computed before. Only the Model
+  Explorer does.
+- No report file was opened in PowerPoint or Keynote in this release, and no template from
+  Keynote, Google Slides or Canva was tested. The guide marks these steps.
+- A template that you upload makes reports in its own format only. The built-in templates
+  make both formats.
+- PDF text uses the Inter font, which has no Chinese, Japanese, Korean, Arabic, Hebrew or
+  Indic letters.
+- Toast messages and about 20 places that write their own error text still show the text of
+  the server.
+
 ### Charts you can change, more drivers, and an Explorer for each model (v0.22)
 
 The chart builder starts from the chart you picked and changes that picture. A chart
