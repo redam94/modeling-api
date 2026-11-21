@@ -115,7 +115,7 @@ bottom). You can continue to work on the page while the panel is open. ++esc++ c
 panel. Each signed-in member of a project has the button, also in a project that is locked to
 Guided mode.
 
-**What the assistant looks at.** The line **About** at the top of the panel names the thing
+What the assistant looks at: The line **About** at the top of the panel names the thing
 on your page, for example *the model weekly-sales, version 3*. The app sends only the kind of
 the thing, its id and its version. It sends no text of the page. The server then reads the
 thing again with your own permissions. **Do not use this page** stops this for the page that
@@ -136,7 +136,7 @@ More ways into the panel: **Explain this** below the definition of a metric or a
 **Set up an analysis** on the page of a dataset, **Say it in your own words** on Help me
 choose, and **Ask the assistant** on a Guided step.
 
-**The assistant never starts work by itself.** When an answer proposes an action (to save an
+The assistant never starts work by itself. When an answer proposes an action (to save an
 analysis, to fit a model, to compute Explorer sections, to export a report or to run a
 workflow), the panel shows a card. The card names the action, its target and its settings as
 the server checked them. **Start** does the action one time, with your own permissions, and

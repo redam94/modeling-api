@@ -405,13 +405,19 @@ step, click **Export report**. Then select PowerPoint or PDF, and select a templ
 The report holds these pages, in this sequence:
 
 1. A cover.
-2. The headline: the result of the scorecard as one plain sentence.
-3. The key numbers.
-4. The checks of the scorecard.
-5. One chart on each page.
-6. The method notes.
-7. The caveats.
-8. A closing page.
+2. A summary: what the model found, how far you can trust it, and the largest caveat
+   (v0.24).
+3. The headline: the result of the scorecard as one plain sentence.
+4. The key numbers.
+5. The checks of the scorecard.
+6. One chart on each page. The title of the page is what the chart shows (v0.24).
+7. What to do next: the actions that the checks recommend (v0.24).
+8. The method notes.
+9. The caveats.
+10. A closing page.
+
+You can read and change the words of the report before you export it. With your own key,
+the assistant can write them. See [Use the assistant](assistant.md#reports).
 
 These rules apply:
 

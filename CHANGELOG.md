@@ -5,6 +5,82 @@ milestone releases are tagged on `main`.
 
 ## [Unreleased]
 
+### An assistant across the app, and reports with a narrative (v0.24)
+
+A Gemini model can explain results, help you choose a model, set up an analysis and write
+the words of a report. Each person brings their own API key, and each task works the same
+without one. Every report now has a summary, a finding for each chart and recommendations.
+
+#### Added
+- Assistant: a panel on signed-in pages with four tasks: **Explain** (a result, a metric, a
+  failed run, a validation problem), **Choose a model**, **Set up an analysis** and **Write
+  the words of a report**. Each task has a path that does not use a model: the
+  plain-language messages and the glossary, Help me choose, Guided, and the words of the
+  template. The app shows that path when there is no key, when the assistant is off, and
+  when the assistant cannot answer.
+- Assistant: **Your assistant key** in Settings. Each person enters their own Gemini API
+  key for a workspace. The platform seals the key and shows only its last four characters,
+  its status and the time of the check. One small request to Google checks a key before the
+  platform stores it. An API token, a client and a share-link viewer cannot use a key. The
+  platform deletes the key when the person leaves the workspace and when the project, the
+  workspace or the account is deleted.
+- Assistant: the model is `gemini-4-neon` (`MAPI_ASSISTANT_MODEL`). Google gives it only to
+  paid-tier keys. Google bills the person who owns the key.
+- Assistant: an action is proposed, not done. A proposal to save a spec, start a fit, start
+  an exploration, export a report or start a workflow run shows as a card with **Start**
+  and **Not now**. **Start** calls the usual route as the person, one time.
+- Assistant: a project admin selects what the assistant can send to Google about a project:
+  **Nothing about the data**, **Summaries** or **Details**. The assistant never sends a row
+  of data. The platform keeps no transcript, only counts.
+- Assistant, API: `GET /v1/assistant`, `POST /v1/assistant/turns`,
+  `GET | PUT | DELETE /v1/tenants/{tenant_id}/assistant/key`,
+  `POST /v1/models/{model_id}/versions/{version}/report-narrative`. All need a signed-in
+  session. Migration `0026_assistant`. The kill switch `assistant_enabled`.
+- Reports: each report has a narrative. A **Summary** page comes after the cover. The title
+  of each chart page is what the chart shows, with what it means below the chart. A page
+  **What to do next** lists the actions that the checks recommend. The template writes
+  these words from the results that the platform stores. With a key, the assistant can
+  write them, and the report then says "Written with an AI model".
+- Reports: the export dialog shows the words of the report. You can change them, change
+  the order of the charts and leave charts out. A chart that you leave out is in the
+  caveats.
+- `scripts/assistant_live_check.py`: a check of the assistant against the Gemini API with
+  your own key. It asks for the key without showing it, or reads it from an environment
+  variable that you name (`--key-env`). It prints nothing of the key.
+- Guide: "Use the assistant".
+
+#### Changed
+- The assistant is on by default (`MAPI_ASSISTANT_PROVIDER=gemini`). It costs the platform
+  nothing. Set `MAPI_ASSISTANT_PROVIDER=off` to turn it off.
+- Reports: a report that you export through the API without a narrative gets the narrative
+  of the template. The sample report of a template has 10 pages (it had 8).
+- `GET /v1/specs` gives the latest revision of each spec in `latest`. Before, the field was
+  always empty on a real server, and the Guided home did not list saved analyses.
+- The Gemini client can leave out the sampling value and send the thinking levels `medium`,
+  `high` and `xhigh`, which Gemini 4 models need. The requests of the dashboard chat are
+  not changed.
+
+#### Fixed
+- Mock API: the dashboard chat's tokens and kept conversations were made on a fixed date
+  and expired after 30 days, so 7 unit tests and 4 browser tests failed on each branch
+  since 2026-11-19.
+
+#### To do when you upgrade
+- Deploy the runner images before the server. A report job now has a narrative, and an
+  older runner refuses it. Each export gets a new request hash, so an earlier export is not
+  used again.
+- Apply migration `0026_assistant`.
+- Add the 11 new `MAPI_ASSISTANT_*` settings to your environment file if you keep one. The
+  defaults are in the configuration reference.
+
+#### Known limits
+- The assistant does not write a spec for a model with no Guided template, and it does not
+  build a workflow from a goal.
+- A free-tier Gemini key does not work with `gemini-4-neon`.
+- A person who says that words from the model are words of the template can remove the
+  "Written with an AI model" line. The line is a label, not a control.
+- The look of the report did not change: the key numbers are still a table.
+
 ### Reports, saved results and plain words for people who do not write code (v0.23)
 
 A fitted model can be exported as a PowerPoint or PDF report, on a built-in template or on
