@@ -165,7 +165,8 @@ def _reasons(raw: bytes) -> set[str]:
     """Each ``error.details[].reason`` of an error body. Never raises; nothing is logged."""
     try:
         doc = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError is not a ValueError: a body of very deep brackets raises it
         return set()
     err = doc.get("error") if isinstance(doc, dict) else None
     details = err.get("details") if isinstance(err, dict) else None

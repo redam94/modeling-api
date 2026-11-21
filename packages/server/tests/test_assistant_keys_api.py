@@ -400,6 +400,11 @@ def test_the_mapping_is_one_table_over_every_outcome() -> None:
     assert [validate.classify(s, bad_key) for s in (401, 403, 400)] == ["key_refused"] * 3
     assert validate.classify(401) == validate.classify(403) == "key_refused"
     assert validate.classify(429, bad_key) == "rate_limited"
+    # a hostile provider: a 400 whose body is very deep JSON must not raise (json raises
+    # RecursionError, which is not a ValueError); the key is then stored as unchecked
+    deep = b"[" * 50_000
+    assert validate.classify(400, deep) == "other"
+    assert validate.OUTCOMES[validate.classify(400, deep)] == "unchecked"
     assert [validate.classify(s, bad_key) for s in (500, 502, 503, 504, 599)] == (
         ["provider_error"] * 5
     )
@@ -614,6 +619,10 @@ async def test_the_accessor_refuses_a_token_and_a_stranger_outright(
         dataclasses.replace(admin, tenant_id=None),
         dataclasses.replace(admin, context=None),
         dataclasses.replace(admin, memberships=()),
+        # an identity the server built to act FOR the person (a dashboard what-if runs as its
+        # owner for a client or a share-link viewer): the same credential, another operation
+        dataclasses.replace(admin, operation_id="dashboard_owner_run"),
+        dataclasses.replace(admin, operation_id="score_model"),
         # a membership of another tenant, or of another person, does not count
         dataclasses.replace(
             admin, memberships=tuple(mm for mm in admin.memberships if mm.tenant_id != "acme")

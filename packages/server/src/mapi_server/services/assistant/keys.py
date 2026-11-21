@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
 
+from mapi_spec.api import V024_SESSION_ONLY_OPERATIONS
 from mapi_spec.assistant import AssistantKeyStatus, AssistantKeyView, key_hint
 from mapi_spec.errors import ErrorCode, MapiError
 from mapi_spec.tenancy import ProjectRole, UserPrincipal
@@ -89,7 +90,18 @@ def person_of(auth: RequestAuth) -> Person:
 
     Refused (``403``): an API token (whatever its owner or scopes), a caller that is not a
     person, a request without a tenant, and a person without at least the viewer role
-    somewhere in the tenant (a client-portal user, or an operator who is not a member)."""
+    somewhere in the tenant (a client-portal user, or an operator who is not a member).
+
+    Also refused: an identity that the server built to act for a person, not a request of
+    that person. A dashboard's what-if runs as the dashboard's owner for a client or a
+    share-link viewer (``services/dashboards/runas.py::owner_auth``); it has the owner's
+    session credential and no token, so the credential cannot tell it from the owner. The
+    operation can: a key is read, changed or used only by the assistant's own routes."""
+    if auth.operation_id not in V024_SESSION_ONLY_OPERATIONS:
+        raise MapiError(
+            "a model API key is used only by the assistant's own requests",
+            code=ErrorCode.FORBIDDEN,
+        )
     if auth.credential not in _PEOPLE or auth.token is not None:
         raise MapiError(
             "a model API key belongs to a signed-in person; API tokens cannot read, change "
