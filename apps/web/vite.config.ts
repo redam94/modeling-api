@@ -101,7 +101,9 @@ const ENTRY_BUDGET = {
     { match: /(?:^|\/)playground-[^/]*\.js$/, maxBytes: 84 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/onboarding\/playground\.tsx$/ },
     {
       match: /(?:^|\/)recipe-playground-[^/]*\.js$/,
-      maxBytes: 32 * 1024,
+      // 32 KiB in the plan; 36 KiB since v0.23: the shared settings form reads fixed-length
+      // arrays (measured 33,540 B with the form's tuple fields).
+      maxBytes: 36 * 1024,
       // plot-data (Arrow) comes with the Catalog page that opens the playground (usePlotExample).
       forbidden: [pkg("monaco-editor|monaco-yaml"), pkg("@xyflow")],
       requiredWhen: /\/src\/features\/plots\/recipe-playground\.tsx$/,
