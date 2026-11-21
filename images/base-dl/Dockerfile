@@ -26,7 +26,7 @@ ARG MAPI_PACKAGES="mapi-runner mapi-steps mapi-jax[cuda12]"
 ARG MAPI_NO_INSTALL=""
 # No C++ toolchain: XLA compiles in-process.
 ARG MAPI_APT_PACKAGES="tini"
-ARG MAPI_ASSERT_PRESENT="mapi-runner mapi-sdk mapi-spec mapi-steps mapi-plots mapi-jax jax jaxlib flax optax jax-cuda12-plugin pillow"
+ARG MAPI_ASSERT_PRESENT="mapi-runner mapi-sdk mapi-spec mapi-steps mapi-plots mapi-jax jax jaxlib flax optax jax-cuda12-plugin pillow python-pptx reportlab pypdf"
 ARG MAPI_ASSERT_ABSENT="mapi-server mapi-gcs-shim mapi-pymc mapi-sklearn mapi-plugin-mmm mapi-plugin-tabular mapi-plugin-ts mapi-plugin-causal mapi-plugin-science torch tensorflow"
 # GPU memory is allocated on demand (several runs may share a host); deterministic GPU ops
 # keep a seeded fit reproducible (at some speed cost). Unverified without a GPU.
