@@ -121,6 +121,8 @@ const ENTRY_BUDGET = {
     // the Plotly picture renderer (plot host, plot data) stays behind its own import().
     { match: /(?:^|\/)export-dialog-[^/]*\.js$/, maxBytes: 288 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/reports\/export-dialog\.tsx$/ },
     { match: /(?:^|\/)report-templates-[^/]*\.js$/, maxBytes: 32 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/routes\/report-templates\.tsx$/ },
+    // v0.24: the key card and the project's data level load when the settings page shows them.
+    { match: /(?:^|\/)assistant-settings-[^/]*\.js$/, maxBytes: 16 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/assistant\/assistant-settings\.tsx$/ },
     { match: /(?:^|\/)docs-index\.gen-[^/]*\.js$/, maxBytes: 120 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/features\/search\/docs-index\.gen\.json$/ },
     // Make your own: Monaco stays its own lazy chunk (the YAML tab loads it with import()).
     { match: /(?:^|\/)library-[^/]*\.js$/, maxBytes: 160 * 1024, forbidden: HEAVY, requiredWhen: /\/src\/routes\/library\.tsx$/ },

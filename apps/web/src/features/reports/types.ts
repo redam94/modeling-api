@@ -29,6 +29,11 @@ export type TemplateProblem = S["TemplateProblem"];
 export type TemplateWarning = S["TemplateWarning"];
 export type PdfOptions = S["PdfOptions"];
 export type PdfMargins = S["PdfMargins"];
+/** v0.24: the words of a report (`mapi_spec.reports.ReportNarrative`) and the route that plans them. */
+export type ReportNarrative = S["ReportNarrative"];
+export type ReportChartNote = S["ReportChartNote"];
+export type ReportNarrativeRequest = S["ReportNarrativeRequest"];
+export type ReportNarrativePlan = S["ReportNarrativePlan"];
 
 export type ReportFormat = ReportExport["format"];
 export type ReportTemplateState = ReportTemplate["state"];
@@ -59,6 +64,12 @@ export const MARGIN_MAX = 40;
 export const MARGIN_DEFAULT = 10;
 /** `ReportChartImage.plot_id`: letters, digits, `_`, `.` and `-`, at most this many. */
 export const MAX_PLOT_ID = 128;
+/** `MAX_REPORT_NARRATIVE_POINTS`: the lines of a summary, and the recommendations. */
+export const MAX_NARRATIVE_POINTS = 5;
+/** `_POINT_CHARS`: one summary line, one recommendation, one "so what". */
+export const MAX_POINT_CHARS = 400;
+/** `_FINDING_CHARS`: the finding of a chart (its title in the report). */
+export const MAX_FINDING_CHARS = 200;
 
 // ------------------------------------------------------------------------------ plain words
 

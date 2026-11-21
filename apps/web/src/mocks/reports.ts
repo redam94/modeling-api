@@ -15,7 +15,10 @@
  *   with its reason, never left out;
  * - a picture is for a Plotly chart that is in the report (the first 24 charts, in the order
  *   of `reportCharts`): a picture for any other id answers 422 with the id, as the server does;
- * - the two file routes answer with a small file and `Content-Disposition`.
+ * - the two file routes answer with a small file and `Content-Disposition`;
+ * - v0.24: an export takes a `narrative` (the route that plans one is in `mocks/assistant.ts`).
+ *   It may name charts of the report only (422 otherwise), and the same request with other
+ *   words is another export.
  *
  * Fixtures (project `acme/growth`): "Brand deck" (PowerPoint, ready, one layout found by its
  * placeholders and one fallback), "Old deck" (PowerPoint, refused, two problems) and
@@ -51,6 +54,8 @@ const T0 = "2026-11-02T09:30:00Z";
 const FAR = "2099-01-01T00:00:00Z";
 const SHA = `sha256:${"ab".repeat(32)}`;
 const MAX_TEMPLATES = 20;
+/** `mapi_spec.reports.CHART_LEFT_OUT_MESSAGE`. */
+const LEFT_OUT = "This chart was left out of the report by choice. Open the model in the app to see the chart.";
 const NO_IMAGE = "This chart is interactive, and the export did not include a picture of it. Open the model in the app to see the chart.";
 
 export const MOCK_TEMPLATE_IDS = {
@@ -396,12 +401,24 @@ export function createReportHandlers(state: ReportsState, deps: ReportsDeps): Ht
               : null;
         if (why) return problem(422, "SCHEMA_INVALID", "Invalid request", `The picture for "${image.plot_id}" cannot be used. ${why}`);
       }
-      const key = JSON.stringify([c.key, modelId, version, body.format, template, images.map((i) => [i.plot_id, i.png_base64.length])]);
+      // v0.24: a narrative names charts of the report only (422 otherwise, as the server), and
+      // it is part of the request: other words are another export, never a reused one.
+      const narrative = body.narrative ?? null;
+      if (narrative) {
+        const named = [...(narrative.chart_notes ?? []).map((n) => n.chart_id), ...(narrative.order ?? []), ...(narrative.leave_out ?? [])];
+        const unknown = named.find((id) => !inReport.some((p) => p.id === id));
+        if (unknown !== undefined) return problem(422, "SCHEMA_INVALID", "Invalid request", `The narrative names "${unknown}", which is not a chart of this report.`);
+        if ((narrative.order ?? []).some((id) => (narrative.leave_out ?? []).includes(id))) return problem(422, "SCHEMA_INVALID", "Invalid request", "a chart is in 'order' or in 'leave_out', not in both");
+      }
+      const key = JSON.stringify([c.key, modelId, version, body.format, template, images.map((i) => [i.plot_id, i.png_base64.length]), narrative]);
       const stored = [...state.exports.values()].find((x) => x.key === key && x.r.state !== "failed");
       if (stored) return HttpResponse.json({ ...stored.r, reused: true }, { status: stored.r.state === "running" ? 202 : 200 });
 
       const attached = new Set(images.map((i) => i.plot_id));
+      const leftOut = new Set(narrative?.leave_out ?? []);
       const charts = inReport.map((p) => {
+        // v0.24: a chart the narrative leaves out has no page; the result names it as left out by choice.
+        if (leftOut.has(p.id)) return { id: p.id, title: p.title, drawn: false, reason: "left_out" as never, message: LEFT_OUT };
         const drawn = p.kind === "vega-lite" || attached.has(p.id);
         return drawn ? { id: p.id, title: p.title, drawn: true } : { id: p.id, title: p.title, drawn: false, reason: "no_image" as const, message: NO_IMAGE };
       });
@@ -427,7 +444,7 @@ export function createReportHandlers(state: ReportsState, deps: ReportsDeps): Ht
         created_at: new Date().toISOString(),
         expires_at: FAR,
       };
-      const x: MockExport = { project: c.key, key, r, pollsLeft: state.exportPolls, done: { pages: 7 + charts.length, size_bytes: 184_320 + 61_440 * charts.length, charts, charts_left_out: Math.max(0, plots.length - MAX_REPORT_CHARTS) } };
+      const x: MockExport = { project: c.key, key, r, pollsLeft: state.exportPolls, done: { pages: 7 + charts.filter((ch) => !leftOut.has(ch.id)).length, size_bytes: 184_320 + 61_440 * charts.length, charts, charts_left_out: Math.max(0, plots.length - MAX_REPORT_CHARTS) } };
       state.exports.set(id, x);
       if (x.pollsLeft <= 0) x.r = { ...x.r, state: "ready", ...x.done };
       return HttpResponse.json(x.r, { status: x.r.state === "running" ? 202 : 200 });

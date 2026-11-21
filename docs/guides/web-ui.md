@@ -662,6 +662,62 @@ a GDPR export of all the data that the organisation stored. They can also delete
 organisation. The deletion has a 7-day grace period, and they can cancel it in that period.
 See [Settings > Data](integrations-hub.md#settings-data).
 
+### Your assistant key <span class="mapi-badge">v0.24</span> { #assistant-key }
+
+Every member of a workspace, from viewer up, has the card **Your assistant key**. The
+assistant uses your own Gemini API key. Without a key, the app works the same: each task of
+the assistant uses its template.
+
+- Requests go to Google under your own account, and Google bills you for them.
+- The assistant's model works only with a paid-tier Gemini API key. The card names the model.
+- Paste the key and select **Save key**. The app sends the key one time, stores it sealed and
+  clears the field. After that you see only its last four characters, its status and the time
+  of the check. The app cannot show a stored key again.
+- **Replace key** stores a new key in place of the old one. **Remove key** deletes the stored
+  key after a confirmation.
+
+The card shows one of these states:
+
+| State | Meaning |
+|---|---|
+| **No key** | You have not added a key. |
+| **Accepted** | Google accepted the key at the last check. |
+| **Not checked yet** | The key is stored, but the model provider could not check it now. The assistant will try it when you next use it. |
+| **Does not work** | Google refused the key, or the app can no longer open it. Enter a key again. |
+
+When the assistant is turned off for the workspace, the card says so and takes no key. You can
+still remove a stored key.
+
+### What the assistant can send about a project <span class="mapi-badge">v0.24</span> { #assistant-data }
+
+A project admin chooses how much about the project goes to Google when a member uses the
+assistant. Other members see the level, and cannot change it. The app never sends rows of
+data, at any level.
+
+| Level | What goes to Google |
+|---|---|
+| **Nothing about the data** | Only catalog text and the person's own words. |
+| **Summaries** | Also names, the data's schema, metrics, the scorecard, problems and chart captions. |
+| **Details** | Also column profiles, the end of a run log and spec text. |
+
+While no admin has chosen a level, the default of the server applies, and the card names it.
+
+### The words of a report <span class="mapi-badge">v0.24</span> { #report-words }
+
+The **Export report** dialog of a model version shows the words of the report: a summary, a
+title and a meaning for each chart, and recommendations. The template writes them, and you
+need no key for that.
+
+1. Select **Read and change the words** to change a text, to move a chart up or down, or to
+   leave a chart out.
+2. Select **Write it for a business reader** to ask the assistant for new words. This needs
+   your key and a project level of **Summaries** or **Details**. The dialog marks these words
+   with *Written with an AI model. Check the numbers.*
+3. Select **Start again from the template** to get the template's words back.
+
+If the assistant cannot write the words, the dialog says why in one sentence and keeps the
+template's words. The export always works.
+
 ## Integrations <span class="mapi-badge">v0.4</span>
 
 ![The Integrations overview](../assets/screenshots/integrations-overview.png){ .mapi-shot }

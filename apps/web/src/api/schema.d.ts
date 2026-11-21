@@ -4669,6 +4669,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/assistant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant
+         * @description May you use the assistant in this project, and if not, why.
+         */
+        get: operations["get_assistant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/models/{model_id}/versions/{version}/report-narrative": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Report Narrative
+         * @description Plan the narrative of the report of a model version: the summary, a finding for each
+         *     chart and recommendations (the template's narrative when the model path is not taken).
+         */
+        post: operations["create_report_narrative"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tenants/{tenant_id}/audit": {
         parameters: {
             query?: never;
@@ -6608,6 +6649,116 @@ export interface components {
              * @enum {string}
              */
             status: "none" | "ok" | "invalid" | "unchecked";
+        };
+        /**
+         * AssistantAvailability
+         * @description ``GET /v1/assistant``: may the caller use the assistant in this project, and if not,
+         *     why. ``tasks``: the tasks the project's data level allows.
+         */
+        AssistantAvailability: {
+            /** Available */
+            available: boolean;
+            /**
+             * Data
+             * @description The project's data level
+             * @enum {string}
+             */
+            data: "off" | "summaries" | "details";
+            /**
+             * Key Status
+             * @default none
+             * @enum {string}
+             */
+            key_status?: "none" | "ok" | "invalid" | "unchecked";
+            /** Model */
+            model?: string | null;
+            /**
+             * Needs Paid Key
+             * @description The model works only with a paid-tier API key of the provider
+             * @default false
+             */
+            needs_paid_key?: boolean;
+            /** Reason */
+            reason?: ("no_key" | "key_invalid" | "off" | "project_data_off" | "residency" | "budget") | null;
+            /** Tasks */
+            tasks?: ("explain" | "choose_model" | "setup_analysis" | "report_plan")[];
+        };
+        /**
+         * AssistantFallback
+         * @description The model path was not taken or did not finish: show the deterministic path of the
+         *     task. ``code`` is set by the server from ``kind``.
+         */
+        AssistantFallback: {
+            code: components["schemas"]["ErrorCode"];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "no_key" | "key_invalid" | "off" | "project_data_off" | "residency" | "budget" | "timeout" | "model_error" | "invalid_output" | "blocked";
+        };
+        /**
+         * AssistantUsage
+         * @description What one turn spent: counts only (all model calls of the turn together).
+         */
+        AssistantUsage: {
+            /** Input Tokens */
+            input_tokens: number;
+            /** Model */
+            model?: string | null;
+            /**
+             * Model Calls
+             * @default 0
+             */
+            model_calls?: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Thought Tokens */
+            thought_tokens: number;
+            /**
+             * Tool Calls
+             * @default 0
+             */
+            tool_calls?: number;
+            /**
+             * Total Tokens
+             * @description What the daily allowance counts
+             */
+            total_tokens: number;
+        };
+        /**
+         * ReportNarrativePlan
+         * @description A narrative to read and change before the export. ``narrative.source`` says who wrote
+         *     it. With a ``fallback`` the model path did not finish and the template wrote it.
+         */
+        ReportNarrativePlan: {
+            fallback?: components["schemas"]["AssistantFallback"] | null;
+            narrative: components["schemas"]["ReportNarrative"];
+            usage: components["schemas"]["AssistantUsage"];
+        };
+        /**
+         * ReportNarrativeRequest
+         * @description ``POST /v1/models/{model_id}/versions/{version}/report-narrative``: plan the narrative
+         *     of the report of a model version. ``use_assistant=false`` asks for the narrative the
+         *     template writes (no model call).
+         */
+        ReportNarrativeRequest: {
+            /**
+             * Audience
+             * @default business
+             * @enum {string}
+             */
+            audience?: "business" | "analyst";
+            /**
+             * Length
+             * @default full
+             * @enum {string}
+             */
+            length?: "executive" | "full";
+            /**
+             * Use Assistant
+             * @default true
+             */
+            use_assistant?: boolean;
         };
         /**
          * AuditAction
@@ -45001,6 +45152,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_assistant: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Mapi-Project"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantAvailability"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_report_narrative: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Mapi-Project"?: string | null;
+            };
+            path: {
+                model_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportNarrativeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportNarrativePlan"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Problem: RATE_LIMITED */

@@ -15,7 +15,7 @@ import { api, newIdempotencyKey, unwrap, unwrapVoid, unwrapWithStatus } from "@/
 import { useProjectScope, type ProjectScope } from "@/api/queries";
 import { putToSignedUrl, type UploadProgress } from "@/api/upload";
 
-import type { PdfOptions, ReportExport, ReportExportRequest, ReportFormat, ReportTemplate } from "./types";
+import type { PdfOptions, ReportExport, ReportExportRequest, ReportFormat, ReportNarrativePlan, ReportNarrativeRequest, ReportTemplate } from "./types";
 
 /** How often the templates page asks again while a check runs. */
 export const CHECK_POLL_MS = 2000;
@@ -27,6 +27,9 @@ export const REPORT_WAIT_SECONDS = 20;
 export const rk = {
   templates: (p: string) => ["p", p, "report-templates"] as const,
   report: (p: string, id: string) => ["p", p, "reports", id] as const,
+  /** v0.24: the narrative the template writes for a model version, and the version's plots. */
+  templateNarrative: (p: string, modelId: string, version: number) => ["p", p, "report-narrative", modelId, version, "template"] as const,
+  versionPlots: (p: string, modelId: string, version: number) => ["p", p, "report-plots", modelId, version] as const,
 };
 
 // ------------------------------------------------------------------------------ templates
@@ -157,6 +160,48 @@ export async function fetchVersionPlots(s: ProjectScope, modelId: string, versio
     }),
   );
   return page.items;
+}
+
+// ------------------------------------------------------------------------------ the narrative (v0.24)
+
+/**
+ * Plan the narrative of a model version's report. `use_assistant: false` asks for the
+ * template's narrative (no model call). The answer always holds a narrative: when the model
+ * path was not taken or did not finish, it is the template's, with a `fallback` that says why.
+ */
+export function planNarrative(s: ProjectScope, modelId: string, version: number, body: ReportNarrativeRequest, signal?: AbortSignal): Promise<ReportNarrativePlan> {
+  return unwrap(
+    api.POST("/v1/models/{model_id}/versions/{version}/report-narrative", {
+      params: { path: { model_id: modelId, version } },
+      headers: s.headers,
+      body,
+      ...(signal ? { signal } : {}),
+    }),
+  );
+}
+
+/** The narrative the template writes for a model version. One model version always gives the same one. */
+export function useTemplateNarrative(modelId: string, version: number, enabled = true) {
+  const s = useProjectScope();
+  return useQuery({
+    queryKey: rk.templateNarrative(s.key, modelId, version),
+    queryFn: ({ signal }) => planNarrative(s, modelId, version, { use_assistant: false }, signal),
+    enabled,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+/** The plots of a model version, for the titles and the order of the charts in the plan step. */
+export function useVersionPlots(modelId: string, version: number, enabled = true) {
+  const s = useProjectScope();
+  return useQuery({
+    queryKey: rk.versionPlots(s.key, modelId, version),
+    queryFn: ({ signal }) => fetchVersionPlots(s, modelId, version, signal),
+    enabled,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
 }
 
 /** The bytes of a file the API sent (`Blob.arrayBuffer` is not in every test environment). */

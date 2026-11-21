@@ -10,6 +10,7 @@ import { LOG_LEVELS, type LogLevel } from "@/api/tracking";
 import type { DatasetVersion, Problem, Run, RunEventView, SpecRevision, UploadSession } from "@/api/types";
 import { env } from "@/env";
 
+import { createAssistantHandlers, createAssistantState } from "./assistant";
 import { createChatHandlers, createChatState } from "./chat";
 import { collectionDataset, createCollectionHandlers, createCollectionState } from "./collections";
 import { createDashboardHandlers, createDashboardsState } from "./dashboards";
@@ -80,6 +81,8 @@ interface MockState {
   chat: ReturnType<typeof createChatState>;
   /** v0.23: report templates and report exports (mocks/reports.ts). */
   reports: ReturnType<typeof createReportsState>;
+  /** v0.24: each person's assistant key (hint and status only) and the assistant's switches (mocks/assistant.ts). */
+  assistant: ReturnType<typeof createAssistantState>;
   runs: Map<string, Run>;
   revisions: SpecRevision[];
   artifacts: Map<string, { bytes: Uint8Array; type: string }>;
@@ -124,6 +127,7 @@ export function createState(): MockState {
     plugins: createPluginsState(),
     chat: createChatState(),
     reports: createReportsState(),
+    assistant: createAssistantState(),
     runs: new Map([...fx.runs, ...SHAPE_RUNS, dlRun].map((r) => [r.id, structuredClone(r)])),
     revisions: [fx.specRevision1, fx.specRevision].map((r) => structuredClone(r)),
     versions: [structuredClone(fx.datasetVersion)],
@@ -246,6 +250,13 @@ export function createHandlers(state: MockState = createState()): HttpHandler[] 
     ...createLibraryHandlers(state.library),
     // v0.23: report templates (upload, check, sample) and report export, before the model routes.
     ...createReportHandlers(state.reports, { plots: () => fx.plotItems, modelName: (id) => (id === fx.MODEL_ID ? fx.model.name : null) }),
+    // v0.24: a person's own assistant key, the assistant's availability and the narrative of a report.
+    ...createAssistantHandlers(state.assistant, {
+      killSwitches: () => state.tenancy.killSwitches,
+      projectData: (key) => state.tenancy.projects.get(key)?.assistant_data ?? null,
+      plots: () => fx.plotItems,
+      modelName: (id) => (id === fx.MODEL_ID ? fx.model.name : null),
+    }),
     // v0.19: uploaded code (claim, upload, checks, review, yank, tenant settings).
     ...createPluginHandlers(state.plugins),
     // v0.10: score results by output shape (grid summary table, classifier, areal output).
