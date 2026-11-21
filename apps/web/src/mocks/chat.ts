@@ -202,7 +202,12 @@ function defaults(on: boolean): SettingsRow {
   };
 }
 
-const T0 = Date.parse("2026-10-20T09:00:00Z");
+/**
+ * When the seeded read tokens and kept conversations were made: three days before the mock
+ * starts. It was a fixed date (2026-10-20), so 30 days later every seeded token and
+ * conversation had expired and the tests that expect them active failed on any branch.
+ */
+const T0 = Date.now() - 3 * DAY_MS;
 
 /** The seeded read tokens: Ana's and Cleo's on the layout 2 forecast dashboard (acme/retail). */
 function seedTokens(): Map<string, TokenRow> {
