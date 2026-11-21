@@ -5,7 +5,9 @@ The control plane never decodes the views: it pins the inputs, starts the sandbo
 reads ``ui/explore/index.json`` as size-capped JSON (validated as an
 :class:`~mapi_spec.views.ExplorerIndex`) and mints signed links to the view objects the run
 wrote. Asking again with the same request is answered from the last successful run of the
-same target (``cached``), so explorers are instant once computed.
+same target (``cached``), so explorers are instant once computed. v0.23: the finished
+explore runs of a model version are also listed with their indexes (``saved_explorations``),
+so the Model Explorer shows what was computed before without asking again.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from mapi_spec.resources import ResourceClass
 from mapi_spec.run import RunState
 from mapi_spec.views import EXPLORE_INDEX, EXPLORE_PREFIX, ExplorerIndex
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mapi_server.context import ServerContext
@@ -51,6 +53,7 @@ __all__ = [
     "exploration_parts",
     "load_exploration",
     "resolve_model_ref",
+    "saved_explorations",
     "submit_dataset_explore",
     "submit_model_explore",
 ]
@@ -65,11 +68,36 @@ INDEX_MAX_BYTES: Final = 256 * 1024
 MAX_VIEW_LINKS: Final = 200
 FIT_METRICS: Final = "metrics.json"
 """The fit sidecar pinned next to each bundle input (``<input>.metrics``)."""
+SAVED_SCAN: Final = 200
+"""How many finished explore runs of a model version the saved list looks at (newest first)."""
+SAVED_MAX: Final = 24
+"""How many of them it returns at most (one index read each)."""
 
 
 def _explore_hash(payload: dict[str, Any]) -> str:
     """The cache key of an explore request: the job and :data:`EXPLORER_VERSION`."""
     return spec_hash({**payload, "explorer_version": EXPLORER_VERSION})
+
+
+def _runs_of(
+    scope: Scope,
+    kind: RunKind,
+    *,
+    dataset: tuple[str, int] | None,
+    model_version_id: str | None,
+) -> Select[m.Run]:
+    """The runs of ``kind`` in the caller's tenant and project for one target, newest first:
+    the one scoping of every lookup of an earlier run (reuse by request and the saved list)."""
+    stmt = select(m.Run).where(
+        m.Run.tenant_id == scope.tenant_id,
+        m.Run.project_id == scope.project_id,
+        m.Run.kind == kind.value,
+    )
+    if dataset is not None:
+        stmt = stmt.where(m.Run.dataset_id == dataset[0], m.Run.dataset_version == dataset[1])
+    if model_version_id is not None:
+        stmt = stmt.where(m.Run.model_version_id == model_version_id)
+    return stmt.order_by(m.Run.created_at.desc(), m.Run.id.desc())
 
 
 async def _cached(
@@ -79,20 +107,20 @@ async def _cached(
     *,
     dataset: tuple[str, int] | None,
     model_version_id: str | None,
+    kind: RunKind = RunKind.EXPLORE,
+    label: str | None = None,
 ) -> m.Run | None:
-    stmt = select(m.Run).where(
-        m.Run.tenant_id == scope.tenant_id,
-        m.Run.project_id == scope.project_id,
-        m.Run.kind == RunKind.EXPLORE.value,
+    """The newest run of ``kind`` that answered (or is still answering) the same request for
+    the same target in the caller's tenant and project. v0.23: Guided score runs are looked up
+    here too (:func:`mapi_server.services.submit.submit_model_run`), among the runs that carry
+    ``label``."""
+    stmt = _runs_of(scope, kind, dataset=dataset, model_version_id=model_version_id).where(
         m.Run.spec_hash == payload_hash,
         m.Run.state.in_([RunState.SUCCEEDED.value, *(s.value for s in RunState if not s.terminal)]),
     )
-    if dataset is not None:
-        stmt = stmt.where(m.Run.dataset_id == dataset[0], m.Run.dataset_version == dataset[1])
-    if model_version_id is not None:
-        stmt = stmt.where(m.Run.model_version_id == model_version_id)
-    stmt = stmt.order_by(m.Run.created_at.desc()).limit(1)
-    return (await session.execute(stmt)).scalar_one_or_none()
+    if label is not None:
+        stmt = stmt.where(m.Run.labels[label].astext.is_not(None))
+    return (await session.execute(stmt.limit(1))).scalars().first()
 
 
 def _check_explore_node(dv: m.DatasetVersion, node: str | None) -> None:
@@ -274,34 +302,44 @@ async def load_exploration(session: AsyncSession, scope: Scope, run_id: str) -> 
     return run
 
 
+def _job(run: m.Run) -> tuple[str, str]:
+    """``(target, ref)`` of an explore run."""
+    try:
+        job = ExploreJob.model_validate(run.payload)
+        return job.target, job.ref
+    except ValidationError:  # pragma: no cover - the server wrote the payload
+        return "dataset", "dataset://unknown/unknown@latest"
+
+
+async def _read_index(ctx: ServerContext, outputs: dict[str, Any]) -> ExplorerIndex | None:
+    """The index a finished explore run wrote (``None``: missing, too large or malformed)."""
+    meta = outputs.get(EXPLORE_INDEX)
+    if not isinstance(meta, dict) or int(meta.get("size") or 0) > INDEX_MAX_BYTES:
+        return None
+    try:
+        raw = await ctx.store.get(
+            str(meta["bucket"]),
+            str(meta["name"]),
+            generation=int(meta["generation"]),
+            max_bytes=INDEX_MAX_BYTES,
+        )
+        return ExplorerIndex.model_validate(loads_limited(raw))
+    except (JsonTooDeep, ValueError, ValidationError, KeyError):
+        return None
+
+
 async def exploration_parts(
     session: AsyncSession, ctx: ServerContext, run: m.Run
 ) -> tuple[str, str, ExplorerIndex | None, list[ArtifactLink]]:
     """``(target, ref, index, view links)`` of an exploration; the index and links only
     once it succeeded."""
-    try:
-        job = ExploreJob.model_validate(run.payload)
-        target, ref = job.target, job.ref
-    except ValidationError:  # pragma: no cover - the server wrote the payload
-        target, ref = "dataset", "dataset://unknown/unknown@latest"
-    index: ExplorerIndex | None = None
+    target, ref = _job(run)
     views: list[ArtifactLink] = []
     if run.state != RunState.SUCCEEDED.value:
-        return target, ref, index, views
+        return target, ref, None, views
     att = await session.get(m.RunAttempt, (run.id, run.attempt))
     outputs = (att.outputs if att is not None else {}) or {}
-    meta = outputs.get(EXPLORE_INDEX)
-    if isinstance(meta, dict) and int(meta.get("size") or 0) <= INDEX_MAX_BYTES:
-        try:
-            raw = await ctx.store.get(
-                str(meta["bucket"]),
-                str(meta["name"]),
-                generation=int(meta["generation"]),
-                max_bytes=INDEX_MAX_BYTES,
-            )
-            index = ExplorerIndex.model_validate(loads_limited(raw))
-        except (JsonTooDeep, ValueError, ValidationError, KeyError):
-            index = None
+    index = await _read_index(ctx, outputs)
     for name, obj in sorted(outputs.items()):
         if not name.startswith(EXPLORE_PREFIX) or not isinstance(obj, dict):
             continue
@@ -317,3 +355,54 @@ async def exploration_parts(
             )
         )
     return target, ref, index, views
+
+
+def _asked(run: m.Run) -> set[str]:
+    """The sections an explore run of a model was asked for."""
+    model = run.payload.get("model") if isinstance(run.payload, dict) else None
+    sections = model.get("sections") if isinstance(model, dict) else None
+    return {str(s) for s in sections} if isinstance(sections, list) else set()
+
+
+def _is_comparison(run: m.Run) -> bool:
+    model = run.payload.get("model") if isinstance(run.payload, dict) else None
+    return isinstance(model, dict) and bool(model.get("compare_with"))
+
+
+async def saved_explorations(
+    session: AsyncSession, ctx: ServerContext, mv: m.ModelVersion, *, limit: int = SAVED_MAX
+) -> list[tuple[m.Run, str, str, ExplorerIndex]]:
+    """``(run, target, ref, index)`` of the finished explore runs of a model version in the
+    caller's tenant and project, newest first: what the Model Explorer shows without a new run.
+
+    * Only runs of the current :data:`EXPLORER_VERSION` (a run's request is hashed with the
+      version, so a run whose stored hash is no longer the hash of its request was made by
+      another version): a view of an older shape is never listed.
+    * No comparison runs (``compare_with``): they belong to the comparison page.
+    * A run is left out when every section it was asked for already has a good result in a
+      newer listed run (it could not be shown), so few indexes are read. Which result a
+      section shows stays the reader's decision; at most ``limit`` runs are listed, and
+      never more than :data:`SAVED_MAX`.
+    """
+    most = max(1, min(limit, SAVED_MAX))
+    stmt = _runs_of(ctx.scope, RunKind.EXPLORE, dataset=None, model_version_id=mv.id).where(
+        m.Run.state == RunState.SUCCEEDED.value
+    )
+    runs = (await session.execute(stmt.limit(SAVED_SCAN))).scalars().all()
+    good: set[str] = set()
+    out: list[tuple[m.Run, str, str, ExplorerIndex]] = []
+    for run in runs:
+        if len(out) >= most:
+            break
+        if run.spec_hash != _explore_hash(dict(run.payload)) or _is_comparison(run):
+            continue
+        asked = _asked(run)
+        if asked and asked <= good:
+            continue
+        att = await session.get(m.RunAttempt, (run.id, run.attempt))
+        index = await _read_index(ctx, (att.outputs if att is not None else {}) or {})
+        if index is None:
+            continue
+        good |= {ref.section for ref in index.sections if ref.status == "ok"}
+        out.append((run, *_job(run), index))
+    return out

@@ -3433,6 +3433,12 @@ M35_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
         errors=(*_BODY, *_NF, _E.EXPLORE_INVALID, _E.CAPABILITY_UNSUPPORTED, _E.QUOTA_EXCEEDED),
         headers=_RUNH,
     ),
+    # v0.23: the Explorer reopens what was already computed for a version (no `?run=` needed).
+    EndpointDecl(
+        "GET", _MV + "/explorations", "list_model_explorations",
+        "The finished explore runs of a model version, newest first, with their indexes",
+        "Page[Exploration]", 200, errors=_NF, headers=_PH, paginated=True, query=("limit",),
+    ),
     EndpointDecl(
         "POST", "/v1/models:compare", "compare_model_versions",
         "Compare several model versions side by side (an explore run: metrics, ranking, "
@@ -5418,6 +5424,7 @@ _M35_ACCESS: Final[dict[str, RouteAccess]] = {
     "get_exploration": _p(_RK.RUN, _AC.READ),
     # models: the Model Explorer and optimisation
     "explore_model_version": _p(_RK.RUN, _AC.CREATE, (_RK.MODEL, _AC.READ)),
+    "list_model_explorations": _p(_RK.RUN, _AC.READ, (_RK.MODEL, _AC.READ)),
     "compare_model_versions": _p(_RK.RUN, _AC.CREATE, (_RK.MODEL, _AC.READ)),
     "optimize_model_version": RouteAccess(
         RouteScope.PROJECT, _RK.MODEL, _AC.RUN, ((_RK.RUN, _AC.CREATE),), "model_id"

@@ -190,7 +190,7 @@ def test_no_token_can_approve_a_validation() -> None:
                              "cancel_validation", "resubmit_validation", "export_evidence_pack",
                              "list_policies", "get_policy", "list_policy_versions",
                              "get_exploration", "get_optimization", "explore_model_version",
-                             "compare_model_versions"}),
+                             "compare_model_versions", "list_model_explorations"}),
         ("policies:manage", {"list_policies", "create_policy", "get_policy", "update_policy",
                              "delete_policy", "list_policy_versions"}),
     ],

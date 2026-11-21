@@ -343,6 +343,7 @@ BUILDERS: dict[str, Callable[[], Call[Any]]] = {
     "explore_model_version": lambda: m35.explore_model_version(
         "mdl_1", 3, _ex(ModelExploreRequest), None
     ),
+    "list_model_explorations": lambda: m35.list_model_explorations("mdl_1", 3, None),
     "compare_model_versions": lambda: m35.compare_model_versions(_ex(ModelCompareRequest), None),
     "optimize_model_version": lambda: m35.optimize_model_version(
         "mdl_1", 3, _ex(OptimizeRequest), wait=30, idempotency_key="k"

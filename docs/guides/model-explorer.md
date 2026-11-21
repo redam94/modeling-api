@@ -47,6 +47,31 @@ calculates forecasts and backtests only when you ask:
 As in the Data Explorer, Guided mode shows the plain reading first. Expert mode shows all the
 numbers.
 
+### Saved results <span class="mapi-badge">v0.23</span> { #saved-results }
+
+The explorer keeps the views that it calculates. When you open the explorer of a model
+version, the page shows each view that an explore run calculated before. You do not click a
+button, and the address does not need a run. Thus a forecast or a backtest from last week is
+on the page immediately.
+
+- **The newest good result shows.** If more than one explore run calculated a section, the
+  page shows the newest result that is good. A newer result that failed, or that the run
+  skipped, does not hide an older good result.
+- **An explore run is newer than the fit.** If you calculated a section of the fit again (for
+  example the parameters with 95% intervals), the page shows that result.
+- **A run in the address comes first.** An address with `run=<run id>` shows the results of
+  that run, as before. The other sections come from the saved results.
+- **The page tells you.** A section from an explore run has the line "This is a saved result"
+  and tells you when the sandbox calculated it.
+- **The same request starts no new run.** If you ask for the same views with the same options,
+  the answer comes from the earlier run. To calculate a view with other options, use
+  **Explore with options** (Expert mode).
+
+The saved results are those of your project. The page shows only the results that the current
+version of the explorer views made. After an upgrade that changes the views, the page does
+not show the older results. Calculate them again. The runs of **Compare** stay on the Compare
+page.
+
 ![At a glance: the plain readings, the holdout metrics and the model's About card](../assets/screenshots/explorer-model-summary.png){ .mapi-shot }
 
 ![Parameters: estimates with their 90% intervals, R-hat and ESS](../assets/screenshots/explorer-model-params.png){ .mapi-shot }
@@ -217,6 +242,29 @@ api -X POST "$API/v1/models/$MODEL_ID/versions/3/explore" -d '{
 The answer (`202`) is an `Exploration`. Poll `GET /v1/explorations/{run_id}` to get the index
 and the signed view links. If you send the same request again, the answer is `200` from the
 last run.
+
+### List the saved results <span class="mapi-badge">v0.23</span> { #list-the-saved-results }
+
+`GET /v1/models/{id}/versions/{n}/explorations` gives the finished explore runs of a model
+version, newest first. This is the list that the web app reads when the explorer opens.
+
+```bash
+api "$API/v1/models/$MODEL_ID/versions/3/explorations"
+```
+
+In Python, `client.models.explorations(model_id, 3)` gives the same list.
+
+- The answer is one page (`items`, and a `next_cursor` that is always `null`). Each item is an
+  `Exploration` with its `index`. Its `views` list is empty. Get the signed view links of one
+  run from `GET /v1/explorations/{run_id}`.
+- The list has only the runs of your project, and a maximum of 24 runs. `?limit=` asks for
+  fewer.
+- The list does not have the runs of an earlier version of the explorer views, and it does not
+  have comparison runs.
+- The list does not have a run if each of its sections has a good result in a newer run of the
+  list. Such a run cannot show.
+- To get one state for each section, read the items in sequence. Use the first good result of
+  each section.
 
 ### Error by horizon <span class="mapi-badge">v0.11</span> { #error-by-horizon }
 

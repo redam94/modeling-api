@@ -34,6 +34,7 @@ from mapi_spec.collection import (
 from mapi_spec.coords import DataSummary
 from mapi_spec.errors import ErrorCode, Issue, MapiError, ValidationFailed
 from mapi_spec.executor import PLUGIN_KINDS, RunKind
+from mapi_spec.guided import GUIDED_LABEL
 from mapi_spec.ingest import IngestAssembly
 from mapi_spec.jobs import (
     BUNDLE_MANIFEST_OUTPUT,
@@ -706,6 +707,11 @@ async def submit_model_run(
         inputs[INPUT_BUNDLE_MANIFEST] = StoredRef(
             sdk_manifest.bucket, sdk_manifest.key, sdk_manifest.generation
         )
+    digest = spec_hash(payload)
+    if kind is RunKind.SCORE and not extra_inputs and _asks_for_a_saved_score(ctx, labels):
+        saved = await _saved_guided_score(session, scope, digest, mv.id, inputs)
+        if saved is not None:
+            return saved
     run = await create_run(
         session,
         scope,
@@ -715,7 +721,7 @@ async def submit_model_run(
         payload=payload,
         inputs=inputs,
         labels=labels,
-        spec_hash=spec_hash(payload),
+        spec_hash=digest,
         model_version_id=mv.id,
         catalog_digest=mv.manifest.get("catalog_digest"),
     )
@@ -724,6 +730,54 @@ async def submit_model_run(
         ctx, session, ids=document_ids(payload), inherited=model_version_pins(mv.lineage)
     )
     return await _accept(session, ctx, run, overlays=pins)
+
+
+GUIDED_SCORE_OPERATION: Final = "score_model"
+"""``POST /v1/models/{model_id}/versions/{version}:score``, the one operation that may answer a
+Guided score request from an earlier run."""
+
+
+def _asks_for_a_saved_score(ctx: ServerContext, labels: dict[str, str] | None) -> bool:
+    """A score call opts in to the answer of an earlier run with the ``guided`` label, and only
+    on ``…:score`` of a model version. An endpoint call, ``POST /v1/runs`` and a dashboard
+    readout always start a run: each hangs its own record on the run it gets (the endpoint
+    run, the experiment, the readout), so a run of another call is never theirs."""
+    return (
+        GUIDED_LABEL in (labels or {})
+        and ctx.request is not None
+        and ctx.request.operation_id == GUIDED_SCORE_OPERATION
+    )
+
+
+async def _saved_guided_score(
+    session: AsyncSession,
+    scope: Scope,
+    digest: str,
+    model_version_id: str,
+    inputs: dict[str, Any],
+) -> m.Run | None:
+    """v0.23: the earlier run of an identical Guided score request ("Run exact", a scenario or
+    a forecast from a Guided analysis), so the same question is not computed twice.
+
+    Only for a call that :func:`_asks_for_a_saved_score` and that has no inline payload; every
+    other score call (endpoints, dashboards, ``POST /v1/runs``, ``:score`` without the label)
+    starts a run as before. The lookup is the one explore runs use
+    (:func:`mapi_server.services.explore._cached`: the caller's tenant and project, this model
+    version, the same request hash, a run that succeeded or is still going), narrowed to runs
+    that carry the label. A request names data by reference (``@latest`` may move), so the run
+    must also have read exactly the objects this one would."""
+    from mapi_server.services.explore import _cached
+
+    hit = await _cached(
+        session,
+        scope,
+        digest,
+        dataset=None,
+        model_version_id=model_version_id,
+        kind=RunKind.SCORE,
+        label=GUIDED_LABEL,
+    )
+    return hit if hit is not None and hit.inputs == inputs else None
 
 
 def _needs_history(request: ScoreRequest) -> bool:

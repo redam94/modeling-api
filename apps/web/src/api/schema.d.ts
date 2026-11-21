@@ -2827,6 +2827,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/models/{model_id}/versions/{version}/explorations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The finished explore runs of a model version, newest first, with their indexes
+         * @description What was computed for this version before (forecasts, backtests, sections computed
+         *     again with other options): each finished explore run of the caller's project with its
+         *     ``index``, newest first. One page of at most 24 runs (``limit`` asks for fewer;
+         *     ``next_cursor`` is always null). ``views`` is empty here; ``GET
+         *     /v1/explorations/{run_id}`` mints the signed links of one run. Runs of an earlier explorer
+         *     version and comparison runs are not listed, and neither is a run whose every section has
+         *     a good result in a newer listed run.
+         */
+        get: operations["list_model_explorations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/models/{model_id}/versions/{version}/inputs": {
         parameters: {
             query?: never;
@@ -19484,6 +19510,19 @@ export interface components {
         Page_Experiment_: {
             /** Items */
             items: components["schemas"]["Experiment"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /**
+         * Page[Exploration]
+         * @example {
+         *       "items": [],
+         *       "next_cursor": "eyJpZCI6InJ1bl8wMWphZiJ9"
+         *     }
+         */
+        Page_Exploration_: {
+            /** Items */
+            items: components["schemas"]["Exploration"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -38127,6 +38166,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_model_explorations: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                model_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Exploration_"];
+                };
+            };
+            /** @description Problem document (application/problem+json) - `NOT_FOUND`: Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

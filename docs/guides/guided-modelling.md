@@ -305,6 +305,28 @@ each draw** to float precision. The reason is that the grid comes from the same 
 Also, linear preprocessing does not change the multiplier. `packages/runner/tests/test_guided.py`
 checks this.
 
+### Saved answers <span class="mapi-badge">v0.23</span> { #saved-answers }
+
+The "What if…" step keeps the answers of the full model: "Run exact", the quick scenarios and
+the forecast.
+
+- **The same question is not calculated again.** A score request from Guided mode goes to
+  `POST /v1/models/{id}/versions/{n}:score` with the `guided` label. If an earlier Guided run
+  of your project answered the identical request for the same model version, the server gives
+  that run and its outputs. It starts no new run. The earlier run must have read the same
+  data, and it must be a run that succeeded or that is in progress.
+- **The answer stays on the page.** Each card keeps its last answer for the browser tab.
+  After you load the page again, the card shows the answer with the question: the positions
+  of the sliders, the scenario or the horizon. The page sends no request for this. When you
+  close the tab, the browser removes the kept answers. In a new tab, click the button again:
+  the answer comes from the earlier run.
+- **Other callers do not change.** A score request without the `guided` label starts a run
+  each time, as before. A request with inline data always starts a run. A score through an
+  endpoint (`POST /v1/endpoints/{alias}/score`) and a run from `POST /v1/runs` also always
+  start a run, with or without the label.
+
+The instant answer of the sliders is calculated in the browser from the grid. It needs no run.
+
 ## Future covariates
 
 A forecast needs the future values of its covariates, for example spend and prices. Guided

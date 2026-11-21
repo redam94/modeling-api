@@ -3,6 +3,10 @@
  * response grid (joint uncertainty, no server round trip), "Run exact" for the real score run
  * next to the instant answer, one-click scenarios ("turn a channel off", "budget × k") and a
  * forecast with its fan chart and split line.
+ *
+ * v0.23: each card keeps its last result (`score-job.ts`, `score-saved.ts`). After a reload the
+ * result is on the page again with what was asked (the sliders, the scenario, the horizon), and
+ * the same question is not sent again.
  */
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowRight, Calculator, LineChart, RotateCcw, Zap } from "lucide-react";
@@ -23,6 +27,7 @@ import { StepActions } from "../frame";
 import { amount, band, multiplierText, ratio, share, signedAmount, signedShare } from "../plain";
 import { fanPlot } from "../plots";
 import { useScoreJob } from "../score-job";
+import { savedMultipliers, savedPeriods, savedPreset, type SavedPreset } from "../score-saved";
 import { forecastLimit, GUIDED_LABEL, hasTask, periodUnit, periodWords, timeDimOf, wideVarOf } from "../session";
 import { ChangeBand, ValueSlider } from "../ui";
 import type { GuidedSession } from "../use-session";
@@ -50,11 +55,13 @@ function cfBand(view: CounterfactualView): { lo: number; mid: number; hi: number
 
 function WhatIf({ grid, mv, session }: { grid: ResponseGrid; mv: ModelVersion; session: GuidedSession }) {
   const range = sliderRange(grid);
-  const [mult, setMult] = useState<Record<string, number>>(() => Object.fromEntries(grid.channels.map((c) => [c, 1])));
+  const exact = useScoreJob(mv, "counterfactual", "whatif");
+  // A kept exact run comes back with its slider positions, so it is shown next to them again.
+  const [kept] = useState(() => savedMultipliers(exact.saved, grid.channels));
+  const [mult, setMult] = useState<Record<string, number>>(() => kept ?? Object.fromEntries(grid.channels.map((c) => [c, 1])));
   const wide = wideVarOf(session.template);
   const grants = useGrants();
-  const exact = useScoreJob(mv, "counterfactual");
-  const [exactFor, setExactFor] = useState<string | null>(null);
+  const [exactFor, setExactFor] = useState<string | null>(() => (kept ? JSON.stringify(kept) : null));
   const moved = useRef(false);
   const key = JSON.stringify(mult);
   const result = useMemo((): WhatIfResult | WhatIfError => {
@@ -187,14 +194,22 @@ function WhatIf({ grid, mv, session }: { grid: ResponseGrid; mv: ModelVersion; s
 
 // ----------------------------------------------------------------------------- presets
 
+/** The question of a scenario, as the result card names it. */
+function presetText(p: SavedPreset, choice: boolean): string {
+  if (p.kind === "channel_off") return `${p.channel} turned off`;
+  return choice ? `${p.channel ?? "Product"} price ${multiplierText(p.k)}` : `Every budget ${multiplierText(p.k)}`;
+}
+
 function Presets({ mv, session, channels }: { mv: ModelVersion; session: GuidedSession; channels: string[] }) {
   const wide = wideVarOf(session.template);
   const choice = session.template.family === "choice";
-  const job = useScoreJob(mv, "counterfactual");
+  const job = useScoreJob(mv, "counterfactual", "scenario");
   const grants = useGrants();
-  const [channel, setChannel] = useState(channels[0] ?? "");
-  const [k, setK] = useState(choice ? 1.1 : 1.2);
-  const [asked, setAsked] = useState<string | null>(null);
+  // A kept scenario comes back with its question and its inputs.
+  const [kept] = useState(() => savedPreset(job.saved));
+  const [channel, setChannel] = useState(() => (kept?.channel && channels.includes(kept.channel) ? kept.channel : (channels[0] ?? "")));
+  const [k, setK] = useState(() => (kept?.kind === "budget_scale" ? kept.k : choice ? 1.1 : 1.2));
+  const [asked, setAsked] = useState<string | null>(() => (kept ? presetText(kept, choice) : null));
   const base = { model: mv.ref, spend_var: wide?.variable ?? "spend", channel_dim: wide?.dim ?? "channel" };
   const disabled = job.job.status === "running" || !can(grants, "run", "model");
   const view = job.job.status === "done" ? job.job.counterfactual : null;
@@ -226,7 +241,7 @@ function Presets({ mv, session, channels }: { mv: ModelVersion; session: GuidedS
                 className="justify-self-start"
                 disabled={disabled || !channel}
                 onClick={() => {
-                  setAsked(`${channel} turned off`);
+                  setAsked(presetText({ kind: "channel_off", channel }, choice));
                   void job.run({ kind: "counterfactual", ...base, preset: { kind: "channel_off", channel } }, { [GUIDED_LABEL]: "scenario" });
                 }}
               >
@@ -261,7 +276,7 @@ function Presets({ mv, session, channels }: { mv: ModelVersion; session: GuidedS
               className="justify-self-start"
               disabled={disabled}
               onClick={() => {
-                setAsked(choice ? `${channel} price ${multiplierText(k)}` : `Every budget ${multiplierText(k)}`);
+                setAsked(presetText({ kind: "budget_scale", k, channel }, choice));
                 void job.run({ kind: "counterfactual", ...base, preset: { kind: "budget_scale", k, ...(choice ? { channels: [channel] } : {}) } }, { [GUIDED_LABEL]: "scenario" });
               }}
             >
@@ -296,7 +311,8 @@ function Forecast({ mv, session }: { mv: ModelVersion; session: GuidedSession })
   const dv = session.datasetVersion;
   // the stored schema's time dim, else what ingest measured
   const unit = periodUnit(session.document, [...Object.values(dv?.data_schema?.dims ?? {}), ...Object.values(dv?.summary?.coords ?? {})]);
-  const [periods, setPeriods] = useState(() => Math.min(13, maxH));
+  // A kept forecast comes back with its horizon.
+  const [periods, setPeriods] = useState(() => savedPeriods(job.saved, maxH) ?? Math.min(13, maxH));
   const [asked, setAsked] = useState(periods);
   const view = job.job.status === "done" ? job.job.forecast : null;
   const plot = useMemo(() => (view ? fanPlot(view.fan, { title: "Results", splitAt: view.split_at }) : null), [view]);

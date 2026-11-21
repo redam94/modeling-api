@@ -440,6 +440,19 @@ export function createExploreHandlers(shared: ExploreMockShared, state: ExploreM
       if (!rec || rec.kind !== "explore") return problem(404, "NOT_FOUND", "Not found", "no such exploration");
       return HttpResponse.json(exploration(String(params.id), rec));
     }),
+    // v0.23: the finished explore runs of a model version, newest first, with their indexes
+    // (no view links here; comparison runs are not listed)
+    http.get(new RegExp(`^${API_RE}/v1/models/[^/]+/versions/\\d+/explorations$`), ({ request }) => {
+      const parts = new URL(request.url).pathname.split("/");
+      const prefix = `model:${parts[3]}:${parts[5]}:`;
+      const items = [...state.cache]
+        .filter(([key, id]) => key.startsWith(prefix) && state.runs.has(id))
+        .map(([, id]) => ({ id, rec: state.runs.get(id)! }))
+        .filter(({ rec }) => rec.kind === "explore" && isDone(rec))
+        .sort((a, b) => b.rec.started - a.rec.started || (a.id < b.id ? 1 : -1))
+        .map(({ id, rec }) => ({ ...exploration(id, rec), views: [] }));
+      return page(items);
+    }),
 
 
     // Budget optimisation

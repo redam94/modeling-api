@@ -31,6 +31,7 @@ SERVED_HERE = {
     "explore_dataset_version",
     "get_exploration",
     "explore_model_version",
+    "list_model_explorations",
     "compare_model_versions",
     "list_policies",
     "create_policy",
