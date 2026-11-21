@@ -53,7 +53,8 @@ def export_body(
     format: ReportFormat, template: TemplateChoice, images: Mapping[str, bytes] | None
 ) -> ReportExportRequest:
     """The body of an export. ``images`` maps the id of a chart to a PNG picture of it (for
-    a chart the platform cannot draw itself)."""
+    a chart the platform cannot draw itself). A picture must be for an interactive (Plotly)
+    chart that is in the report; the API refuses any other id with 422."""
     pictures = [
         ReportChartImage(plot_id=plot_id, png_base64=base64.b64encode(png).decode("ascii"))
         for plot_id, png in (images or {}).items()

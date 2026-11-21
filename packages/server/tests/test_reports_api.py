@@ -207,12 +207,6 @@ async def test_a_chart_without_a_picture_is_a_note_with_its_reason(
     nothing = await _job(ctx, (await _started(kit["viewer"], kit)).run_id)
     by_id = {c.id: c for c in nothing.charts}
     assert (by_id["core.surface"].source, by_id["core.surface"].reason) == ("none", "no_image")
-    # a picture for a chart the platform draws itself, or for no chart at all, is ignored
-    extra = [{"plot_id": "core.inline", "png_base64": _b64(PNG)},
-             {"plot_id": "no.such.plot", "png_base64": _b64(PNG)}]  # fmt: skip
-    job = await _job(ctx, (await _started(kit["viewer"], kit, format="pdf", images=extra)).run_id)
-    assert {c.id: c.source for c in job.charts}["core.inline"] == "spec"
-    assert not [n for n in job.input_names() if n.endswith(".png")]
     # a bundle object that is gone: the chart is a note, the export still starts
     async with ctx.db.session() as s:
         mv = await s.get(m.ModelVersion, kit["mv_id"])
@@ -223,6 +217,71 @@ async def test_a_chart_without_a_picture_is_a_note_with_its_reason(
         "kind": "builtin", "name": "midnight"})).run_id)  # fmt: skip
     fan = next(c for c in lost.charts if c.id == "core.ppc_fan")
     assert (fan.source, fan.reason) == ("none", "data_missing")
+
+
+async def _exports(ctx: ServerContext) -> int:
+    async with ctx.db.session() as s:
+        count = await s.execute(select(func.count()).select_from(m.ReportExport))
+        return int(count.scalar_one())
+
+
+async def test_a_picture_for_a_chart_that_cannot_take_it_is_refused(
+    ctx: ServerContext, kit: dict[str, Any]
+) -> None:
+    """A picture is for an interactive chart that is in the report. A picture for any other
+    id was ignored with success before: the caller got a report without it and no word."""
+    viewer = kit["viewer"]
+    good = {"plot_id": "core.surface", "png_base64": _b64(PNG)}
+    first = await _started(viewer, kit, images=[good])
+    assert await _finish(ctx, first) is RunState.SUCCEEDED
+    for plot_id, words in (
+        ("no.such.chart", "is not a chart of this model version"),
+        ("core.inline", "The platform draws the chart"),  # a Vega-Lite chart
+    ):
+        for images in ([{"plot_id": plot_id, "png_base64": _b64(PNG)}],
+                       [good, {"plot_id": plot_id, "png_base64": _b64(PNG)}]):  # fmt: skip
+            r = await _export(viewer, kit, images=images)
+            assert r.status_code == 422, r.text
+            doc = r.json()
+            assert doc["code"] == "SCHEMA_INVALID" and "reused" not in doc
+            assert f'"{plot_id}"' in doc["detail"] and words in doc["detail"], doc["detail"]
+            assert doc["errors"][0]["pointer"] == f"/body/images/{len(images) - 1}/plot_id"
+    # nothing was started, stored or counted, and the good request is still the stored one
+    assert await _runs(ctx) == 1 and await _exports(ctx) == 1
+    again = await _export(viewer, kit, images=[good])
+    assert again.status_code == 200 and again.json()["reused"] and again.json()["id"] == first.id
+
+
+async def test_a_picture_for_a_chart_left_out_of_the_report_is_refused(
+    ctx: ServerContext, kit: dict[str, Any]
+) -> None:
+    """A report holds 24 charts. A picture for a chart over that limit cannot be shown, so
+    the request is refused: the caller made the picture to see it in the file."""
+    async with ctx.db.session() as s:
+        for i in range(30):  # 34 charts with the four of the fit: 10 are left out
+            s.add(
+                m.Plot(
+                    model_version_id=kit["mv_id"], plot_id=f"extra.p{i:02d}", tenant_id="default",
+                    project_id="default", title=f"Extra {i:02d}", kind="plotly",
+                    persona="expert" if i >= 5 else "both", recipe=None, caption_plain=None,
+                    spec={**PLOTS[0], "id": f"extra.p{i:02d}", "kind": "plotly"},
+                )
+            )  # fmt: skip
+    viewer = kit["viewer"]
+    job = await _job(ctx, (await _started(viewer, kit)).run_id)
+    inside = [c.id for c in job.charts if c.id.startswith("extra.")]
+    outside = sorted({f"extra.p{i:02d}" for i in range(30)} - set(inside))
+    assert len(job.charts) == 24 and len(outside) == 10
+    r = await _export(viewer, kit, images=[{"plot_id": outside[0], "png_base64": _b64(PNG)}])
+    assert r.status_code == 422, r.text
+    assert f'"{outside[0]}"' in r.json()["detail"]
+    assert "first 24 charts" in r.json()["detail"]
+    assert r.json()["errors"][0]["pointer"] == "/body/images/0/plot_id"
+    # a picture for an interactive chart inside the limit is taken
+    taken = await _started(viewer, kit, images=[{"plot_id": inside[-1], "png_base64": _b64(PNG)}])
+    by_id = {c.id: c.source for c in (await _job(ctx, taken.run_id)).charts}
+    assert by_id[inside[-1]] == "image"
+    assert await _runs(ctx) == 2
 
 
 async def test_charts_are_ordered_for_business_readers_and_capped_at_24(
@@ -281,13 +340,23 @@ async def test_attached_pictures_of_several_megabytes_are_accepted(
     ctx: ServerContext, kit: dict[str, Any]
 ) -> None:
     """The body cap of the route is the one of the contract: nothing smaller is in the way."""
+    async with ctx.db.session() as s:
+        for i in (0, 1, 2, 3, 8, 9):  # more interactive charts: a picture needs its chart
+            s.add(
+                m.Plot(
+                    model_version_id=kit["mv_id"], plot_id=f"other.p{i}", tenant_id="default",
+                    project_id="default", title=f"Other {i}", kind="plotly", persona="both",
+                    recipe=None, caption_plain=None,
+                    spec={**PLOTS[0], "id": f"other.p{i}", "kind": "plotly"},
+                )
+            )  # fmt: skip
     picture = _b64(PNG + b"\x00" * (1024 * 1024))
     images = [{"plot_id": "core.surface", "png_base64": picture}]
     images += [{"plot_id": f"other.p{i}", "png_base64": picture} for i in range(4)]
     assert sum(len(i["png_base64"]) for i in images) > 6 * 1024 * 1024  # of JSON
     export = await _started(kit["viewer"], kit, images=images)
     job = await _job(ctx, export.run_id)
-    assert [n for n in job.input_names() if n.endswith(".png")]  # the one chart it is for
+    assert len([n for n in job.input_names() if n.endswith(".png")]) == 5
     over = images + [{"plot_id": "other.p9", "png_base64": picture}] * 1
     over += [{"plot_id": "other.p8", "png_base64": picture}]
     r = await _export(kit["viewer"], kit, images=over)  # 7 MiB of pictures: over the total

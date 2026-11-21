@@ -547,6 +547,39 @@ def _persona_rank(plot: m.Plot) -> int:
     return 1 if plot.persona == "expert" else 0  # business readers first
 
 
+def _check_images(body: ReportExportRequest, plots: list[m.Plot]) -> None:
+    """Refuse an attached picture that the report cannot show: a picture is for an
+    interactive (Plotly) chart of this model version that is in the report. ``plots`` are
+    the charts of the version in report order.
+
+    A picture for any other id was ignored before, with success: the caller made the picture
+    to see it in the file, so a report without it and without a word is the wrong answer.
+    That is also why a picture for a chart over the limit of the report is refused, not
+    dropped: the request cannot be met as it is written."""
+    position = {plot.plot_id: i for i, plot in enumerate(plots)}
+    for n, image in enumerate(body.images):
+        at = position.get(image.plot_id)
+        if at is None:
+            why = f'"{image.plot_id}" is not a chart of this model version.'
+        elif plots[at].kind == "vega-lite":
+            why = (
+                f'The platform draws the chart "{image.plot_id}" itself. Attach pictures '
+                "only for interactive charts."
+            )
+        elif at >= MAX_REPORT_CHARTS:
+            why = (
+                f"A report holds only the first {MAX_REPORT_CHARTS} charts of the model "
+                f'version, and "{image.plot_id}" is not one of them.'
+            )
+        else:
+            continue
+        raise MapiError(
+            f'The picture for "{image.plot_id}" cannot be used. {why}',
+            code=ErrorCode.SCHEMA_INVALID,
+            pointer=f"/body/images/{n}/plot_id",
+        )
+
+
 async def build_report_job(
     session: AsyncSession,
     ctx: ServerContext,
@@ -571,6 +604,7 @@ async def build_report_job(
     # by plot id in code-point order inside each group (never the database's collation:
     # the web app picks the same charts when it attaches pictures)
     plots.sort(key=lambda plot: (_persona_rank(plot), plot.plot_id))
+    _check_images(body, plots)
     images = {image.plot_id: image.png_base64 for image in body.images}
     charts: list[dict[str, Any]] = []
     docs: list[dict[str, Any]] = []

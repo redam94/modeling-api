@@ -12,6 +12,7 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PROJECT_HEADER } from "@/api/client";
 import type { PlotListItem } from "@/api/types";
 import { env } from "@/env";
 import { WorkspaceGate } from "@/features/auth/gate";
@@ -23,6 +24,7 @@ import { useAuth } from "@/stores/auth";
 import { useScope } from "@/stores/scope";
 
 import type { ChartSource } from "./chart-images";
+import { startReport } from "./api";
 import { ExportReportButton } from "./export-button";
 import { ExportReportDialog } from "./export-dialog";
 import type { ReportExport } from "./types";
@@ -407,6 +409,41 @@ describe("Export report: the Plotly charts", () => {
     expect(notes).toHaveTextContent("1 of the 3 charts is a note in the file, not a picture.");
     expect(within(notes).getByRole("listitem")).toHaveTextContent("Vector field");
     expect(within(dialog).getByRole("button", { name: /Download/ })).toBeEnabled();
+  });
+
+  it("attaches pictures only for the Plotly charts that are in a report of 24 charts", async () => {
+    // 34 charts: 20 Vega-Lite and 10 Plotly charts for every reader, then 4 Plotly charts for experts.
+    const item = (id: string, kind: "vega-lite" | "plotly", persona: "both" | "expert"): PlotListItem => ({ id, title: id, kind, persona, href: "/x" });
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const many = [
+      ...Array.from({ length: 4 }, (_, i) => item(`0.expert${i}`, "plotly", "expert")),
+      ...Array.from({ length: 10 }, (_, i) => item(`b.plotly${pad(i)}`, "plotly", "both")),
+      ...Array.from({ length: 20 }, (_, i) => item(`a.vega${pad(i)}`, "vega-lite", "both")),
+    ];
+    fx.plotItems.splice(0, fx.plotItems.length, ...many);
+    const { dialog, user } = await openDialog();
+    await user.click(within(dialog).getByRole("button", { name: "Export report" }));
+    // the mock refuses a picture for a chart outside the report, as the server does: it took these
+    await within(dialog).findByRole("button", { name: /Download/ }, { timeout: 4000 });
+    const sent = (exportCalls()[0]?.body as { images: { plot_id: string }[] }).images.map((i) => i.plot_id);
+    expect(sent).toEqual(["b.plotly00", "b.plotly01", "b.plotly02", "b.plotly03"]);
+    expect(exportCalls()).toHaveLength(1);
+    expect(within(dialog).getByText(/A report holds a maximum of 24 charts\. 10 charts of this model are not in the file\./)).toBeInTheDocument();
+  });
+
+  it("is refused, with the id, when a picture is for a chart that cannot take it", async () => {
+    withPlotly();
+    const { dialog } = await openDialog();
+    expect(dialog).toBeInTheDocument();
+    // the scope of the open dialog (the workspace gate resolved it)
+    const scope = { key: "acme/growth", tenantId: "acme", projectId: "growth", headers: { [PROJECT_HEADER]: "acme/growth" } };
+    const picture = "iVBORw0KGgo=";
+    const send = (plot_id: string) =>
+      startReport(scope, fx.MODEL_ID, 1, { format: "pptx", template: { kind: "builtin", name: "light" }, images: [{ plot_id, png_base64: picture }] }, { key: `key-${plot_id}`, waitSeconds: 0 });
+    await expect(send("no.such.chart")).rejects.toMatchObject({ status: 422, message: expect.stringContaining('"no.such.chart" is not a chart of this model version') as unknown });
+    await expect(send("core.ppc_fan")).rejects.toMatchObject({ status: 422, message: expect.stringContaining('The platform draws the chart "core.ppc_fan" itself') as unknown });
+    fx.plotItems.unshift(...Array.from({ length: 24 }, (_, i) => ({ id: `a.vega${String(i).padStart(2, "0")}`, title: "v", kind: "vega-lite" as const, persona: "both" as const, href: "/x" })));
+    await expect(send("sci.vector_field")).rejects.toMatchObject({ status: 422, message: expect.stringContaining("only the first 24 charts") as unknown });
   });
 
   it("exports the report without pictures when the list of plots cannot be read", async () => {

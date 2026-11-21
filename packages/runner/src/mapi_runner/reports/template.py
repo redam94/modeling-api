@@ -8,10 +8,15 @@ Only :mod:`mapi_runner.reports.check` calls this module, and only after stage 1
   size and the layouts, and :func:`resolve_layouts` picks the layout of each role of a
   report. The checked copy has no slides, no comment authors, no thumbnail and no author
   details; its layouts, masters, themes and pictures are the file's own.
-* PDF: pypdf counts the pages and compares their sizes, repeats the search for scripts,
-  actions, attachments and forms on the objects it reads, and the checked copy is written
-  from the page drawings alone (no annotations, no form, no catalog entries, no metadata),
-  each page moved to the origin with its rotation applied.
+* PDF: pypdf counts the pages and compares their sizes, and :func:`_pdf_source_problems`
+  repeats the search for scripts, actions, attachments and forms on every object a reader
+  can reach, and refuses a file specification, a reference to content outside the file and
+  a PostScript drawing. The checked copy is written from the page drawings alone (the page
+  keys of :data:`_PDF_PAGE_KEEP`: no annotations, no form, no catalog entries, no metadata),
+  each page moved to the origin with its rotation applied. :func:`_pdf_copy_problems` then
+  reads the written copy again, every object of the file, reachable or not: the same
+  search, the declared size of each picture, and the unpacked size of each stream and of
+  all streams together. A report gets nothing from a template but this copy.
 
 A missing layout or placeholder is never a problem: it is a warning, and the report puts
 that text at a standard position (:mod:`mapi_runner.reports.geometry`).
@@ -22,7 +27,7 @@ from __future__ import annotations
 import io
 import warnings
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -74,10 +79,32 @@ _PDF_ACTIVE: Final = frozenset(
     {"/JavaScript", "/JS", "/OpenAction", "/AA", "/Launch", "/GoToR", "/SubmitForm"}
 )
 _PDF_EMBEDDED: Final = frozenset({"/EmbeddedFiles", "/RichMedia"})
-_PDF_PAGE_DROP: Final = (
-    "/Annots", "/AA", "/Metadata", "/PieceInfo", "/Thumb", "/B", "/StructParents", "/Tabs",
-    "/CropBox", "/BleedBox", "/TrimBox", "/ArtBox", "/Group",
+# a file specification (an attached or a named file), by its keys or by its type
+_PDF_FILE_KEYS: Final = frozenset({"/EF", "/AF", "/RF", "/FS"})
+_PDF_FILE_TYPES: Final = frozenset({"/Filespec", "/EmbeddedFile", "/FileAttachment"})
+# content that a reader gets from outside the file: a movie, and on a stream the file its
+# data comes from, a page of another file and a stand-in for a prepress picture
+_PDF_OUTSIDE_KEYS: Final = frozenset({"/Movie"})
+_PDF_OUTSIDE_STREAM_KEYS: Final = frozenset({"/F", "/FFilter", "/FDecodeParms", "/Ref", "/OPI"})
+_PDF_OUTSIDE_ACTIONS: Final = frozenset({"/GoToE", "/ImportData"})
+_PDF_PAGE_KEEP: Final = frozenset(
+    {"/Type", "/Parent", "/MediaBox", "/CropBox", "/Rotate", "/Resources", "/Contents"}
+)
+"""The keys of a page that the checked copy takes (``/CropBox`` only to compute the one box
+it writes). Everything else stays behind: annotations, actions, associated files, a
+transition, a user unit, private data."""
+_PDF_DROP_EVERYWHERE: Final = ("/Metadata", "/PieceInfo", "/LastModified")
+"""Keys that are not copied from any object of a page (document details and the private
+data of the program that made the file: a drawing does not need them)."""
+# the filters whose result this module can measure, and the picture formats (measured by
+# the pixels the dictionary declares; only as the last filter of a picture)
+_PDF_PACKING: Final = frozenset(
+    {"/FlateDecode", "/Fl", "/LZWDecode", "/LZW", "/RunLengthDecode", "/RL", "/ASCII85Decode",
+     "/A85", "/ASCIIHexDecode", "/AHx"}
 )  # fmt: skip
+_PDF_PICTURE_FORMATS: Final = frozenset(
+    {"/DCTDecode", "/DCT", "/JPXDecode", "/CCITTFaxDecode", "/CCF", "/JBIG2Decode"}
+)
 _ROLE_WORDS: Final = {
     "cover": "cover page",
     "section": "headline page",
@@ -217,10 +244,10 @@ def _strip_details(prs: Any) -> None:
     core.last_printed = FIXED_DATE
 
 
-def _slot_of(placeholder: Any) -> str | None:
+def _slot_kinds() -> dict[Any, str]:
     from pptx.enum.shapes import PP_PLACEHOLDER as P
 
-    kinds = {
+    return {
         P.TITLE: "title", P.CENTER_TITLE: "title", P.VERTICAL_TITLE: "title",
         P.SUBTITLE: "subtitle",
         P.BODY: "body", P.OBJECT: "body", P.VERTICAL_BODY: "body", P.VERTICAL_OBJECT: "body",
@@ -228,24 +255,52 @@ def _slot_of(placeholder: Any) -> str | None:
         P.TABLE: "table",
         P.FOOTER: "footer", P.DATE: "date", P.SLIDE_NUMBER: "slide_number",
     }  # fmt: skip
-    try:
-        return kinds.get(placeholder.placeholder_format.type)
-    except (ValueError, KeyError, AttributeError):  # a placeholder type python-pptx does not know
-        return None
 
 
-def _layout_slots(layout: Any) -> dict[str, int]:
+# the placeholder element of each shape of a layout (python-pptx looks in the same place)
+_LAYOUT_PLACEHOLDERS: Final = "./p:cSld/p:spTree/*/*[1]/p:nvPr/p:ph"
+
+
+def _master_body_area(layout: Any, areas: dict[int, int]) -> int:
+    """The area of the body placeholder of the master of ``layout``: the size a body
+    placeholder of the layout takes when it states none. Found once for each master."""
+    from pptx.enum.shapes import PP_PLACEHOLDER
+
+    master = layout.slide_master
+    key = id(master._element)
+    if key not in areas:
+        body = master.placeholders.get(PP_PLACEHOLDER.BODY)
+        areas[key] = 0 if body is None else int(body.width or 0) * int(body.height or 0)
+    return areas[key]
+
+
+def _layout_slots(layout: Any, areas: dict[int, int]) -> dict[str, int]:
     """Slot to placeholder ``idx`` for one layout: the first placeholder of each kind, and
-    for the body the largest one."""
+    for the body the largest one.
+
+    The placeholders are found with one search of the layout, and the type, the number and
+    the size are read from each element. The placeholder objects of python-pptx cost
+    several searches for each shape of the layout, and a size that the layout does not
+    state costs a pass over every shape of the master: with the layouts and shapes that the
+    limits accept, that was most of the time of a check. ``areas`` keeps the body size of
+    each master (see :func:`_master_body_area`)."""
+    kinds = _slot_kinds()
     slots: dict[str, int] = {}
     body_area = -1
-    for ph in layout.placeholders:
-        slot = _slot_of(ph)
+    for ph in layout._element.xpath(_LAYOUT_PLACEHOLDERS):
+        try:
+            slot, idx = kinds.get(ph.type), int(ph.idx)
+        except (ValueError, KeyError, AttributeError):  # a type python-pptx does not know
+            continue
         if slot is None:
             continue
-        idx = int(ph.placeholder_format.idx)
         if slot == "body":
-            area = int(ph.width or 0) * int(ph.height or 0)
+            shape = ph.getparent().getparent().getparent()
+            width, height = shape.cx, shape.cy
+            if width is not None and height is not None:
+                area = int(width) * int(height)
+            else:
+                area = _master_body_area(layout, areas)
             if area > body_area:
                 body_area, slots["body"] = area, idx
         else:
@@ -260,7 +315,8 @@ def resolve_layouts(prs: Any) -> dict[ReportLayoutRole, ResolvedLayout]:
     content; a title alone, else the cover's layout, for the headline and closing pages);
     else the emptiest layout, with every text at its standard position."""
     layouts = list(prs.slide_layouts)
-    slots = [_layout_slots(layout) for layout in layouts]
+    areas: dict[int, int] = {}
+    slots = [_layout_slots(layout, areas) for layout in layouts]
     content_of = [frozenset(s) & _CONTENT_SLOTS for s in slots]
     by_name: dict[str, int] = {}
     for i, layout in enumerate(layouts):
@@ -409,13 +465,13 @@ def inspect_pptx(data: bytes, limits: TemplateLimits) -> Stage2:
 # ===================================================================================== PDF
 
 
-def _walk_pdf(root: Any) -> Iterator[tuple[str, Any]]:
-    """Every ``(key, value)`` of every dictionary reachable from ``root`` (each object once,
-    stream data never decoded)."""
+def _walk_pdf(roots: Iterable[Any], seen: set[tuple[int, int]] | None = None) -> Iterator[Any]:
+    """Every dictionary reachable from ``roots`` (each object once, stream data never
+    decoded). ``seen`` collects the objects visited."""
     from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
 
-    seen: set[tuple[int, int]] = set()
-    stack: list[Any] = [root]
+    seen = seen if seen is not None else set()
+    stack: list[Any] = list(roots)
     visited = 0
     while stack:
         node = stack.pop()
@@ -429,11 +485,165 @@ def _walk_pdf(root: Any) -> Iterator[tuple[str, Any]]:
         if visited > _PDF_WALK_MAX:
             raise ValueError("the PDF file has too many objects")
         if isinstance(node, DictionaryObject):
-            for k, v in node.items():
-                yield str(k), v
-                stack.append(v)
+            yield node
+            stack.extend(node.values())
         elif isinstance(node, ArrayObject):
             stack.extend(node)
+
+
+def _pdf_name(value: Any) -> str:
+    """The PDF name ``value`` holds (directly or through a reference), else ``""``."""
+    from pypdf.generic import IndirectObject, NameObject
+
+    if isinstance(value, IndirectObject):
+        value = value.get_object()
+    return str(value) if isinstance(value, NameObject) else ""
+
+
+def _pdf_dict_problem(node: Any) -> tuple[TemplateCheck, str] | None:
+    """Why the dictionary ``node`` cannot be in a template, with the key or name found.
+
+    Every dictionary is held to the same keys, also one whose keys are names that the
+    author chose (the fonts, the pictures and the property lists of a page): a file
+    specification can be put in the place of such a dictionary. A template with a font or a
+    picture that has the name of one of these keys (``/EF``, ``/AF``, ``/RF``, ``/FS``,
+    ``/JS``, ``/AA``, ...) is refused; programs do not give such names."""
+    from pypdf.generic import StreamObject
+
+    stream = isinstance(node, StreamObject)
+    for k, value in node.items():
+        key = str(k)
+        if key in _PDF_ACTIVE:
+            return "pdf_active_content", key
+        if key in _PDF_EMBEDDED or key in _PDF_FILE_KEYS:
+            return "pdf_embedded_file", key
+        if key in _PDF_OUTSIDE_KEYS or (stream and key in _PDF_OUTSIDE_STREAM_KEYS):
+            return "pdf_external_content", key
+        if key == "/XFA":
+            return "pdf_form", key
+        if key in ("/S", "/Subtype", "/Type"):
+            name = _pdf_name(value)
+            if key != "/Type" and (name in _PDF_ACTIVE or (stream and name == "/PS")):
+                return "pdf_active_content", name
+            if name in _PDF_EMBEDDED or name in _PDF_FILE_TYPES:
+                return "pdf_embedded_file", name
+            if key == "/S" and name in _PDF_OUTSIDE_ACTIONS:
+                return "pdf_external_content", name
+    return None
+
+
+def _pdf_source_problems(reader: Any) -> list[tuple[TemplateCheck, str]]:
+    """The first reason to refuse the file among all the objects a reader can reach from
+    its trailer: the catalog, the pages, their resources and their annotations."""
+    for node in _walk_pdf([reader.trailer]):
+        problem = _pdf_dict_problem(node)
+        if problem is not None:
+            return [problem]
+    return []
+
+
+def _pdf_stream_size(stream: Any) -> int | None:
+    """The number of bytes the data of ``stream`` unpacks to, or ``None`` when this module
+    cannot know it (a filter it does not measure, or more than pypdf unpacks). The bytes of
+    a picture format (JPEG and the like) are counted as they are."""
+    from pypdf.filters import decode_stream_data
+    from pypdf.generic import ArrayObject, EncodedStreamObject, NameObject
+
+    raw = stream._data
+    if not isinstance(raw, bytes):
+        return None
+    listed = stream.get("/Filter")
+    if listed is None:
+        return len(raw)
+    filters = [_pdf_name(f) for f in (listed if isinstance(listed, ArrayObject) else [listed])]
+    if filters and filters[-1] in _PDF_PICTURE_FORMATS:
+        if _pdf_name(stream.get("/Subtype")) != "/Image":
+            return None
+        filters = filters[:-1]
+    if any(f not in _PDF_PACKING for f in filters):
+        return None
+    if not filters:
+        return len(raw)
+    probe = EncodedStreamObject()
+    probe[NameObject("/Filter")] = ArrayObject(NameObject(f) for f in filters)
+    parms = stream.get("/DecodeParms")
+    if isinstance(parms, ArrayObject):
+        probe[NameObject("/DecodeParms")] = ArrayObject(parms[: len(filters)])
+    elif parms is not None and len(filters) == 1:
+        probe[NameObject("/DecodeParms")] = parms
+    probe._data = raw
+    try:
+        return len(decode_stream_data(probe))
+    except Exception:  # more than pypdf unpacks (its own limits), or damaged data
+        return None
+
+
+def _pdf_picture_pixels(stream: Any) -> int | None:
+    """The pixels of a picture: what its dictionary declares, and for a JPEG picture also
+    what the header of its data says (the larger of the two). ``None``: not a number."""
+    width, height = stream.get("/Width"), stream.get("/Height")
+    if not isinstance(width, int) or not isinstance(height, int) or width < 0 or height < 0:
+        return None
+    pixels = int(width) * int(height)
+    listed = stream.get("/Filter")
+    if _pdf_name(listed) in ("/DCTDecode", "/DCT") and isinstance(stream._data, bytes):
+        from PIL import Image
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(stream._data), formats=("JPEG",)) as image:
+                    pixels = max(pixels, image.size[0] * image.size[1])
+        except Image.DecompressionBombError:
+            return None
+        except Exception:  # not a JPEG header Pillow knows: the dictionary is what is left
+            pass
+    return pixels
+
+
+def _pdf_copy_problems(
+    normalized: bytes, limits: TemplateLimits
+) -> list[tuple[TemplateCheck, str]]:
+    """The first reason to refuse the checked copy ``normalized``, read again from its
+    bytes: every object of the file, reachable from the pages or not. What a report takes
+    from a template is this copy, so this is the check that decides."""
+    from pypdf import PdfReader
+    from pypdf.generic import IndirectObject, StreamObject
+
+    reader = PdfReader(io.BytesIO(normalized), strict=False)
+    seen: set[tuple[int, int]] = set()
+    total = 0
+
+    def check(roots: list[Any]) -> tuple[TemplateCheck, str] | None:
+        nonlocal total
+        for node in _walk_pdf(roots, seen):
+            problem = _pdf_dict_problem(node)
+            if problem is not None:
+                return problem
+            if not isinstance(node, StreamObject):
+                continue
+            if _pdf_name(node.get("/Subtype")) == "/Image":
+                pixels = _pdf_picture_pixels(node)
+                if pixels is None:
+                    return "pdf_part_too_large", "a picture has no size"
+                if pixels > limits.max_image_pixels:
+                    return "image_too_large", f"{pixels:,} pixels"
+            size = _pdf_stream_size(node)
+            if size is None:
+                return "pdf_part_too_large", "a part cannot be measured"
+            total += size
+            if size > limits.max_pdf_stream:
+                return "pdf_part_too_large", f"one part: {size:,} bytes"
+            if total > limits.max_pdf_unpacked:
+                return "pdf_part_too_large", f"all parts: more than {total:,} bytes"
+        return None
+
+    problem = check([reader.trailer])
+    if problem is None:
+        # then what nothing refers to (the copy step leaves none: a second line of defence)
+        size = int(reader.trailer.get("/Size", 0))
+        problem = check([IndirectObject(number, 0, reader) for number in range(1, size)])
+    return [problem] if problem is not None else []
 
 
 def _page_size(page: Any) -> tuple[float, float]:
@@ -443,18 +653,22 @@ def _page_size(page: Any) -> tuple[float, float]:
 
 
 def _normalized_pdf(reader: Any, pages: int) -> bytes:
-    from pypdf import PdfWriter, Transformation
+    from pypdf import PageObject, PdfWriter, Transformation
     from pypdf.generic import NameObject, NumberObject, RectangleObject
 
     writer = PdfWriter()
     for source in list(reader.pages)[:pages]:
-        page = writer.add_page(source)
+        # a page with the kept keys only: what is not copied leaves no object in the file
+        bare = PageObject(reader)
+        for key in source:
+            if key in _PDF_PAGE_KEEP:
+                bare[NameObject(key)] = source.raw_get(key)
+        page = writer.add_page(bare, excluded_keys=_PDF_DROP_EVERYWHERE)
         # the page a reader shows is the crop box: make it the only box
         box = page.cropbox
         visible = (float(box.left), float(box.bottom), float(box.right), float(box.top))
-        for key in _PDF_PAGE_DROP:
-            if key in page:
-                del page[key]
+        if "/CropBox" in page:
+            del page["/CropBox"]
         page[NameObject("/MediaBox")] = RectangleObject(visible)
         if int(page.rotation or 0) % 360:
             page.transfer_rotation_to_content()
@@ -466,6 +680,8 @@ def _normalized_pdf(reader: Any, pages: int) -> bytes:
         page[NameObject("/MediaBox")] = RectangleObject((0, 0, width, height))
         page[NameObject("/Rotate")] = NumberObject(0)
     writer.add_metadata({"/Producer": "modeling-api report template"})
+    # a drawing that was replaced (a rotated page) is not referred to any more: drop it
+    writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
@@ -481,16 +697,9 @@ def inspect_pdf(data: bytes, limits: TemplateLimits) -> Stage2:
         if reader.is_encrypted:
             found.refuse("pdf_encrypted", limits)
             return found
-        for key, value in _walk_pdf(reader.trailer):
-            name = str(value) if key in ("/S", "/Subtype") else ""
-            if key in _PDF_ACTIVE or name in _PDF_ACTIVE:
-                found.refuse("pdf_active_content", limits, detail=name or key)
-            elif key in _PDF_EMBEDDED or name in _PDF_EMBEDDED:
-                found.refuse("pdf_embedded_file", limits, detail=name or key)
-            elif key == "/XFA":
-                found.refuse("pdf_form", limits)
-            if found.problems:
-                return found
+        for code, detail in _pdf_source_problems(reader):
+            found.refuse(code, limits, detail=detail)
+            return found
         count = len(reader.pages)
         if not 1 <= count <= limits.max_pdf_pages:
             found.refuse("pdf_page_count", limits, detail=f"{count:,} pages")
@@ -505,6 +714,9 @@ def inspect_pdf(data: bytes, limits: TemplateLimits) -> Stage2:
             found.refuse("pdf_page_size", limits)
             return found
         normalized = _normalized_pdf(reader, min(count, _PDF_USED_PAGES))
+        for code, detail in _pdf_copy_problems(normalized, limits):
+            found.refuse(code, limits, detail=detail)
+            return found
     except Exception as exc:  # whatever pypdf raises on a file it cannot read
         found.refuse("template_unreadable", limits, detail=type(exc).__name__)
         return found

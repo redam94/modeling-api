@@ -214,6 +214,76 @@ def pdf_with_object_stream(hidden: str) -> bytes:
     return body + base[cut:].replace(f"startxref\n{cut}".encode(), f"startxref\n{start}".encode())
 
 
+PDF_DRAWING = b"0.9 0.9 0.95 rg 0 0 960 540 re f"
+
+
+def pdf_stream(entries: bytes, data: bytes) -> bytes:
+    """A stream object body: the dictionary ``entries`` (and the length), then ``data``."""
+    return b"<< " + entries + b" /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"
+
+
+def pdf_two_pages() -> dict[int, bytes]:
+    """The objects of a valid file of two pages that share one drawing: 1 the catalog, 2 the
+    page tree, 3 and 5 the pages, 4 the drawing. A test changes or adds objects."""
+    page = (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 960 540] /Contents 4 0 R /Resources << >> >>"
+    )
+    return {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+        3: page,
+        4: pdf_stream(b"", PDF_DRAWING),
+        5: page,
+    }
+
+
+def pdf_page(extra: bytes = b"", resources: bytes = b"") -> bytes:
+    """A page object of :func:`pdf_two_pages` with ``resources`` and ``extra`` keys."""
+    return (
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 960 540] /Contents 4 0 R "
+        b"/Resources << " + resources + b" >> " + extra + b" >>"
+    )
+
+
+def pdf_objects(
+    objects: Mapping[int, bytes],
+    *,
+    order: list[int] | None = None,
+    before: Mapping[int, bytes] | None = None,
+    after: Mapping[int, bytes] | None = None,
+) -> bytes:
+    """A PDF file made of ``objects`` (number: body) with a classic cross-reference table.
+    ``before`` and ``after`` put raw bytes around an object; ``order`` sets the order of the
+    objects in the file."""
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets: dict[int, int] = {}
+    for num in order or sorted(objects):
+        out += (before or {}).get(num, b"")
+        offsets[num] = len(out)
+        out += b"%d 0 obj\n" % num + objects[num] + b"\nendobj\n"
+        out += (after or {}).get(num, b"")
+    start = len(out)
+    top = max(objects) + 1
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % top
+    for num in range(1, top):
+        out += b"%010d 00000 n \n" % offsets[num] if num in offsets else b"0000000000 65535 f \n"
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (top, start)
+    return bytes(out)
+
+
+def flate_of_zeros(size: int) -> bytes:
+    """``size`` zero bytes, packed (a few kilobytes): made in pieces, so the test never
+    holds the unpacked bytes."""
+    packer = zlib.compressobj(9)
+    piece = b"\x00" * (1 << 20)
+    out = bytearray()
+    left = size
+    while left > 0:
+        out += packer.compress(piece[: min(left, len(piece))])
+        left -= len(piece)
+    return bytes(out + packer.flush())
+
+
 # ------------------------------------------------------------------------------ the corpus
 
 

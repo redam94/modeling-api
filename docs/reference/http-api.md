@@ -1579,6 +1579,14 @@ These rules apply to the routes:
 - **Export.** `create_model_report` accepts `Idempotency-Key` and `Prefer: wait=N` (a
   maximum of 60). It answers `200` when the export is ready or failed, and `202` while the
   export runs. Then poll `GET /v1/reports/{report_id}` until `state` is not `running`.
+- **Pictures.** `images` holds PNG pictures of interactive (Plotly) charts, one picture for
+  each chart. The platform draws the other charts. A report holds the first 24 charts of
+  the model version: the charts for business readers first, then the charts by id. The API
+  refuses a request with `422 SCHEMA_INVALID`, and the message names the chart, when a
+  picture is for one of these:
+    - an id that is not a chart of the model version
+    - a chart that the platform draws (a Vega-Lite chart)
+    - a chart that is not in the first 24 charts
 - **Reuse.** An identical request of the project returns the stored export (`reused` is
   `true`) and starts no run.
 - **Files.** `preview_report_template` and `download_report` answer with the bytes of the

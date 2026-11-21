@@ -23068,8 +23068,10 @@ export interface components {
         /**
          * ReportChartImage
          * @description A PNG picture of one chart of the model version, made by the caller (the web app
-         *     draws an interactive chart and attaches it). The platform never trusts the bytes: only
-         *     the sandboxed run decodes them.
+         *     draws an interactive chart and attaches it). ``plot_id`` must be an interactive (Plotly)
+         *     chart of the model version that is in the report: a picture for another id is refused
+         *     (``422``), not ignored. The platform never trusts the bytes: only the sandboxed run
+         *     decodes them.
          */
         ReportChartImage: {
             /** Plot Id */
@@ -23185,7 +23187,9 @@ export interface components {
          * ReportExportRequest
          * @description ``POST /v1/models/{model_id}/versions/{version}/reports``: export the report of a
          *     model version. ``images``: pictures of charts the platform cannot draw itself; a chart
-         *     without one becomes a note in the file.
+         *     without one becomes a note in the file. A report holds the first 24 charts (charts for
+         *     business readers first, then by id). A picture for a chart that is not one of them, for
+         *     a chart the platform draws itself, or for an unknown id is refused with ``422``.
          * @example {
          *       "format": "pptx",
          *       "template": {
@@ -26997,7 +27001,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "sha_mismatch" | "wrong_format" | "file_too_large" | "not_a_zip" | "too_many_files" | "expands_too_much" | "part_too_large" | "compression_ratio" | "compression_method" | "encrypted" | "zip64" | "duplicate_name" | "case_collision" | "path_unsafe" | "special_member" | "nested_archive" | "zip_structure" | "not_a_presentation" | "macro_enabled" | "macro_project" | "embedded_object" | "activex_control" | "custom_ui" | "audio_video" | "external_link" | "xml_too_large" | "xml_encoding" | "xml_doctype" | "xml_malformed" | "image_too_large" | "template_unreadable" | "template_unusable" | "not_a_pdf" | "pdf_structure" | "pdf_encrypted" | "pdf_active_content" | "pdf_embedded_file" | "pdf_form" | "pdf_page_count" | "pdf_page_size";
+            code: "sha_mismatch" | "wrong_format" | "file_too_large" | "not_a_zip" | "too_many_files" | "expands_too_much" | "part_too_large" | "compression_ratio" | "compression_method" | "encrypted" | "zip64" | "duplicate_name" | "case_collision" | "path_unsafe" | "special_member" | "nested_archive" | "zip_structure" | "not_a_presentation" | "macro_enabled" | "macro_project" | "embedded_object" | "activex_control" | "custom_ui" | "audio_video" | "external_link" | "missing_part" | "program_action" | "svg_active_content" | "xml_too_large" | "xml_encoding" | "xml_doctype" | "xml_malformed" | "too_many_elements" | "too_many_masters" | "too_many_layouts" | "too_many_placeholders" | "too_many_shapes" | "image_too_large" | "template_unreadable" | "template_unusable" | "not_a_pdf" | "pdf_structure" | "pdf_encrypted" | "pdf_active_content" | "pdf_embedded_file" | "pdf_external_content" | "pdf_part_too_large" | "pdf_form" | "pdf_page_count" | "pdf_page_size";
             /** Detail */
             detail?: string | null;
             /** Message */

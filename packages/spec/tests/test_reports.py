@@ -48,6 +48,7 @@ from mapi_spec.reports import (
     template_refusal,
     template_sample_output,
 )
+from pydantic import ValidationError
 
 pytestmark = pytest.mark.unit
 
@@ -287,6 +288,29 @@ def test_every_refusal_code_has_a_plain_sentence() -> None:
     assert "20 MB" in template_refusal("file_too_large", limits)
     assert "1,000" in template_refusal("too_many_files", limits)
     assert "5 MB" in template_refusal("file_too_large", TemplateLimits(max_bytes=5 * 1024**2))
+
+
+def test_the_limits_that_keep_the_check_quick_and_a_report_clean() -> None:
+    """The numbers are far over what a presentation or PDF program writes for a template
+    (PowerPoint's own template has 1 slide master, 11 layouts and at most 5 placeholders
+    on a layout), and each one is in the sentence that refuses a file over it."""
+    limits = TemplateLimits()
+    assert (limits.max_slide_masters, limits.max_slide_layouts) == (20, 200)
+    assert (limits.max_layout_placeholders, limits.max_layout_shapes) == (100, 500)
+    assert limits.max_xml_elements == 2_000_000
+    assert (limits.max_pdf_stream, limits.max_pdf_unpacked) == (64 * 1024**2, 256 * 1024**2)
+    assert "more than 20 slide masters" in template_refusal("too_many_masters")
+    assert "more than 200 slide layouts" in template_refusal("too_many_layouts")
+    assert "more than 100 placeholders" in template_refusal("too_many_placeholders")
+    assert "more than 500 shapes" in template_refusal("too_many_shapes")
+    assert "more than 2,000,000 elements" in template_refusal("too_many_elements")
+    words = template_refusal("pdf_part_too_large")
+    assert "larger than 64 MB" in words and "a maximum of 256 MB" in words
+    small = TemplateLimits(max_layout_placeholders=7, max_pdf_stream=3 * 1024**2)
+    assert "more than 7 placeholders" in template_refusal("too_many_placeholders", small)
+    assert "larger than 3 MB" in template_refusal("pdf_part_too_large", small)
+    with pytest.raises(ValidationError):
+        TemplateLimits(max_layout_placeholders=0)
 
 
 def test_every_chart_omit_reason_has_a_plain_sentence() -> None:

@@ -13,6 +13,8 @@
  *   returns the stored export (`reused`); a template that is not ready answers 409;
  * - a chart the platform cannot draw (a Plotly chart without an attached picture) is a note
  *   with its reason, never left out;
+ * - a picture is for a Plotly chart that is in the report (the first 24 charts, in the order
+ *   of `reportCharts`): a picture for any other id answers 422 with the id, as the server does;
  * - the two file routes answer with a small file and `Content-Disposition`.
  *
  * Fixtures (project `acme/growth`): "Brand deck" (PowerPoint, ready, one layout found by its
@@ -24,6 +26,7 @@ import { http, HttpResponse, type HttpHandler } from "msw";
 import { atLeast } from "@/api/access";
 import type { PlotListItem, Problem, ProjectRole } from "@/api/types";
 import { env } from "@/env";
+import { reportCharts } from "@/features/reports/chart-images";
 import {
   FORMAT_MIME,
   MAX_REPORT_ATTACHED_BYTES,
@@ -380,13 +383,25 @@ export function createReportHandlers(state: ReportsState, deps: ReportsDeps): Ht
       if (images.reduce((n, i) => n + Math.floor((i.png_base64.length * 3) / 4), 0) > MAX_REPORT_ATTACHED_BYTES) {
         return problem(422, "SCHEMA_INVALID", "Invalid request", "the attached pictures are too large");
       }
+      const plots = deps.plots(modelId, version);
+      const inReport = reportCharts(plots);
+      for (const image of images) {
+        const plot = plots.find((p) => p.id === image.plot_id);
+        const why = !plot
+          ? `"${image.plot_id}" is not a chart of this model version.`
+          : plot.kind === "vega-lite"
+            ? `The platform draws the chart "${image.plot_id}" itself. Attach pictures only for interactive charts.`
+            : !inReport.includes(plot)
+              ? `A report holds only the first ${MAX_REPORT_CHARTS} charts of the model version, and "${image.plot_id}" is not one of them.`
+              : null;
+        if (why) return problem(422, "SCHEMA_INVALID", "Invalid request", `The picture for "${image.plot_id}" cannot be used. ${why}`);
+      }
       const key = JSON.stringify([c.key, modelId, version, body.format, template, images.map((i) => [i.plot_id, i.png_base64.length])]);
       const stored = [...state.exports.values()].find((x) => x.key === key && x.r.state !== "failed");
       if (stored) return HttpResponse.json({ ...stored.r, reused: true }, { status: stored.r.state === "running" ? 202 : 200 });
 
       const attached = new Set(images.map((i) => i.plot_id));
-      const plots = deps.plots(modelId, version);
-      const charts = plots.slice(0, MAX_REPORT_CHARTS).map((p) => {
+      const charts = inReport.map((p) => {
         const drawn = p.kind === "vega-lite" || attached.has(p.id);
         return drawn ? { id: p.id, title: p.title, drawn: true } : { id: p.id, title: p.title, drawn: false, reason: "no_image" as const, message: NO_IMAGE };
       });

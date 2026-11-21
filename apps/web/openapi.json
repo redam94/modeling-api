@@ -34200,7 +34200,7 @@
       },
       "ReportChartImage": {
         "additionalProperties": false,
-        "description": "A PNG picture of one chart of the model version, made by the caller (the web app\ndraws an interactive chart and attaches it). The platform never trusts the bytes: only\nthe sandboxed run decodes them.",
+        "description": "A PNG picture of one chart of the model version, made by the caller (the web app\ndraws an interactive chart and attaches it). ``plot_id`` must be an interactive (Plotly)\nchart of the model version that is in the report: a picture for another id is refused\n(``422``), not ignored. The platform never trusts the bytes: only the sandboxed run\ndecodes them.",
         "properties": {
           "plot_id": {
             "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
@@ -34472,7 +34472,7 @@
       },
       "ReportExportRequest": {
         "additionalProperties": false,
-        "description": "``POST /v1/models/{model_id}/versions/{version}/reports``: export the report of a\nmodel version. ``images``: pictures of charts the platform cannot draw itself; a chart\nwithout one becomes a note in the file.",
+        "description": "``POST /v1/models/{model_id}/versions/{version}/reports``: export the report of a\nmodel version. ``images``: pictures of charts the platform cannot draw itself; a chart\nwithout one becomes a note in the file. A report holds the first 24 charts (charts for\nbusiness readers first, then by id). A picture for a chart that is not one of them, for\na chart the platform draws itself, or for an unknown id is refused with ``422``.",
         "examples": [
           {
             "format": "pptx",
@@ -42518,10 +42518,18 @@
               "custom_ui",
               "audio_video",
               "external_link",
+              "missing_part",
+              "program_action",
+              "svg_active_content",
               "xml_too_large",
               "xml_encoding",
               "xml_doctype",
               "xml_malformed",
+              "too_many_elements",
+              "too_many_masters",
+              "too_many_layouts",
+              "too_many_placeholders",
+              "too_many_shapes",
               "image_too_large",
               "template_unreadable",
               "template_unusable",
@@ -42530,6 +42538,8 @@
               "pdf_encrypted",
               "pdf_active_content",
               "pdf_embedded_file",
+              "pdf_external_content",
+              "pdf_part_too_large",
               "pdf_form",
               "pdf_page_count",
               "pdf_page_size"

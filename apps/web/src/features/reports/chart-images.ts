@@ -9,8 +9,9 @@
  *
  * Rules:
  * - one picture for each Plotly chart that the report holds (the server takes the first
- *   `MAX_REPORT_CHARTS` plots in its own order, and ignores a picture of any other chart), each
- *   id once, and only an id the request accepts;
+ *   `MAX_REPORT_CHARTS` plots in its own order, and refuses a request with a picture of any
+ *   other chart: `reportCharts` must pick the same charts as `build_report_job`), each id
+ *   once, and only an id the request accepts;
  * - a picture larger than `MAX_REPORT_PICTURE_BYTES` (6 MiB) is not attached;
  * - when the next picture would pass `MAX_REPORT_ATTACHED_BYTES` (6 MiB for one request), no
  *   more pictures are made;

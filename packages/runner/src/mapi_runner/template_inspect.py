@@ -25,26 +25,43 @@ A PowerPoint file (``pptx``) is a ZIP archive of XML parts. Checked here, by
   and by the first bytes of every part), ``activex_control``, ``custom_ui``, ``audio_video``;
 * its relationships: ``external_link`` for every target outside the file except a hyperlink
   to an ``http`` or ``https`` address (a link a reader may click; nothing follows it), and
-  ``path_unsafe`` for a target that leaves the package;
-* its XML parts (a part is XML by its name, by its content type, or when it starts as an
-  XML document: a document library goes by the content type, not by the name):
-  ``xml_too_large``, ``xml_encoding`` (UTF-8 only: a byte order mark of
-  another encoding, a declared encoding that is not UTF-8, or bytes that are not UTF-8),
-  ``xml_doctype`` (the bytes ``<!DOCTYPE`` or ``<!ENTITY`` anywhere) and ``xml_malformed``
-  (the content types and the relationships, which are parsed here; the other parts are
-  parsed only in stage 2).
+  also for such a hyperlink that anything but a link element uses (a picture that is loaded
+  through it) and for a style sheet instruction; ``path_unsafe`` for a target that leaves
+  the package; ``missing_part`` for a target that is not in the file and for a picture that
+  names no relationship; ``program_action`` for a link that starts a program or a macro;
+* its XML parts (a part is XML by its name, by any entry of the content types, or when it
+  starts with ``<``: a document library goes by the content type, not by the name):
+  ``xml_too_large``, ``xml_encoding`` (UTF-8 only: a byte order mark of another encoding, a
+  declared encoding that is not UTF-8, or bytes that are not UTF-8), ``xml_doctype`` (the
+  bytes ``<!DOCTYPE`` or ``<!ENTITY`` anywhere) and ``xml_malformed``. Every XML part is
+  read once by the expat parser, element by element with no tree in memory, which also
+  refuses a document type and an encoding that the byte rules did not see;
+* what that reading counts: ``too_many_elements`` (all parts together, so the reading
+  itself stays quick), ``too_many_masters``, ``too_many_layouts``,
+  ``too_many_placeholders`` and ``too_many_shapes`` (a part is a slide layout or a slide
+  master by its root element, whatever its name and content type are). python-pptx copies
+  the placeholders of a layout to each new slide and reads the whole slide again for each
+  one, so a layout with thousands of placeholders costs minutes;
+* its SVG pictures (a part whose root element is ``svg``): ``svg_active_content`` for a
+  script, a foreign object, an event attribute, or a reference that is not to the picture
+  itself or to an embedded PNG, JPEG or GIF picture.
 
 A PDF file is checked as bytes: ``not_a_pdf``, ``pdf_structure`` (no end marker, a
 cross-reference offset that points nowhere, an object stream this module cannot read),
 ``pdf_encrypted``, ``pdf_active_content`` (``/JavaScript``, ``/JS``, ``/OpenAction``, ``/AA``,
 ``/Launch``, ``/GoToR``, ``/SubmitForm``), ``pdf_embedded_file`` (``/EmbeddedFiles``,
-``/RichMedia``), ``pdf_form`` (``/XFA``), ``pdf_page_count`` and ``pdf_page_size``. Names
+``/EmbeddedFile``, ``/Filespec``, ``/RichMedia``), ``pdf_external_content`` (``/FFilter``,
+``/FDecodeParms``), ``pdf_form`` (``/XFA``), ``pdf_page_count`` and ``pdf_page_size``. Names
 are compared after their ``#xx`` escapes are decoded, in every part of the file that holds
 objects: the bytes outside stream data, and the unpacked content of every object stream
 (found by its ``/First`` key, which a reader needs to use it, not only by its ``/Type``).
 The data of other streams (pictures, fonts, page drawings) is skipped: random picture bytes
-often spell a short name. Stage 2 repeats the name checks on the objects pypdf reads, counts
-the pages exactly, and writes a copy that holds the page drawings only.
+often spell a short name. Stream data that holds the start of an object (``1 0 obj``) is
+read all the same: a comment or a string that looks like the start of a stream cannot hide
+objects. This scan is a first filter, not the authority: a reader finds objects by their
+offsets, and keys such as ``/EF`` or ``/F`` mean a file only in some dictionaries. Stage 2
+repeats the checks on the objects pypdf reads, counts the pages exactly, and writes a copy
+that holds the page drawings only, which it then reads again object by object.
 """
 
 from __future__ import annotations
@@ -61,7 +78,9 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+from urllib.parse import unquote
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 from mapi_spec.reports import (
     ReportFormat,
@@ -417,7 +436,8 @@ def _check_xml(raw: bytes) -> TemplateCheck | None:
     if raw.startswith(_BAD_BOMS) or b"\x00" in raw[:1024]:
         return "xml_encoding"
     body = raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw
-    declared = _XML_DECLARED.match(body[:512])
+    # the whole declaration, however long it is (its end is the first "?>")
+    declared = _XML_DECLARED.match(body[: body.find(b"?>") + 2])
     if declared is not None and declared.group(1).lower() not in (b"utf-8", b"utf8"):
         return "xml_encoding"
     try:
@@ -440,6 +460,155 @@ def _parse(raw: bytes) -> ElementTree.Element | None:
 
 def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
+
+
+_RELATIONSHIP_ATTRIBUTE: Final = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships ",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships ",
+)
+_SHAPES: Final = frozenset({"sp", "pic", "graphicFrame", "grpSp", "cxnSp", "contentPart"})
+_LAYOUT_ROOTS: Final = frozenset({"sldLayout", "sldMaster"})
+_LINK_ELEMENTS: Final = frozenset({"hlinkClick", "hlinkHover", "hlinkMouseOver"})
+_PICTURE_ATTRIBUTES: Final = frozenset({"embed", "link"})
+_PROGRAM_ACTIONS: Final = ("ppaction://program", "ppaction://macro")
+_SVG_ELEMENTS: Final = frozenset({"script", "foreignObject", "handler", "listener"})
+_SVG_EMBEDDED: Final = (
+    "data:image/png;base64,", "data:image/jpeg;base64,", "data:image/gif;base64,"
+)  # fmt: skip
+_SVG_STYLE_MAX: Final = 1 << 20
+# in text with its white space removed: a url() that is not a reference to the picture
+# itself, an imported style sheet, a script address, and a CSS escape (which can spell them)
+_SVG_OUTSIDE: Final = re.compile(r"""url\((?!["']?#)|@import|javascript:|expression\(|\\""")
+
+
+class _Stop(Exception):
+    """Raised inside the parser to end the reading of a part."""
+
+
+@dataclass(slots=True)
+class _PartScan:
+    """What one reading of an XML part found."""
+
+    root: str = ""
+    elements: int = 0
+    shapes: int = 0
+    placeholders: int = 0
+    problem: TemplateCheck | None = None
+    detail: str | None = None
+
+
+def _svg_problem(local: str, attrs: list[str]) -> str | None:
+    """Why an element of an SVG picture can run code or get content from outside."""
+    if local in _SVG_ELEMENTS:
+        return f"a {local} element"
+    for i in range(0, len(attrs), 2):
+        key = attrs[i].rpartition(" ")[2].lower()
+        value = "".join(attrs[i + 1].split()).lower()
+        if key.startswith("on") or key == "base":
+            return f"the attribute {key[:40]}"
+        if key in ("href", "src") and not value.startswith(("#", *_SVG_EMBEDDED)):
+            return "a reference to content outside the picture"
+        if _SVG_OUTSIDE.search(value):
+            return f"the attribute {key[:40]}"
+    return None
+
+
+def _scan_xml(raw: bytes, budget: int, rels: dict[str, bool] | None) -> _PartScan:
+    """Read the XML part ``raw`` once, element by element (no tree is built).
+
+    ``budget`` is the number of elements the part may have. ``rels`` are the relationships
+    of the part: id to "is a link to an address outside the file" (``None``: the part is
+    itself a relationships part or the list of content types, which name no relationship).
+    The first problem ends the reading."""
+    found = _PartScan()
+    known = rels if rels is not None else {}
+    parser = expat.ParserCreate(namespace_separator=" ")
+    parser.ordered_attributes = True
+    parser.buffer_text = True
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    svg = False
+    style: list[str] | None = None  # the text of the style element being read
+    style_size = 0
+
+    def stop(code: TemplateCheck, detail: str | None = None) -> None:
+        found.problem, found.detail = code, detail
+        raise _Stop
+
+    def text(data: str) -> None:
+        nonlocal style_size
+        if style is not None:
+            style.append(data)
+            style_size += len(data)
+            if style_size > _SVG_STYLE_MAX:  # never judged in part
+                stop("svg_active_content", "a style that is too long to read")
+
+    def end(name: str) -> None:
+        nonlocal style
+        if style is not None and name.rpartition(" ")[2] == "style":
+            if _SVG_OUTSIDE.search("".join("".join(style).split()).lower()):
+                stop("svg_active_content", "a style that gets content from outside the picture")
+            style = None
+
+    def start(name: str, attrs: list[str]) -> None:
+        nonlocal svg, style
+        found.elements += 1
+        if found.elements > budget:
+            stop("too_many_elements")
+        local = name.rpartition(" ")[2]
+        if found.elements == 1:
+            found.root = local
+            if local == "svg":
+                svg = True
+                parser.CharacterDataHandler = text
+                parser.EndElementHandler = end
+        if local in _SHAPES:
+            found.shapes += 1
+        elif local == "ph":
+            found.placeholders += 1
+        if svg:
+            if local == "style":
+                style = []
+            why = _svg_problem(local, attrs)
+            if why is not None:
+                stop("svg_active_content", why)
+        for i in range(0, len(attrs), 2):
+            key = attrs[i]
+            if key.startswith(_RELATIONSHIP_ATTRIBUTE):
+                value, attribute = attrs[i + 1], key.rpartition(" ")[2]
+                if rels is None or not value:
+                    continue
+                outside = known.get(value)
+                if outside is None:
+                    if attribute in _PICTURE_ATTRIBUTES:
+                        stop("missing_part", f"{local} names the relationship {value[:60]}")
+                elif outside and not (local in _LINK_ELEMENTS and attribute == "id"):
+                    stop("external_link", f"{local} loads the link {value[:60]}")
+            elif key == "action" and local in _LINK_ELEMENTS:
+                if attrs[i + 1].strip().lower().startswith(_PROGRAM_ACTIONS):
+                    stop("program_action", attrs[i + 1][:60])
+
+    def declaration(_version: str, encoding: str | None, _standalone: int) -> None:
+        if encoding is not None and encoding.lower() not in ("utf-8", "utf8"):
+            stop("xml_encoding")
+
+    def doctype(*_args: object) -> None:
+        stop("xml_doctype")
+
+    def instruction(target: str, _data: str) -> None:
+        if target.lower() == "xml-stylesheet":
+            stop("external_link", "a style sheet instruction")
+
+    parser.StartElementHandler = start
+    parser.XmlDeclHandler = declaration
+    parser.StartDoctypeDeclHandler = doctype
+    parser.ProcessingInstructionHandler = instruction
+    try:
+        parser.Parse(raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw, True)
+    except _Stop:
+        pass
+    except (expat.ExpatError, ValueError, LookupError, RecursionError):
+        found.problem = "xml_malformed"
+    return found
 
 
 # ================================================================================ contents
@@ -505,18 +674,25 @@ def _resolve(base: list[str], target: str) -> list[str] | None:
     return parts
 
 
-def _check_rels(name: str, root: ElementTree.Element, problems: _Problems) -> str | None:
+def _check_rels(
+    name: str, root: ElementTree.Element, present: frozenset[str], problems: _Problems
+) -> tuple[str | None, dict[str, bool]]:
     """Every relationship of one ``.rels`` part. Returns the target of the package's main
-    document when ``name`` is the root relationships part."""
+    document when ``name`` is the root relationships part, and each relationship id with
+    "is a link to an address outside the file". ``present``: the names of the parts, in
+    small letters."""
     folder = name.split("/")[:-2]  # <folder>/_rels/<part>.rels
     main: str | None = None
+    ids: dict[str, bool] = {}
     for el in root.iter():
         if _local(el.tag) != "Relationship":
             continue
         kind = el.get("Type", "").rstrip("/").rsplit("/", 1)[-1].lower()
         target = el.get("Target", "")
         shown = f"{kind}: {target[:120]}"
-        if el.get("TargetMode", "").strip().lower() == "external":
+        external = el.get("TargetMode", "").strip().lower() == "external"
+        ids[el.get("Id", "")] = external
+        if external:
             if not (kind == "hyperlink" and target.lower().startswith(("http://", "https://"))):
                 problems.add("external_link", name, shown)
             continue
@@ -528,28 +704,46 @@ def _check_rels(name: str, root: ElementTree.Element, problems: _Problems) -> st
         resolved = _resolve(folder, target)
         if resolved is None:
             problems.add("path_unsafe", name, shown)
+            continue
+        path = "/".join(resolved)
+        # a part name has no case, and a target may write a character as %xx
+        if path.lower() not in present and unquote(path).lower() not in present:
+            problems.add("missing_part", name, shown)
         elif name == _ROOT_RELS and kind == "officedocument":
-            main = "/".join(resolved)
-    return main
+            main = path
+    return main, ids
 
 
 class _Types:
     """The content type of each part, as ``[Content_Types].xml`` gives it (part names and
     extensions without case, the last entry for a name wins: as the document libraries read
-    it)."""
+    it). A document library reads only the entries of the content types namespace, and
+    this class reads the entries of every namespace: :meth:`every` gives all the types any
+    entry states for a part, so no reading of the list can hide what a part is."""
 
     def __init__(self, root: ElementTree.Element | None) -> None:
         self.defaults: dict[str, str] = {}
         self.overrides: dict[str, str] = {}
+        self._all: dict[str, set[str]] = {}
         for el in root if root is not None else ():
             tag = _local(el.tag)
+            kind = el.get("ContentType", "")
             if tag == "Default":
-                self.defaults["." + el.get("Extension", "").lower()] = el.get("ContentType", "")
+                key = "." + el.get("Extension", "").lower()
+                self.defaults[key] = kind
             elif tag == "Override":
-                self.overrides[el.get("PartName", "").lower()] = el.get("ContentType", "")
+                key = el.get("PartName", "").lower()
+                self.overrides[key] = kind
+            else:
+                continue
+            self._all.setdefault(key, set()).add(kind)
 
     def of(self, name: str) -> str:
         return self.overrides.get("/" + name.lower()) or self.defaults.get(_suffix(name), "")
+
+    def every(self, name: str) -> set[str]:
+        """Each content type that an entry states for ``name``."""
+        return self._all.get("/" + name.lower(), set()) | self._all.get(_suffix(name), set())
 
 
 def _check_types(types: _Types, names: list[str], main: str | None, problems: _Problems) -> None:
@@ -559,14 +753,15 @@ def _check_types(types: _Types, names: list[str], main: str | None, problems: _P
         problems.add("not_a_presentation", detail="the file names no main document")
     else:
         main_type = types.of(main)
-        if "macroenabled" in main_type.lower():
+        if any("macroenabled" in kind.lower() for kind in types.every(main)):
             problems.add("macro_enabled", present[main.lower()])
         elif main_type != PRESENTATION_CONTENT_TYPE:
             problems.add("not_a_presentation", present[main.lower()], main_type[:120])
     for name in names:
-        problem = _content_type_problem(types.of(name))
-        if problem is not None:
-            problems.add(problem, name)
+        for kind in sorted(types.every(name)):
+            problem = _content_type_problem(kind)
+            if problem is not None:
+                problems.add(problem, name)
 
 
 def _read_xml(
@@ -595,7 +790,8 @@ def _is_xml_type(content_type: str) -> bool:
 
 
 def _starts_as_xml(head: bytes) -> bool:
-    return head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<?xml")
+    # any markup, with or without an XML declaration (no picture or font format starts so)
+    return head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<")
 
 
 def _inspect_pptx(data: bytes, limits: TemplateLimits, problems: _Problems) -> tuple[int, int]:
@@ -624,6 +820,8 @@ def _inspect_pptx(data: bytes, limits: TemplateLimits, problems: _Problems) -> t
         if problems.has(_STOP_READING):
             return members, total
         names = [info.orig_filename for info in files]
+        present = frozenset(name.lower() for name in names)
+        scan = _Scan(zf, limits, problems)
         # the list of content types first: it says which parts a document library parses as
         # XML, whatever their names are
         listed = next((i for i in files if i.orig_filename == _CONTENT_TYPES), None)
@@ -631,22 +829,33 @@ def _inspect_pptx(data: bytes, limits: TemplateLimits, problems: _Problems) -> t
         if listed is None:
             problems.add("not_a_presentation", detail="the file has no list of content types")
         else:
-            raw = _read_xml(zf, listed, limits, problems)
-            root = _parse(raw) if raw is not None else None
-            if raw is not None and root is None:
-                problems.add("xml_malformed", _CONTENT_TYPES)
+            root = scan.tree(listed)
             types = _Types(root) if root is not None else None
         known = types if types is not None else _Types(None)
+        # then the relationships: the reading of a part needs to know what each id names
         main: str | None = None
+        rels: dict[str, dict[str, bool]] = {}
         for info in files:
             name = info.orig_filename
-            if name == _CONTENT_TYPES:
+            if not name.lower().endswith(".rels"):
                 continue
+            root = scan.tree(info)
+            if root is None:
+                continue
+            found, ids = _check_rels(name, root, present, problems)
+            main = found if found is not None else main
+            folder, _, base = name.rpartition("/")
+            rels["/".join([*folder.split("/")[:-1], base[: -len(".rels")]])] = ids
+        for info in files:
+            name = info.orig_filename
             lower = name.lower()
-            by_name = _name_problem(lower)
-            if by_name is not None:
-                problems.add(by_name, name)
-            is_xml = lower.endswith(_XML_SUFFIXES) or _is_xml_type(known.of(name))
+            if name != _CONTENT_TYPES:
+                by_name = _name_problem(lower)
+                if by_name is not None:
+                    problems.add(by_name, name)
+            if name == _CONTENT_TYPES or lower.endswith(".rels"):
+                continue
+            is_xml = lower.endswith(_XML_SUFFIXES) or any(map(_is_xml_type, known.every(name)))
             if not is_xml:
                 head, ok = _read_member(zf, info, keep=False)
                 if not ok:
@@ -657,18 +866,73 @@ def _inspect_pptx(data: bytes, limits: TemplateLimits, problems: _Problems) -> t
                     problems.add("nested_archive", name)
                 if not ok or not _starts_as_xml(head):
                     continue
-            raw = _read_xml(zf, info, limits, problems)
-            if raw is None or not lower.endswith(".rels"):
-                continue
-            root = _parse(raw)
-            if root is None:
-                problems.add("xml_malformed", name)
-                continue
-            found = _check_rels(name, root, problems)
-            main = found if found is not None else main
+            scan.part(info, rels.get(name, {}))
+        if scan.layouts > limits.max_slide_layouts:
+            problems.add("too_many_layouts", detail=f"{scan.layouts:,} slide layouts")
+        if scan.masters > limits.max_slide_masters:
+            problems.add("too_many_masters", detail=f"{scan.masters:,} slide masters")
         if types is not None:
             _check_types(types, names, main, problems)
         return members, total
+
+
+class _Scan:
+    """The reading of the XML parts of one package: the elements of all parts are counted
+    together, and the reading stops when the limit is passed."""
+
+    def __init__(self, zf: zipfile.ZipFile, limits: TemplateLimits, problems: _Problems) -> None:
+        self._zf, self._limits, self._problems = zf, limits, problems
+        self._left = limits.max_xml_elements
+        self.layouts = 0
+        self.masters = 0
+
+    def _read(self, info: zipfile.ZipInfo, rels: dict[str, bool] | None) -> bytes | None:
+        """The bytes of the part when its reading found no problem."""
+        name = info.orig_filename
+        raw = _read_xml(self._zf, info, self._limits, self._problems)
+        if raw is None or self._left < 0:
+            return None  # refused, or the limit of elements is passed already
+        found = _scan_xml(raw, self._left, rels)
+        self._left -= found.elements
+        if found.problem == "too_many_elements":
+            self._left = -1
+            self._problems.add(
+                "too_many_elements", detail=f"more than {self._limits.max_xml_elements:,}"
+            )
+            return None
+        if found.problem is not None:
+            self._problems.add(found.problem, name, found.detail)
+            return None
+        if found.root in _LAYOUT_ROOTS:
+            self._count(name, found)
+        return raw
+
+    def _count(self, name: str, found: _PartScan) -> None:
+        if found.root == "sldLayout":
+            self.layouts += 1
+        else:
+            self.masters += 1
+        if found.placeholders > self._limits.max_layout_placeholders:
+            self._problems.add(
+                "too_many_placeholders", name, f"{found.placeholders:,} placeholders"
+            )
+        if found.shapes > self._limits.max_layout_shapes:
+            self._problems.add("too_many_shapes", name, f"{found.shapes:,} shapes")
+
+    def part(self, info: zipfile.ZipInfo, rels: dict[str, bool]) -> None:
+        """Read a part that a document library parses as XML."""
+        self._read(info, rels)
+
+    def tree(self, info: zipfile.ZipInfo) -> ElementTree.Element | None:
+        """The root element of the list of content types or of a relationships part (small
+        parts that this module needs as a tree), read first like every part."""
+        raw = self._read(info, None)
+        if raw is None:
+            return None
+        root = _parse(raw)
+        if root is None:
+            self._problems.add("xml_malformed", info.orig_filename)
+        return root
 
 
 # ===================================================================================== PDF
@@ -682,7 +946,10 @@ _NAME_END: Final = rb"(?![^\x00\t\n\x0c\r ()<>\[\]{}/%])"
 _PDF_ACTIVE: Final = re.compile(
     rb"/(?:JavaScript|JS|OpenAction|AA|Launch|GoToR|SubmitForm)" + _NAME_END
 )
-_PDF_EMBEDDED: Final = re.compile(rb"/(?:EmbeddedFiles|RichMedia)" + _NAME_END)
+_PDF_EMBEDDED: Final = re.compile(
+    rb"/(?:EmbeddedFiles|EmbeddedFile|Filespec|RichMedia)" + _NAME_END
+)
+_PDF_EXTERNAL: Final = re.compile(rb"/(?:FFilter|FDecodeParms)" + _NAME_END)
 _PDF_FORM: Final = re.compile(rb"/XFA" + _NAME_END)
 _PDF_ENCRYPT: Final = re.compile(rb"/Encrypt" + _NAME_END)
 _PDF_PAGE: Final = re.compile(rb"/Type\s*/Page" + _NAME_END)
@@ -698,6 +965,7 @@ _PDF_FILTER: Final = re.compile(rb"/(?:Filter|DecodeParms|DP)" + _NAME_END)
 _PDF_HEX: Final = re.compile(rb"#([0-9A-Fa-f]{2})")
 _PDF_START: Final = re.compile(rb"startxref\s+(\d{1,12})\s+%%EOF")
 _PDF_OBJECT_AT: Final = re.compile(rb"\s*(?:xref|\d+\s+\d+\s+obj)")
+_PDF_OBJECT_HEAD: Final = re.compile(rb"\d+\s+\d+\s+obj\b")
 
 
 def _plain_names(region: bytes) -> bytes:
@@ -742,6 +1010,10 @@ def _pdf_regions(data: bytes, problems: _Problems) -> list[bytes]:
                 problems.add("pdf_structure", detail="an object stream is too large")
                 body = b""
             regions.append(body)
+        elif _PDF_OBJECT_HEAD.search(data, m.end(), end):
+            # the start of an object inside "stream data": a reader that follows the
+            # offsets reads objects there, so this scan reads them too
+            regions.append(data[m.end() : end])
         pos = end
     regions.append(data[pos:])
     return regions
@@ -773,6 +1045,9 @@ def _inspect_pdf(data: bytes, limits: TemplateLimits, problems: _Problems) -> in
         found = _PDF_EMBEDDED.search(region)
         if found:
             problems.add("pdf_embedded_file", detail=found.group(0).decode("latin-1"))
+        found = _PDF_EXTERNAL.search(region)
+        if found:
+            problems.add("pdf_external_content", detail=found.group(0).decode("latin-1"))
         if _PDF_FORM.search(region):
             problems.add("pdf_form")
         pages += len(_PDF_PAGE.findall(region))

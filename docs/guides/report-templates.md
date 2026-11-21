@@ -326,10 +326,18 @@ shows, with the standard limits.
 | `custom_ui` | The file changes the PowerPoint ribbon. Remove the add-in parts. Then upload the file again. |
 | `audio_video` | The file contains sound or video. Remove the sound and the video. A report template contains only pictures and text. |
 | `external_link` | The file gets a picture or other content from a location outside the file. Embed the picture in the file. Do not link to it. Then upload the file again. |
+| `missing_part` | The file refers to a part that it does not contain, for example a picture. Save the file again from PowerPoint, Keynote or Google Slides. |
+| `program_action` | A shape in the file starts a program or a macro when a person clicks it. Remove the action from the shape. Then upload the file again. |
+| `svg_active_content` | An SVG picture in the file contains a script, or it gets content from a location outside the file. Replace it with a PNG picture. Then upload the file again. |
 | `xml_too_large` | A text part of the file is larger than 8 MB. Remove the slides and layouts that the template does not need. |
 | `xml_encoding` | A part of the file is not UTF-8 text. Save the file again from PowerPoint, Keynote or Google Slides. |
 | `xml_doctype` | A part of the file contains a document type or an entity declaration. Presentation programs do not write these. Save the file again from PowerPoint, Keynote or Google Slides. |
 | `xml_malformed` | A part of the file is not correct XML. Save the file again from PowerPoint, Keynote or Google Slides. |
+| `too_many_elements` | The text parts of the file have more than 2,000,000 elements together. Remove the slides and layouts that the template does not need. |
+| `too_many_masters` | The file has more than 20 slide masters. Delete the slide masters that the template does not need. Then upload the file again. |
+| `too_many_layouts` | The file has more than 200 slide layouts. Delete the slide layouts that the template does not need. Then upload the file again. |
+| `too_many_placeholders` | A slide layout or a slide master has more than 100 placeholders. Delete the placeholders that it does not need. Then upload the file again. |
+| `too_many_shapes` | A slide layout or a slide master has more than 500 shapes. Delete shapes from it, or replace a group of shapes with one picture. Then upload the file again. |
 | `image_too_large` | A picture in the file has more than 40 million pixels. Make the picture smaller. A slide background needs only 1920 by 1080 pixels. |
 | `template_unreadable` | The platform cannot open the file. Open the file in the program that made it. Save it again. Then upload the file again. |
 | `template_unusable` | The platform cannot make a sample report with this file. Start from one of the sample templates in the guide. |
@@ -338,6 +346,8 @@ shows, with the standard limits.
 | `pdf_encrypted` | The PDF file has a password or restrictions. Export it again without protection. |
 | `pdf_active_content` | The PDF file contains a script or an action that starts when the file opens. Export it again as a PDF file without scripts or actions. |
 | `pdf_embedded_file` | The PDF file contains attached files or media. Export it again as a PDF file without attachments. |
+| `pdf_external_content` | The PDF file gets content from a location outside the file. Export it again with all pictures and pages inside the file. |
+| `pdf_part_too_large` | A picture or a drawing in the PDF file is larger than 64 MB when a program opens it, or the platform cannot measure it. All pictures and drawings together can have a maximum of 256 MB. Make the pictures smaller. Then export the file again. |
 | `pdf_form` | The PDF file contains a form. Export it again as a PDF file without form fields. |
 | `pdf_page_count` | The PDF file must have between 1 and 10 pages. Use 1 page as the background of all pages. Use 2 pages for a cover and a content page. Use 3 pages to add a closing page. |
 | `pdf_page_size` | The pages of the PDF file do not all have the same size, or the size of a page is not permitted. A page must be between 1 inch and 200 inches on each side. Make all pages the same size. Then export the file again. |
@@ -352,6 +362,14 @@ shows, with the standard limits.
 | Exports for each user in 24 hours | 30 exports |
 | Time that the platform keeps an exported file | 30 days |
 | Charts in a report | 24 charts, one on each page |
+| Slide masters in a PowerPoint template | 20 slide masters |
+| Slide layouts in a PowerPoint template | 200 slide layouts |
+| Placeholders on one slide layout or slide master | 100 placeholders |
+| Shapes on one slide layout or slide master | 500 shapes (a placeholder is a shape) |
+| Elements in all text parts of a PowerPoint template | 2,000,000 elements |
+| Pixels in one picture of a template | 40 million pixels |
+| One picture or drawing of a PDF template, when a program opens it | 64 MiB |
+| All pictures and drawings of a PDF template, when a program opens them | 256 MiB |
 
 These are the standard limits. The operator of the platform can change the size of a file,
 the number of templates, the number of exports and the number of days.

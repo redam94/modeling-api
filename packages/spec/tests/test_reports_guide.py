@@ -79,6 +79,14 @@ def test_the_guide_gives_the_limits_of_the_contract() -> None:
         f"{REPORT_EXPORT_TTL_DAYS} days",
         f"{MAX_REPORT_CHARTS} charts",
         f"{limits.max_pdf_pages} pages",
+        f"{limits.max_slide_masters} slide masters",
+        f"{limits.max_slide_layouts} slide layouts",
+        f"{limits.max_layout_placeholders} placeholders",
+        f"{limits.max_layout_shapes} shapes",
+        f"{limits.max_xml_elements:,} elements",
+        f"{limits.max_image_pixels // 1_000_000} million pixels",
+        f"{limits.max_pdf_stream // _MIB} MiB",
+        f"{limits.max_pdf_unpacked // _MIB} MiB",
     ):
         assert phrase in text, phrase
 

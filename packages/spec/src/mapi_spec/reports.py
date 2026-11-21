@@ -173,8 +173,25 @@ class TemplateLimits(StrictModel):
     max_members: int = Field(1000, ge=1)
     max_ratio: int = Field(100, ge=1, description="Unpacked size over packed size")
     max_xml_part: int = Field(8 * _MIB, ge=1, description="One XML part")
+    max_xml_elements: int = Field(
+        2_000_000, ge=1, description="The elements of all XML parts together"
+    )
+    max_slide_masters: int = Field(20, ge=1)
+    max_slide_layouts: int = Field(200, ge=1)
+    max_layout_placeholders: int = Field(
+        100, ge=1, description="The placeholders of one slide layout or slide master"
+    )
+    max_layout_shapes: int = Field(
+        500, ge=1, description="The shapes of one slide layout or slide master"
+    )
     max_image_pixels: int = Field(40_000_000, ge=1, description="One picture")
     max_pdf_pages: int = Field(10, ge=1, le=100)
+    max_pdf_stream: int = Field(
+        64 * _MIB, ge=1, description="One picture or drawing of a PDF file, unpacked"
+    )
+    max_pdf_unpacked: int = Field(
+        256 * _MIB, ge=1, description="All pictures and drawings of a PDF file, unpacked"
+    )
     max_depth: int = Field(16, ge=1)
     max_path: int = Field(255, ge=1)
 
@@ -304,11 +321,19 @@ TemplateCheck = Literal[
     "custom_ui",
     "audio_video",
     "external_link",
+    "missing_part",
+    "program_action",
+    "svg_active_content",
     # the XML parts
     "xml_too_large",
     "xml_encoding",
     "xml_doctype",
     "xml_malformed",
+    "too_many_elements",
+    "too_many_masters",
+    "too_many_layouts",
+    "too_many_placeholders",
+    "too_many_shapes",
     # found when the file is opened (stage 2)
     "image_too_large",
     "template_unreadable",
@@ -319,6 +344,8 @@ TemplateCheck = Literal[
     "pdf_encrypted",
     "pdf_active_content",
     "pdf_embedded_file",
+    "pdf_external_content",
+    "pdf_part_too_large",
     "pdf_form",
     "pdf_page_count",
     "pdf_page_size",
@@ -373,12 +400,30 @@ TEMPLATE_REFUSALS: Final[Mapping[TemplateCheck, str]] = {
     "report template contains only pictures and text.",
     "external_link": "The file gets a picture or other content from a location outside the "
     f"file. Embed the picture in the file. Do not link to it. {_UPLOAD_AGAIN}",
+    "missing_part": "The file refers to a part that it does not contain, for example a "
+    f"picture. {_SAVE_AGAIN}",
+    "program_action": "A shape in the file starts a program or a macro when a person clicks "
+    f"it. Remove the action from the shape. {_UPLOAD_AGAIN}",
+    "svg_active_content": "An SVG picture in the file contains a script, or it gets content "
+    f"from a location outside the file. Replace it with a PNG picture. {_UPLOAD_AGAIN}",
     "xml_too_large": "A text part of the file is larger than {max_xml_mb} MB. Remove the "
     "slides and layouts that the template does not need.",
     "xml_encoding": f"A part of the file is not UTF-8 text. {_SAVE_AGAIN}",
     "xml_doctype": "A part of the file contains a document type or an entity declaration. "
     f"Presentation programs do not write these. {_SAVE_AGAIN}",
     "xml_malformed": f"A part of the file is not correct XML. {_SAVE_AGAIN}",
+    "too_many_elements": "The text parts of the file have more than {max_xml_elements} "
+    "elements together. Remove the slides and layouts that the template does not need.",
+    "too_many_masters": "The file has more than {max_slide_masters} slide masters. Delete the "
+    f"slide masters that the template does not need. {_UPLOAD_AGAIN}",
+    "too_many_layouts": "The file has more than {max_slide_layouts} slide layouts. Delete the "
+    f"slide layouts that the template does not need. {_UPLOAD_AGAIN}",
+    "too_many_placeholders": "A slide layout or a slide master has more than "
+    "{max_layout_placeholders} placeholders. Delete the placeholders that it does not need. "
+    f"{_UPLOAD_AGAIN}",
+    "too_many_shapes": "A slide layout or a slide master has more than {max_layout_shapes} "
+    "shapes. Delete shapes from it, or replace a group of shapes with one picture. "
+    f"{_UPLOAD_AGAIN}",
     "image_too_large": "A picture in the file has more than {max_megapixels} million pixels. "
     "Make the picture smaller. A slide background needs only 1920 by 1080 pixels.",
     "template_unreadable": "The platform cannot open the file. Open the file in the program "
@@ -395,6 +440,12 @@ TEMPLATE_REFUSALS: Final[Mapping[TemplateCheck, str]] = {
     "file opens. Export it again as a PDF file without scripts or actions.",
     "pdf_embedded_file": "The PDF file contains attached files or media. Export it again as "
     "a PDF file without attachments.",
+    "pdf_external_content": "The PDF file gets content from a location outside the file. "
+    "Export it again with all pictures and pages inside the file.",
+    "pdf_part_too_large": "A picture or a drawing in the PDF file is larger than "
+    "{max_pdf_stream_mb} MB when a program opens it, or the platform cannot measure it. All "
+    "pictures and drawings together can have a maximum of {max_pdf_unpacked_mb} MB. Make the "
+    "pictures smaller. Then export the file again.",
     "pdf_form": "The PDF file contains a form. Export it again as a PDF file without form fields.",
     "pdf_page_count": "The PDF file must have between 1 and {max_pdf_pages} pages. Use 1 page "
     "as the background of all pages. Use 2 pages for a cover and a content page. Use 3 pages "
@@ -418,8 +469,15 @@ def template_refusal(code: TemplateCheck, limits: TemplateLimits | None = None) 
         max_member_mb=f"{lim.max_member // _MIB:,}",
         max_ratio=f"{lim.max_ratio:,}",
         max_xml_mb=f"{lim.max_xml_part // _MIB:,}",
+        max_xml_elements=f"{lim.max_xml_elements:,}",
+        max_slide_masters=f"{lim.max_slide_masters:,}",
+        max_slide_layouts=f"{lim.max_slide_layouts:,}",
+        max_layout_placeholders=f"{lim.max_layout_placeholders:,}",
+        max_layout_shapes=f"{lim.max_layout_shapes:,}",
         max_megapixels=f"{lim.max_image_pixels // 1_000_000:,}",
         max_pdf_pages=f"{lim.max_pdf_pages:,}",
+        max_pdf_stream_mb=f"{lim.max_pdf_stream // _MIB:,}",
+        max_pdf_unpacked_mb=f"{lim.max_pdf_unpacked // _MIB:,}",
     )
 
 
@@ -968,8 +1026,10 @@ _PNG_B64_MAX: Final = 4 * ((min(MAX_REPORT_CHART_PNG_BYTES, MAX_REPORT_ATTACHED_
 
 class ReportChartImage(RequestModel):
     """A PNG picture of one chart of the model version, made by the caller (the web app
-    draws an interactive chart and attaches it). The platform never trusts the bytes: only
-    the sandboxed run decodes them."""
+    draws an interactive chart and attaches it). ``plot_id`` must be an interactive (Plotly)
+    chart of the model version that is in the report: a picture for another id is refused
+    (``422``), not ignored. The platform never trusts the bytes: only the sandboxed run
+    decodes them."""
 
     plot_id: str = Field(..., pattern=r"^[A-Za-z0-9_.\-]{1,128}$")
     png_base64: str = Field(
@@ -980,7 +1040,9 @@ class ReportChartImage(RequestModel):
 class ReportExportRequest(RequestModel):
     """``POST /v1/models/{model_id}/versions/{version}/reports``: export the report of a
     model version. ``images``: pictures of charts the platform cannot draw itself; a chart
-    without one becomes a note in the file."""
+    without one becomes a note in the file. A report holds the first 24 charts (charts for
+    business readers first, then by id). A picture for a chart that is not one of them, for
+    a chart the platform draws itself, or for an unknown id is refused with ``422``."""
 
     format: ReportFormat
     template: ReportTemplateChoice = Field(default_factory=lambda: BuiltinTemplateRef(name="light"))
