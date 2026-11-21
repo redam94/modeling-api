@@ -11,6 +11,7 @@ import type { DatasetVersion, Problem, Run, RunEventView, SpecRevision, UploadSe
 import { env } from "@/env";
 
 import { createAssistantHandlers, createAssistantState } from "./assistant";
+import { recommend } from "./chooser";
 import { createChatHandlers, createChatState } from "./chat";
 import { collectionDataset, createCollectionHandlers, createCollectionState } from "./collections";
 import { createDashboardHandlers, createDashboardsState } from "./dashboards";
@@ -18,7 +19,7 @@ import { addDlMedia, createDlHandlers, DL_RUN_ID, dlRun, dlTracking } from "./dl
 import editorGen from "./editor.gen.json";
 import * as fx from "./fixtures";
 import { createExperimentHandlers, createExperimentsState, listRuns } from "./experiments";
-import { createExploreHandlers, createExploreState, explorerValidations } from "./explore";
+import { createExploreHandlers, createExploreState, explorerValidations, FIXTURE as EXPLORE_FIXTURE } from "./explore";
 import { createSciHandlers, createSciState, SCI_DATASETS } from "./explore-sci";
 import { createSciDemoHandlers } from "./explore-sci-demo";
 import { createGovernanceHandlers, createGovernanceState, notValidatedProblem } from "./governance";
@@ -256,6 +257,18 @@ export function createHandlers(state: MockState = createState()): HttpHandler[] 
       projectData: (key) => state.tenancy.projects.get(key)?.assistant_data ?? null,
       plots: () => fx.plotItems,
       modelName: (id) => (id === fx.MODEL_ID ? fx.model.name : null),
+      // v0.24, the panel: what a turn may name, and the mock's own chooser for "Choose a model"
+      runState: (id) => state.runs.get(id)?.state ?? null,
+      recommend: (answers) => {
+        const starting = new Set(["model", "template", "workflow_template"]);
+        return recommend(EXPLORE_FIXTURE.chooser.questions, answers, EXPLORE_FIXTURE.abouts.filter((a) => starting.has(a.kind)), { limit: 3, includeAbout: true });
+      },
+      things: {
+        spec: { id: fx.SPEC_ID, name: fx.specDoc.name, revision: fx.specDoc.latest_revision, yaml: fx.specRevision.yaml },
+        model: { id: fx.MODEL_ID, name: fx.model.name, version: 1 },
+        dataset: { id: fx.dataset.id, name: fx.dataset.name, ref: fx.dataset.ref, version: fx.datasetVersion.version },
+        workflow: [...state.workflows.workflows.values()].map((w) => ({ id: w.id, name: w.name, revision: w.latest_revision }))[0] ?? null,
+      },
     }),
     // v0.19: uploaded code (claim, upload, checks, review, yank, tenant settings).
     ...createPluginHandlers(state.plugins),

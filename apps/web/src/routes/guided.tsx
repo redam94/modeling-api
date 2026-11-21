@@ -27,6 +27,7 @@ import { ShareStep } from "@/features/guided/steps/share-step";
 import { SessionList, TemplatePicker } from "@/features/guided/steps/template-step";
 import { useGuidedSession, type GuidedSession } from "@/features/guided/use-session";
 import { isTerminal } from "@/lib/run-state";
+import { useAssistant, useAssistantContext } from "@/stores/assistant-context";
 
 /** v0.18 (D22): the first steps and the sample card, from the lazy `start-here-*` chunk. */
 const StartHereStrip = lazy(() => import("@/features/onboarding/start-here").then((m) => ({ default: m.StartHereStrip })));
@@ -81,6 +82,9 @@ export function GuidedNewPage() {
   const { templateId } = newRoute.useParams();
   const template = useGuidedTemplate(templateId);
   const [yaml, setYaml] = useState<string | null>(null);
+  // v0.24: "Open in Guided to check it" in the assistant's panel wrote the answers of this
+  // step. The step reads its answers when it mounts, so it mounts again for them.
+  const draftSeq = useAssistant((s) => s.draftSeq);
   if (template.isPending) return <LoadingRows rows={6} />;
   if (template.isError) {
     return (
@@ -98,7 +102,7 @@ export function GuidedNewPage() {
   }
   return (
     <GuidedFrame templateTitle={template.data.title} sessionName={null} steps={steps(template.data, null, "data")} current="data" yaml={yaml} specId={null}>
-      <NewDataStep template={template.data} onYaml={setYaml} />
+      <NewDataStep key={draftSeq} template={template.data} onYaml={setYaml} />
     </GuidedFrame>
   );
 }
@@ -157,6 +161,19 @@ function StepBody({ session, step }: { session: GuidedSession; step: GuidedStepI
   }
 }
 
+/**
+ * v0.24: what the assistant may look at on a step of a saved analysis, as typed ids only: the
+ * analysis's spec, and above it the fit that failed (on the fit step) or, after a fit, its model.
+ */
+export function GuidedAssistantContext({ session, step }: { session: GuidedSession; step: GuidedStepId }) {
+  const fit = session.currentFit;
+  const failed = step === "run" && fit !== null && (fit.state === "failed" || fit.state === "rejected");
+  const mv = session.modelVersion;
+  useAssistantContext({ kind: "spec", id: session.spec.id, version: session.latest.revision });
+  useAssistantContext(failed ? { kind: "run", id: fit.id } : mv ? { kind: "model", id: mv.model_id, version: mv.version } : null);
+  return null;
+}
+
 export function GuidedSessionPage() {
   const { specId, step } = stepRoute.useParams();
   if (!isStepId(step)) return <Navigate to="/guided/$specId" params={{ specId }} replace />;
@@ -167,6 +184,7 @@ export function GuidedSessionPage() {
         if (!known) return <Navigate to="/guided/$specId" params={{ specId }} replace />;
         return (
           <GuidedFrame templateTitle={s.template.title} sessionName={s.spec.name} steps={steps(s.template, s, step)} current={step} yaml={s.latest.yaml} specId={s.spec.id} advanced={s.advanced}>
+            <GuidedAssistantContext session={s} step={step} />
             <StepBody session={s} step={step} />
           </GuidedFrame>
         );

@@ -7,6 +7,8 @@
 import { describe, expect, it } from "vitest";
 
 const OWN = import.meta.glob<string>(["./**/*.{ts,tsx}", "!./**/*.test.{ts,tsx}", "!./test-harness.tsx"], { query: "?raw", import: "default", eager: true });
+/** v0.24, the panel: what the shell and the pages load of the assistant before the panel's chunk. */
+const SHELL = import.meta.glob<string>(["../../components/shell/assistant-launcher.tsx", "../../stores/assistant-context.ts", "../../components/glossary-term.tsx"], { query: "?raw", import: "default", eager: true });
 const NARRATIVE = import.meta.glob<string>(["../reports/narrative.ts", "../reports/narrative-editor.tsx", "../reports/use-narrative.ts", "../reports/export-dialog.tsx"], { query: "?raw", import: "default", eager: true });
 
 const SINKS = /dangerouslySetInnerHTML|\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write|createContextualFragment|DOMParser|srcDoc|createHTML\s*[(:]|createPolicy/;
@@ -18,11 +20,13 @@ function code(src: string): string {
 }
 
 describe("assistant sources", () => {
-  const files = [...Object.entries(OWN), ...Object.entries(NARRATIVE)];
+  const files = [...Object.entries(OWN), ...Object.entries(NARRATIVE), ...Object.entries(SHELL)];
 
   it("finds the modules", () => {
     const names = files.map(([f]) => f);
     for (const f of ["./key-card.tsx", "./project-data-card.tsx", "./assistant-settings.tsx", "./api.ts", "./copy.ts", "../reports/narrative-editor.tsx", "../reports/export-dialog.tsx"]) expect(names).toContain(f);
+    // v0.24, the panel
+    for (const f of ["./assistant-panel.tsx", "./results.tsx", "./proposal-card.tsx", "./own-way.tsx", "./use-confirm.ts", "./turns.ts", "./next-steps.ts", "./operations.ts", "./panel-copy.ts", "../../components/shell/assistant-launcher.tsx", "../../stores/assistant-context.ts"]) expect(names).toContain(f);
   });
 
   it("no module writes HTML strings", () => {
@@ -71,5 +75,42 @@ describe("the key field", () => {
   it("spells the model id in one place only", () => {
     const hits = [...own, ...Object.entries(NARRATIVE).map(([f, s]) => [f, code(s)] as const)].filter(([, src]) => /gemini-\d/.test(src)).map(([file]) => file);
     expect(hits).toEqual(["./copy.ts"]);
+  });
+});
+
+describe("the panel", () => {
+  const own = Object.entries(OWN).map(([file, src]) => [file, code(src)] as const);
+  const launcher = code(SHELL["../../components/shell/assistant-launcher.tsx"] ?? "");
+  const store = code(SHELL["../../stores/assistant-context.ts"] ?? "");
+  const imports = (src: string) => [...src.matchAll(/^import\s[^;]*?from\s+"([^"]+)";/gm)].map((m) => m[1]!);
+
+  it("the shell's button imports nothing of the feature but the lazy chunk", () => {
+    expect(imports(launcher).filter((i) => i.includes("features/"))).toEqual([]);
+    expect([...launcher.matchAll(/import\("([^"]+)"\)/g)].map((m) => m[1])).toEqual(["@/features/assistant/assistant-panel"]);
+    // it asks the server nothing: no query, no API client
+    expect(launcher).not.toMatch(/useQuery|@\/api\//);
+  });
+
+  it("the store imports no part of the app, and keeps only whether the panel was open and its size", () => {
+    expect(imports(store)).toEqual(["react", "zustand", "zustand/middleware"]);
+    expect(/partialize: \(s\) => \(\{ open: s\.open, size: s\.size \}\)/.test(store)).toBe(true);
+    expect([...store.matchAll(/localStorage|sessionStorage/g)]).toHaveLength(1);
+  });
+
+  it("the model's text reaches the page through the safe renderer or as plain text only", () => {
+    const results = own.find(([f]) => f === "./results.tsx")?.[1] ?? "";
+    expect(results).toContain("<SafeText text={result.text} />");
+    // the only module that asks for a turn is the conversation module, and the panel never takes a key
+    expect(own.filter(([, src]) => src.includes('"/v1/assistant/turns"')).map(([f]) => f)).toEqual(["./turns.ts"]);
+    for (const [file, src] of own.filter(([f]) => !["./key-card.tsx", "./api.ts", "./copy.ts"].includes(f))) expect([file, /type="password"|putAssistantKey/.exec(src)?.[0] ?? null]).toEqual([file, null]);
+  });
+
+  it("a confirmed action runs from one place, and only from a click handler of the card", () => {
+    const runners = own.filter(([, src]) => src.includes("useProposalRunner(")).map(([f]) => f);
+    expect(runners.sort()).toEqual(["./proposal-card.tsx", "./use-confirm.ts"]);
+    const card = own.find(([f]) => f === "./proposal-card.tsx")?.[1] ?? "";
+    // the card has no effect at all: nothing in it can run by itself
+    expect(card).not.toMatch(/useEffect|useLayoutEffect/);
+    expect([...card.matchAll(/\brun\(proposal\)/g)]).toHaveLength(1);
   });
 });

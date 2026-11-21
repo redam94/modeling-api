@@ -23,6 +23,7 @@ import { useRecordRecent } from "@/features/search/use-record-recent";
 import { formatBytes, relativeTime, shortId } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { toast } from "@/stores/toast";
+import { useAssistant, useAssistantContext, useAssistantPresent } from "@/stores/assistant-context";
 
 const columns: ColumnDef<Dataset, unknown>[] = [
   {
@@ -282,6 +283,9 @@ export function DatasetDetailPage() {
   const selected = search.version ?? sorted[0]?.version;
   const version = useDatasetVersion(datasetId, selected);
   const uploading = search.upload === true;
+  // v0.24: what the assistant may look at on this page (typed ids only), and its way in from here
+  useAssistantContext({ kind: "dataset", id: datasetId, version: selected });
+  const assistant = useAssistantPresent();
 
   if (dataset.isError) return <ErrorNotice error={dataset.error} title="The app could not load this dataset" />;
   return (
@@ -292,9 +296,16 @@ export function DatasetDetailPage() {
         description={dataset.data?.description ?? undefined}
         meta={dataset.data ? <Mono>{dataset.data.ref}</Mono> : null}
         actions={
-          <Button onClick={() => void navigate({ search: (s) => ({ ...s, upload: uploading ? undefined : true }) })} variant={uploading ? "outline" : "default"}>
-            <Upload /> {uploading ? "Close upload" : "Upload new version"}
-          </Button>
+          <>
+            {assistant && selected !== undefined ? (
+              <Button variant="outline" onClick={() => useAssistant.getState().ask("setup_analysis")}>
+                Set up an analysis
+              </Button>
+            ) : null}
+            <Button onClick={() => void navigate({ search: (s) => ({ ...s, upload: uploading ? undefined : true }) })} variant={uploading ? "outline" : "default"}>
+              <Upload /> {uploading ? "Close upload" : "Upload new version"}
+            </Button>
+          </>
         }
       />
       {/* M3.5: the dataset's About (owner description + generated summary). */}

@@ -15,6 +15,7 @@ import { TooltipProvider } from "@/components/ui/overlays";
 import { WorkspaceGate } from "@/features/auth/gate";
 import { createHandlers, createState } from "@/mocks/handlers";
 import { MOCK_GUIDED_LOCK_KEY, MOCK_SESSION_KEY } from "@/mocks/tenancy";
+import { useAssistant } from "@/stores/assistant-context";
 import { useAuth } from "@/stores/auth";
 import { useScope } from "@/stores/scope";
 import { useToasts } from "@/stores/toast";
@@ -151,7 +152,7 @@ export function leaksOf(secret: string, h: Harness, m: Mounted, allow: (call: Re
   has("the URL", `${window.location.href} ${m.router.state.location.href} ${safeJson(m.router.state.location.state)}`);
   for (const q of m.queryClient.getQueryCache().getAll()) has(`the query cache (${safeJson(q.queryKey)})`, `${safeJson(q.queryKey)} ${safeJson(q.state.data)} ${safeJson(q.state.error)} ${String(q.state.error?.message ?? "")}`);
   for (const mu of m.queryClient.getMutationCache().getAll()) has("the mutation cache", `${safeJson(mu.options.mutationKey)} ${safeJson(mu.state.variables)} ${safeJson(mu.state.data)} ${safeJson(mu.state.error)} ${safeJson(mu.state.context)}`);
-  for (const [name, store] of [["auth", useAuth], ["scope", useScope], ["toast", useToasts], ["ui", useUi]] as const) has(`the ${name} store`, safeJson(store.getState()));
+  for (const [name, store] of [["auth", useAuth], ["scope", useScope], ["toast", useToasts], ["ui", useUi], ["assistant", useAssistant]] as const) has(`the ${name} store`, safeJson(store.getState()));
   for (const call of h.calls) {
     if (allow(call)) continue;
     has(`the request ${call.method} ${call.path}`, `${call.url} ${call.headers} ${call.text}`);
@@ -159,4 +160,29 @@ export function leaksOf(secret: string, h: Harness, m: Mounted, allow: (call: Re
   for (const call of h.calls) has(`the URL or headers of ${call.method} ${call.path}`, `${call.url} ${call.headers}`);
   has("console output", h.consoleText());
   return found;
+}
+
+/**
+ * Every update that React starts from now on, as the stack that made it (v0.24, the teardown
+ * tests). react-dom reads `window.event` to choose the priority of an update. When a test file
+ * ends, vitest removes jsdom's `window`, so an update that starts after that throws
+ * `ReferenceError: window is not defined` in a file that passed (v0.23 L23, L25). This makes
+ * the read visible while `window` is still there: after a tree is unmounted and React finished
+ * its own work for that, any hit is an update that could have thrown at teardown.
+ */
+export function watchUpdates(): { hits: string[]; stop: () => void } {
+  const hits: string[] = [];
+  Object.defineProperty(window, "event", {
+    configurable: true,
+    get() {
+      hits.push(new Error("React started an update").stack ?? "update");
+      return undefined;
+    },
+  });
+  return { hits, stop: () => void delete (window as unknown as Record<string, unknown>).event };
+}
+
+/** Let timers, answers and React's own scheduled work run. */
+export async function settle(ms = 60): Promise<void> {
+  for (let i = 0; i < 3; i += 1) await new Promise((r) => setTimeout(r, ms / 3));
 }

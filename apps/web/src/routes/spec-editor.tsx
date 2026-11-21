@@ -45,6 +45,7 @@ import { useDebounced } from "@/hooks/use-debounced";
 import { relativeTime, shortId } from "@/lib/format";
 import { locateIssues, YamlLocator } from "@/lib/yaml-diagnostics";
 import { toast } from "@/stores/toast";
+import { useAssistantContext } from "@/stores/assistant-context";
 
 const existingRoute = getRouteApi("/build/$specId");
 
@@ -148,6 +149,8 @@ function SpecWorkbench({ specId, revision, starter = STARTER_SPEC }: { specId: s
   useRecordRecent(spec.data ? { group: "specs", title: spec.data.name, secondary: `Revision ${spec.data.latest_revision} · ${spec.data.id}`, href: `/build/${spec.data.id}` } : null);
   const revisions = useSpecRevisions(specId ?? undefined);
   const selectedRev = revision ?? spec.data?.latest_revision;
+  // v0.24: what the assistant may look at on this page (typed ids only; a new spec has no id yet)
+  useAssistantContext(specId ? { kind: "spec", id: specId, version: selectedRev } : null);
   const loaded = useSpecRevision(specId ?? undefined, selectedRev);
   const schema = useJsonSchema("modelspec.json");
 

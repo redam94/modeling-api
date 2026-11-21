@@ -15,6 +15,7 @@ import { DatasetAboutCard } from "@/features/about/dataset-about";
 import { explorerNode, isTree, nodesWithVars } from "@/features/datasets/tree";
 import { DataExplorer } from "@/features/explore/data-explorer";
 import { useEffectivePersona } from "@/features/guided/persona";
+import { useAssistantContext } from "@/stores/assistant-context";
 
 const route = getRouteApi("/datasets/$datasetId/versions/$version/explore");
 
@@ -33,6 +34,8 @@ export function DataExplorerPage() {
   const valid = Number.isInteger(v) && v > 0;
   const dataset = useDataset(datasetId);
   const dv = useDatasetVersion(datasetId, valid ? v : undefined);
+  // v0.24: what the assistant may look at on this page (typed ids only)
+  useAssistantContext(valid ? { kind: "dataset", id: datasetId, version: v } : null);
   const persona = useEffectivePersona();
   const expert = persona === "expert";
   const tree = isTree(dv.data) ? dv.data.tree_schema.nodes : null;

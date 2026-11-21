@@ -199,6 +199,19 @@ export default function RunWatcher({ pollMs = POLL_MS }: { pollMs?: number }) {
   const [offer, setOffer] = useState<Offer>("none");
   /** Runs that were announced (an effect can run two times for one end). */
   const announced = useRef(new Set<string>());
+  /**
+   * The watcher is mounted. An answer that started a run can be read after the shell is gone
+   * (the request was already on its way), and so can the browser's answer about notifications.
+   * The run is still written to the list in storage, but no state changes then: an update
+   * after unmount is work for React, and in a test it runs after jsdom's `window` is gone.
+   */
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setTracked(readTracked(userId));
@@ -217,7 +230,9 @@ export default function RunWatcher({ pollMs = POLL_MS }: { pollMs?: number }) {
           const id = startedRunId(request.method, route, true, await response.clone().json());
           if (!id) return undefined;
           const project = request.headers.get(PROJECT_HEADER) ?? activeScopeKey() ?? "-";
-          setTracked(addTracked(userId, { id, scope: project, at: Date.now() }));
+          const next = addTracked(userId, { id, scope: project, at: Date.now() });
+          if (!live.current) return undefined;
+          setTracked(next);
           // the one-time offer: after the user started a run, never when a page loads
           if (notificationPermission() === "default" && !offerSeen()) {
             markOfferSeen();
@@ -253,7 +268,7 @@ export default function RunWatcher({ pollMs = POLL_MS }: { pollMs?: number }) {
     } catch {
       // the answer is read from the permission below
     }
-    setOffer(notificationPermission() === "granted" ? "on" : "blocked");
+    if (live.current) setOffer(notificationPermission() === "granted" ? "on" : "blocked");
   };
 
   // only the open project's runs, and only the newest: a resumed run registers again, so the

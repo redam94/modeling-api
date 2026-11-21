@@ -20,6 +20,7 @@ import { SectionCard } from "@/features/explore/ui";
 import { useEffectivePersona } from "@/features/guided/persona";
 import { relativeTime } from "@/lib/format";
 import { toast } from "@/stores/toast";
+import { useAssistantContext } from "@/stores/assistant-context";
 
 const exploreRoute = getRouteApi("/models/$modelId/versions/$version/explore");
 
@@ -31,6 +32,8 @@ export function ModelExplorerPage() {
   const valid = Number.isInteger(v) && v > 0;
   const model = useModel(modelId);
   const mv = useModelVersion(modelId, valid ? v : undefined);
+  // v0.24: what the assistant may look at on this page (typed ids only)
+  useAssistantContext(valid ? { kind: "model", id: modelId, version: v } : null);
   const expert = useEffectivePersona() === "expert";
   // A page the route's `section` list does not name yet ("plots") stays open in the page state;
   // once the route lists it, the URL carries it like every other section.
