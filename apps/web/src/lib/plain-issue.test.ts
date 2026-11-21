@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { plainIssueMessage } from "./plain-issue";
+import { actionableIssue, plainIssueMessage } from "./plain-issue";
 
 describe("plainIssueMessage (v0.18 live: builder fields showed the validator's own text)", () => {
   it.each([
@@ -29,5 +29,24 @@ describe("plainIssueMessage (v0.18 live: builder fields showed the validator's o
   it("leaves the platform's own words alone", () => {
     expect(plainIssueMessage("The scale must be more than 0")).toBe("The scale must be more than 0");
     expect(plainIssueMessage("Variable 'spend' is not on the (week, region) grid of the outcome")).toBe("Variable 'spend' is not on the (week, region) grid of the outcome");
+  });
+});
+
+describe("actionableIssue (v0.22: \"added $schema\" read as a problem under a chart that had none)", () => {
+  it("drops the plot sanitizer's bookkeeping notes", () => {
+    expect(actionableIssue({ severity: "info", context: { rule: "schema_url" } })).toBe(false);
+  });
+
+  it("keeps an informational note that says what was changed or left out", () => {
+    expect(actionableIssue({ severity: "info", context: { rule: "html_stripped" } })).toBe(true);
+    expect(actionableIssue({ severity: "info", context: { rule: "template_pruned" } })).toBe(true);
+    // "Role bindings apply on a real model. The preview leaves them empty." has no rule
+    expect(actionableIssue({ severity: "info" })).toBe(true);
+  });
+
+  it("always keeps a warning and an error (no severity is an error)", () => {
+    expect(actionableIssue({ severity: "warning", context: { rule: "schema_url" } })).toBe(true);
+    expect(actionableIssue({ severity: "error", context: { rule: "schema_url" } })).toBe(true);
+    expect(actionableIssue({ context: { rule: "schema_url" } })).toBe(true);
   });
 });

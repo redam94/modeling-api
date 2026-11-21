@@ -27,7 +27,7 @@ the app.
 |---|---|---|---|---|---|
 | **Model** | [Model recipe](your-model.md): a declarative model or a preset over any catalog model | [Model class](develop/models.md) (`CustomModel`, `PyMCModel`, `SklearnModel`) | `mapi.models` | `check_model` | `--kind model` |
 | **Preprocessing step** | [Prep preset](prep-presets.md): saved steps with slots, a formula step for your own column | [Step class](develop/steps.md) | `mapi.steps` | `check_step` | `--kind step` |
-| **Chart** | [Chart template](chart-templates.md): a new look for the data of a platform chart | [Plot recipe](develop/plot-recipes.md) | `mapi.plots` | `check_recipe` | `--kind recipe` |
+| **Chart** | [Chart template](chart-templates.md): a new look for a platform chart, or your own chart of a model's tables | [Plot recipe](develop/plot-recipes.md) | `mapi.plots` | `check_recipe` | `--kind recipe` |
 | **Workflow node** | (use the built-in nodes) | [Workflow node](develop/workflow-nodes.md) | `mapi.workflow_nodes` | `check_node` | `--kind node` |
 | **Workflow template** | [Team template](workflow-templates.md): "Save as team template" in the workflow editor | [Plugin template](develop/workflow-templates.md) | `mapi.workflow_templates` | `check_template` | `--kind template` |
 

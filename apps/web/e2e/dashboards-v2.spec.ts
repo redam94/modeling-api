@@ -86,6 +86,33 @@ async function openSection(page: Page, name: string): Promise<Locator> {
 
 const csv = (lines: string[]) => ({ name: "cases.csv", mimeType: "text/csv", buffer: Buffer.from(`${lines.join("\n")}\n`) });
 
+/**
+ * The result of a tried case is readable: no number tile squeezed to a few characters, its label
+ * on one line, and the range sentence on one or two lines (the report of v0.22 S6: a tile 60 px
+ * wide, "Likely between 556.5 and 640.3." one word per line).
+ */
+async function caseTilesReadable(tab: Locator) {
+  const tiles = tab.locator("[data-readout=prediction] [data-slot=stat-tile]");
+  await expect(tiles.first()).toBeVisible({ timeout: 15_000 });
+  for (const tile of await tiles.all()) {
+    const box = await tile.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(190);
+    const lines = await tile.evaluate((el) => {
+      const height = (node: Element | null | undefined) => (node ? node.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(node).lineHeight) : 0);
+      const label = el.firstElementChild;
+      return { label: height(label), clipped: label ? label.scrollWidth > label.clientWidth + 1 : false, caption: height(el.querySelector(":scope > div.text-xs")) };
+    });
+    expect(lines.label).toBeLessThan(1.5);
+    expect(lines.clipped).toBe(false);
+    expect(lines.caption).toBeLessThan(2.5);
+  }
+}
+
+/** The rows of the table behind a chart of the case: the period, the model's value, its range, the observed value. */
+function chartRows(tab: Locator, panelId: string): Promise<string[][]> {
+  return tab.locator(`[data-readout=case-panels] [data-panel=${panelId}] table tbody tr`).evaluateAll((trs) => trs.map((tr) => [...tr.children].map((c) => c.textContent ?? "")));
+}
+
 /** Requests the page sends to the API (the mock answers them in the page). */
 function track(page: Page): { url: string; method: string; headers: Record<string, string> }[] {
   const seen: { url: string; method: string; headers: Record<string, string> }[] = [];
@@ -311,10 +338,18 @@ test.describe("a client user", () => {
     await expect(tab.getByRole("button", { name: "Calculate" })).toBeDisabled();
 
     await price.fill("12");
+    // before the first calculation the result says what will appear
+    await expect(tab.locator("[data-result=empty]")).toContainText("Set the values and select Calculate.");
     await tab.getByRole("button", { name: "Calculate" }).click();
     const result = tab.locator("[data-readout=prediction]");
     await expect(result.getByRole("list", { name: "Predictions" })).toContainText(/^Chance of high demand\s*[\d.]+%/, { timeout: 15_000 });
     await expect(tab.getByRole("button", { name: "Keep this case" })).toBeEnabled();
+    await expect(tab.getByText("Only you can see these results.")).toBeVisible();
+    // the dashboard's own panels for the case, under its numbers (never the fit's picture or a panel a case cannot give)
+    const panels = tab.locator("[data-readout=case-panels]");
+    await expect(panels.getByRole("list", { name: "Key numbers of your case" })).toBeVisible();
+    await expect(panels.locator("[data-block=unavailable], [data-block=picture], [data-block=note]")).toHaveCount(0);
+    await caseTilesReadable(tab);
   });
 
   test("the classifier scores a file and gives the predictions to download", async ({ page }) => {
@@ -354,6 +389,8 @@ test.describe("a client user", () => {
     const tab = await openSection(page, "Try a case");
     await tab.getByRole("button", { name: "Calculate" }).click();
     await expect(tab.locator("[data-readout=prediction]")).toBeVisible({ timeout: 15_000 });
+    await expect(tab.locator("[data-readout=case-panels]").getByRole("list", { name: "Key numbers of your case" })).toBeVisible();
+    await caseTilesReadable(tab);
   });
 
   test("the effect of a change shows the effect with its range and no tried cases", async ({ page }) => {
@@ -522,6 +559,36 @@ test.describe("a share link", () => {
     await ahead.fill("3");
     await tab.getByRole("button", { name: "Calculate" }).click();
     await expect(tab.locator("[data-readout=prediction]")).toBeVisible({ timeout: 15_000 });
+    await expect(tab.getByText("Only you can see these results.")).toBeVisible();
+    // a share link cannot keep a case for the analyst
+    await expect(tab.getByRole("button", { name: "Keep this case" })).toHaveCount(0);
+
+    // v0.22 S6: the dashboard's own plots for the case, under its numbers
+    const panels = tab.locator("[data-readout=case-panels]");
+    await expect(panels.getByRole("list", { name: "Key numbers of your case" })).toContainText("Visits next month");
+    const fan = panels.locator("[data-panel=fan]");
+    await expect(fan.getByRole("heading", { name: "Visits and forecast" })).toBeVisible();
+    await expect(fan.locator("svg[data-chart=band-line]")).toBeVisible();
+    await expect(panels.locator("[data-panel=next_periods]").getByRole("table", { name: "The next periods" })).toBeVisible();
+    // the observed months and the case in one chart: what happened, then the three months asked
+    const rows = await chartRows(tab, "fan");
+    const asked = rows.filter((r) => r[1] !== "—");
+    expect(asked).toHaveLength(3);
+    expect(rows.filter((r) => r[3] !== "—").length).toBeGreaterThan(12);
+    expect(rows.findIndex((r) => r[1] !== "—")).toBeGreaterThan(12);
+    await expect(fan.locator("[data-marker=now]")).toHaveCount(1);
+    await expect(tab.getByText("This dashboard has no observed data to show with the case.")).toHaveCount(0);
+    // a panel one case cannot give (accuracy needs uploads) is left out, not shown as a gap
+    await expect(panels.locator("[data-block=unavailable]")).toHaveCount(0);
+
+    // readable on a desktop and on a phone: no squeezed tile, no clipped label, no page scroll
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await caseTilesReadable(tab);
+    await noHorizontalScroll(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await caseTilesReadable(tab);
+    await expect(fan.locator("svg[data-chart=band-line]")).toBeVisible();
+    await noHorizontalScroll(page);
   });
 
   test("the image link shows the picture through the share session and scores nothing", async ({ page }) => {

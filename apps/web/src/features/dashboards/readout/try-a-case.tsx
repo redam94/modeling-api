@@ -9,21 +9,34 @@
  * again; a refused value comes back with a `/rows/<i>/<name>` pointer and is shown at its
  * field. The result is private to the viewer; a signed-in viewer can keep it for the analyst
  * to review.
+ *
+ * The result (v0.22) is the case's own readout, drawn as the Overview is: its numbers, then the
+ * dashboard's panels as the server resolved them for the case (the same panel components), with
+ * the observed numbers in the same chart as the case. It reads the case's readout and the
+ * Overview's readout the page already holds, nothing else, on every surface. The form and the
+ * result stack at every width: a chart and a row of tiles need the full width.
  */
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { lazy, useEffect, useId, useMemo, useState } from "react";
 import type * as React from "react";
 
 import { InlineMessage } from "@/components/ods";
 import { Button } from "@/components/ui/button";
-import { Input, Label, NativeSelect } from "@/components/ui/primitives";
+import { Input, Label, NativeSelect, Skeleton } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 
 import { dashboardErrorMessage, problemOf, useKeepReadout, usePredict, useReadout } from "../client";
-import type { ClientDashboard, DashboardClientV2, Readout, ScenarioForm, ScenarioInputDef, ScenarioRow } from "../types";
+import { TERMINAL_READOUT, type ClientDashboard, type DashboardClientV2, type Readout, type ReadoutSnapshot, type ScenarioForm, type ScenarioInputDef, type ScenarioRow } from "../types";
+import { LazyPart } from "./load-boundary";
+import { sentCases } from "./panel-model";
+import { PanelBlocks, PanelBlockView } from "./panels/blocks";
+import { caseView } from "./panels/case-model";
 import { checkRows, defaultRow, fieldValue, g, horizonKey, issuesByPointer, reconcileRows } from "./panels/inputs-model";
-import { PredictionView } from "./panels/results";
-import { ReadoutState, Section, Working } from "./parts";
+import { ReadoutState, Section } from "./parts";
+
+// The numbers of a result load with the heavy panels (`readout-extra`), which the charts and
+// tables of the case need anyway: the form itself stays a small chunk.
+const PredictionView = lazy(() => import("./panels/readout-extra").then((m) => ({ default: m.PredictionView })));
 
 function rangeHint(def: ScenarioInputDef): string | null {
   if (def.type === "number" || def.type === "integer") {
@@ -111,29 +124,114 @@ function InputField({
   );
 }
 
+const RESULT_TITLE = "The result";
+const RESULT_PRIVATE = "Only you can see these results.";
+
+/** The card of the result's numbers and states (the charts of the case follow it as cards of their own). */
+function ResultCard({ children }: { children: React.ReactNode }) {
+  return (
+    <Section title={RESULT_TITLE} description={RESULT_PRIVATE} data-result="card">
+      {children}
+    </Section>
+  );
+}
+
+/** While a case is sent and calculated: the shape of what comes (the numbers, then a chart). */
+function ResultSkeleton() {
+  return (
+    <div role="status" aria-label="Calculating your case" className="grid gap-4" data-result="waiting">
+      <p className="text-sm text-muted-foreground">Calculating your case…</p>
+      <div aria-hidden className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Skeleton className="h-28" />
+        <Skeleton className="h-28 max-sm:hidden" />
+      </div>
+      <Skeleton className="h-64" />
+    </div>
+  );
+}
+
+/**
+ * The dashboard's panels for the case: the KPI tiles, then a card per chart or table, drawn by
+ * the Overview's own components. The observed numbers come from the case's readout and from the
+ * dashboard's latest readout (the one the Overview shows), which the page already holds.
+ */
+function CasePanels({ client, dashboard, snapshot, cases }: { client: DashboardClientV2; dashboard: ClientDashboard; snapshot: ReadoutSnapshot; cases: number }) {
+  const latest = dashboard.latest_readout;
+  const view = useMemo(() => caseView(snapshot, latest?.status === "ready" ? (latest.snapshot ?? null) : null), [snapshot, latest]);
+  const several = cases > 1;
+  return (
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6" data-readout="case-panels">
+      {view.panels.length ? (
+        <>
+          <p className="max-w-[72ch] text-sm text-muted-foreground">
+            The numbers and charts of this dashboard, for your {several ? "cases" : "case"}.{view.hasObserved && !view.observed ? " A chart over time shows the observed numbers with it." : ""}
+          </p>
+          <PanelBlocks client={client} dashboard={dashboard} snapshot={{ panels: view.panels }} label={`Key numbers of your ${several ? "cases" : "case"}`} />
+        </>
+      ) : null}
+      {view.observed ? (
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" data-observed="overview">
+          <p className="max-w-[72ch] text-sm text-muted-foreground">The observed numbers, as the Overview shows them without your {several ? "cases" : "case"}:</p>
+          <PanelBlockView client={client} dashboard={dashboard} block={view.observed} />
+        </div>
+      ) : null}
+      {view.hasObserved ? null : (
+        <p className="text-sm text-muted-foreground" data-observed="none">
+          This dashboard has no observed data to show with the case.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Result({ client, dashboard, seq, labels }: { client: DashboardClientV2; dashboard: ClientDashboard; seq: number; labels: Record<string, string> }) {
   const q = useReadout(client, seq);
   const keep = useKeepReadout(client);
   const r: Readout | undefined = q.data;
-  if (q.isError) return <InlineMessage tone="error">{dashboardErrorMessage(q.error)}</InlineMessage>;
-  if (!r) return <Working>Calculating…</Working>;
+  if (q.isError) {
+    return (
+      <ResultCard>
+        <InlineMessage tone="error">{dashboardErrorMessage(q.error)}</InlineMessage>
+      </ResultCard>
+    );
+  }
+  if (!r || !TERMINAL_READOUT.has(r.status)) {
+    return (
+      <ResultCard>
+        <ResultSkeleton />
+      </ResultCard>
+    );
+  }
   const pending = r.visibility === "pending_review";
+  const snap = r.status === "ready" ? (r.snapshot ?? null) : null;
+  const cases = snap ? (sentCases(snap) ?? snap.prediction?.rows?.length ?? 1) : 1;
   return (
-    <div className="grid gap-3" data-readout="tried">
-      <ReadoutState readout={r} />
-      {r.status === "ready" && r.snapshot?.prediction ? <PredictionView dashboard={dashboard} result={r.snapshot.prediction} labels={labels} /> : null}
-      {r.status === "ready" && r.snapshot && !r.snapshot.prediction ? <p className="text-sm text-foreground">{r.snapshot.lead}</p> : null}
-      {client.keep && r.status === "ready" ? (
-        <div className="grid gap-1">
-          <div>
-            <Button variant="secondary" size="sm" disabled={pending || keep.isPending} onClick={() => keep.mutate(r.seq)}>
-              Keep this case
-            </Button>
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6" data-readout="tried">
+      <ResultCard>
+        <ReadoutState readout={r} />
+        {snap ? (
+          <p className="max-w-[72ch] text-base text-foreground" data-result="lead">
+            {snap.lead}
+          </p>
+        ) : null}
+        {snap?.prediction ? (
+          <LazyPart label="The numbers of your case" fallback={<Skeleton className="h-28" />}>
+            <PredictionView dashboard={dashboard} result={snap.prediction} labels={labels} sent={sentCases(snap)} />
+          </LazyPart>
+        ) : null}
+        {client.keep && snap ? (
+          <div className="grid gap-1">
+            <div>
+              <Button variant="secondary" size="sm" disabled={pending || keep.isPending} onClick={() => keep.mutate(r.seq)}>
+                Keep this case
+              </Button>
+            </div>
+            <p className="text-xs text-hint">{pending ? "Kept. The analyst checks it before other people see it." : "Only you can see this result. Keep it to show it to the analyst."}</p>
+            {keep.isError ? <InlineMessage tone="error">{dashboardErrorMessage(keep.error)}</InlineMessage> : null}
           </div>
-          <p className="text-xs text-hint">{pending ? "Kept. The analyst checks it before other people see it." : "Only you can see this result. Keep it to show it to the analyst."}</p>
-          {keep.isError ? <InlineMessage tone="error">{dashboardErrorMessage(keep.error)}</InlineMessage> : null}
-        </div>
-      ) : null}
+        ) : null}
+      </ResultCard>
+      {snap ? <CasePanels client={client} dashboard={dashboard} snapshot={snap} cases={cases} /> : null}
     </div>
   );
 }
@@ -175,9 +273,8 @@ function TryForm({ client, dashboard, form, preview }: { client: DashboardClient
   const otherServer = predict.isError && server.size === 0;
 
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-12" data-tab="try">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6" data-tab="try">
       <Section
-        className="lg:col-span-7"
         title={rows.length > 1 ? "Your cases" : "Your case"}
         description={`Set the values, then calculate. Up to ${form.max_rows} ${form.max_rows === 1 ? "case" : "cases"}. Values outside the ranges the analyst set are not accepted.`}
         action={
@@ -236,12 +333,20 @@ function TryForm({ client, dashboard, form, preview }: { client: DashboardClient
         {preview ? <p className="text-xs text-hint">Inputs are off in the preview.</p> : null}
         {local.size > 0 ? <p className="text-xs text-hint">Correct the values marked in red to calculate.</p> : null}
       </Section>
-      <Section className="lg:col-span-5" title="The result" description="Only you can see these results.">
-        {predict.isPending ? <Working>Sending your case…</Working> : null}
-        {otherServer ? <InlineMessage tone="error">{dashboardErrorMessage(predict.error)}</InlineMessage> : null}
-        {predict.isError && server.size > 0 ? <InlineMessage tone="error">The model did not accept some values. They are marked at their fields.</InlineMessage> : null}
-        {seq !== null ? <Result client={client} dashboard={dashboard} seq={seq} labels={labels} /> : !predict.isPending ? <p className="text-sm text-muted-foreground">Set the values and select Calculate.</p> : null}
-      </Section>
+      {seq !== null ? (
+        <Result client={client} dashboard={dashboard} seq={seq} labels={labels} />
+      ) : (
+        <ResultCard>
+          {predict.isPending ? <ResultSkeleton /> : null}
+          {otherServer ? <InlineMessage tone="error">{dashboardErrorMessage(predict.error)}</InlineMessage> : null}
+          {predict.isError && server.size > 0 ? <InlineMessage tone="error">The model did not accept some values. They are marked at their fields.</InlineMessage> : null}
+          {predict.isPending ? null : (
+            <p className="rounded-xl border border-dashed border-border-strong p-6 text-sm text-muted-foreground" data-result="empty">
+              Set the values and select Calculate. The numbers of your case show here, then the charts of this dashboard drawn for your case with the observed data.
+            </p>
+          )}
+        </ResultCard>
+      )}
     </div>
   );
 }

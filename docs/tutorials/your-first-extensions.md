@@ -42,6 +42,11 @@ model so.
 4. **What drives it?** Add `avg_price`. Keep the **Standardise** transform (it is on by
    default for a new term). For the prior, keep **normal** and set sigma to 0.5: watch the
    little curve get narrower. Set the sign to **Only lowers** (a negative effect).
+
+    A driver doesn't have to be a column. **Add a driver** also offers **Time**, **Row
+    order** and **Last period's outcome** under "Not a column", and you can add no driver at
+    all. [Your model, no code](../extend/your-model.md#drivers-that-are-not-columns) says
+    what each one needs from your data. For this tutorial, keep the one column.
 5. **Does it differ by group?** Add `region`. Each region gets its own level.
 6. **Name it:** give it the title "Revenue and price, robust to odd weeks". The name fills
    itself in (`revenue-and-price-robust`). Keep the scope at your project.
@@ -106,11 +111,18 @@ The fit in step 1 draws `core.fit_vs_actual`: one line for the prediction and do
 actual values. Let's give its data a new look, with one small panel for each region.
 
 1. Open **Catalog › Plots**, find **Predicted vs actual** and pick **Make a chart template**.
-2. Pick the starter **Predicted against actual, one panel per group**. The preview draws it on
-   example data.
+   The preview starts as that chart, exactly as the platform draws it on example data.
+2. Under **Pick a starting point**, pick **Small multiples**: another kind of chart from the
+   same data, with one small chart for each group. To keep the platform's chart and only
+   restyle it, stay on **As the platform draws it** and use **Change how it looks**.
 3. Give it a title and a caption that a reader understands, such as "Dots near the diagonal
-   are good predictions."
+   are good predictions." They show with the preview.
 4. **Save.**
+
+A chart does not have to start from one chart type. Under **How to start**, choose
+**From a model's tables** to pick the tables behind one or more charts and draw them in one
+chart, for example the predictions over the fan. Such a chart reaches only tables that some
+chart of the model already carries, so it works on every fit that has those charts.
 
 Now open the run of your fit from step 1. Your chart is under **Your charts**, drawn on the
 real data of that fit. Chart templates are for your team: share links and client portals

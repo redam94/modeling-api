@@ -143,6 +143,45 @@ def test_hash_ignores_key_order_and_spelt_out_defaults() -> None:
     assert library_doc_hash(parse_library_doc(changed)) != library_doc_hash(a)
 
 
+def test_drivers_that_are_not_columns_and_no_drivers_parse() -> None:
+    """v0.22: a term may be time, the row order or the lagged outcome, and a model may have
+    no terms. ``source: column`` is the default, so the documents saved before keep their
+    hash."""
+    doc = copy.deepcopy(RECIPE)
+    doc["declarative"]["terms"] = [
+        {"var": "time_trend", "source": "time", "prior": {}},
+        {"var": "row_index", "source": "index", "prior": {}},
+        {"var": "lagged_outcome", "source": "lagged_outcome", "prior": {}},
+    ]
+    parsed = parse_library_doc(doc)
+    assert isinstance(parsed, ModelRecipeDoc) and parsed.declarative is not None
+    assert [t.source for t in parsed.declarative.terms] == ["time", "index", "lagged_outcome"]
+    dumped = parsed.model_dump(mode="json", by_alias=True, exclude_defaults=True)
+    assert [t["source"] for t in dumped["declarative"]["terms"]] == [
+        "time",
+        "index",
+        "lagged_outcome",
+    ]
+    assert parse_library_doc(dumped) == parsed
+    empty = copy.deepcopy(RECIPE)
+    empty["declarative"]["terms"] = []
+    none = parse_library_doc(empty)
+    assert isinstance(none, ModelRecipeDoc) and none.declarative is not None
+    assert none.declarative.terms == []
+    before = parse_library_doc(RECIPE)
+    assert isinstance(before, ModelRecipeDoc) and before.declarative is not None
+    assert [t.source for t in before.declarative.terms] == ["column"] * len(
+        before.declarative.terms
+    )
+    spelt = copy.deepcopy(RECIPE)
+    for t in spelt["declarative"]["terms"]:
+        t["source"] = "column"
+    assert library_doc_hash(parse_library_doc(spelt)) == library_doc_hash(before)
+    assert "source" not in json.dumps(
+        before.model_dump(mode="json", by_alias=True, exclude_defaults=True)
+    )
+
+
 def test_preset_base_is_a_use_ref_and_declarative_the_default() -> None:
     preset = parse_library_doc(PRESET)
     assert isinstance(preset, ModelRecipeDoc)
@@ -190,7 +229,11 @@ def test_preset_base_is_a_use_ref_and_declarative_the_default() -> None:
             lambda d: d["declarative"]["terms"][0].update(formula="price**2"),
             "/declarative/terms/0/formula",
         ),
-        (lambda d: d["declarative"].update(terms=[]), "/declarative/terms"),
+        (lambda d: d["declarative"].pop("terms"), "/declarative/terms"),
+        (
+            lambda d: d["declarative"]["terms"][0].update(source="formula"),
+            "/declarative/terms/0/source",
+        ),
         (lambda d: d["metadata"].update(name="Has Spaces"), "/metadata/name"),
         (lambda d: d["metadata"].update(tags=["a", "a"]), "/metadata/tags"),
         (lambda d: d.update(prep={"item": "lib_nope"}), "/prep/item"),
@@ -381,3 +424,88 @@ def test_non_json_values_are_refused() -> None:
     doc = copy.deepcopy(RECIPE)
     doc["declarative"]["terms"][0]["prior"]["mu"] = float("nan")
     assert _issues(doc) == [("", "The document is not plain JSON.")]
+
+
+# ----------------------------------------------- v0.22: chart templates that read tables
+
+TABLES: dict[str, Any] = {
+    "apiVersion": "mapi/v1",
+    "kind": "ChartTemplate",
+    "metadata": {"name": "fit-and-residuals", "title": "Fit and residuals"},
+    "reads": {
+        "fit": "core.fit_vs_actual@^1/points",
+        "residuals": "core.residuals_over_time/residuals",
+    },
+    "plot": {
+        "layer": [
+            {"data": {"name": "fit"}, "mark": "line"},
+            {"data": {"name": "residuals"}, "mark": "point"},
+        ]
+    },
+}
+ONE_OF = (
+    "A chart template starts from a chart type (source_recipe) or reads a model's tables "
+    "(reads). Give one of them."
+)
+NOT_BOTH = (
+    "A chart template starts from a chart type (source_recipe) or reads a model's tables "
+    "(reads), not both. Remove one of them."
+)
+
+
+def test_a_chart_template_reads_tables_instead_of_a_source_chart() -> None:
+    doc = parse_library_doc(TABLES)
+    assert isinstance(doc, ChartTemplateDoc)
+    assert doc.source_recipe is None
+    assert doc.reads == {
+        "fit": "core.fit_vs_actual@^1/points",
+        "residuals": "core.residuals_over_time/residuals",
+    }
+    tables = doc.tables()
+    assert list(tables) == ["fit", "residuals"]
+    assert (str(tables["fit"].recipe), tables["fit"].dataset) == ("core.fit_vs_actual@^1", "points")
+    assert (str(tables["residuals"].recipe), tables["residuals"].dataset) == (
+        "core.residuals_over_time",
+        "residuals",
+    )
+    assert [str(r) for r in doc.recipes()] == ["core.fit_vs_actual@^1", "core.residuals_over_time"]
+    # it round-trips as it was written: no source_recipe key appears
+    dumped = doc.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    assert dumped == TABLES and "source_recipe" not in dumped
+    assert library_kind(parse_library_doc(dumped)) == "chart_template"
+
+
+def test_a_chart_template_with_a_source_chart_is_as_before() -> None:
+    doc = parse_library_doc(CHART)
+    assert isinstance(doc, ChartTemplateDoc)
+    assert str(doc.source_recipe) == "core.fit_vs_actual@^1" and doc.reads is None
+    assert doc.tables() == {}
+    assert [str(r) for r in doc.recipes()] == ["core.fit_vs_actual@^1"]
+    assert doc.model_dump(mode="json", by_alias=True, exclude_unset=True) == CHART
+
+
+def test_a_chart_template_has_one_way_to_start() -> None:
+    both = {**TABLES, "source_recipe": "core.fit_vs_actual@^1"}
+    assert _issues(both) == [("/reads", NOT_BOTH)]
+    neither = {k: v for k, v in CHART.items() if k != "source_recipe"}
+    assert _issues(neither) == [("/source_recipe", ONE_OF)]
+    assert _issues({**neither, "reads": None}) == [("/source_recipe", ONE_OF)]
+
+
+@pytest.mark.parametrize(
+    ("reads", "pointer", "words"),
+    [
+        ({}, "/reads", "at least 1"),
+        ({f"t{i}": "core.fit_vs_actual/points" for i in range(9)}, "/reads", "at most 8"),
+        ({"fit": "core.fit_vs_actual"}, "/reads/fit", "<recipe id>/<table>"),
+        ({"fit": "Not An Id/points"}, "/reads/fit", "invalid id"),
+        ({"fit": "core.fit_vs_actual/two words"}, "/reads/fit", "<recipe id>/<table>"),
+        ({"fit": "core.fit_vs_actual@/points"}, "/reads/fit", "empty version range"),
+        ({"my table": "core.fit_vs_actual/points"}, "/reads/my table", "pattern"),
+        ({"a.b": "core.fit_vs_actual/points"}, "/reads/a.b", "pattern"),
+    ],
+)
+def test_reads_refusals_point_at_the_entry(reads: Any, pointer: str, words: str) -> None:
+    issues = _issues({**TABLES, "reads": reads})
+    assert [p for p, _ in issues] == [pointer], issues
+    assert words in issues[0][1], issues

@@ -9,17 +9,20 @@ import {
   POSITIVE_DISTS,
   SLOT_PREFIX,
   slotName,
+  type ChartPlotKind,
   type ChartTemplateDoc,
   type DeclarativeModel,
   type GlmFamily,
   type Json,
   type JsonObject,
   type LibraryDoc,
+  type MadeSource,
   type ModelRecipeDoc,
   type PrepPresetDoc,
   type PriorSpec,
   type Sign,
   type StepCallDoc,
+  type TermSource,
   type TermSpec,
   type TransformUse,
   type WorkflowTemplateDoc,
@@ -63,6 +66,45 @@ export const SIGN_OPTIONS: { value: Sign; label: string; words: string }[] = [
   { value: "negative", label: "Only lowers", words: "can only lower it" },
 ];
 
+/**
+ * Drivers that are not columns (v0.22): what the builder offers under "What drives it?", the
+ * name the new variable gets, and the words of the summary. The compiler makes each one on the
+ * dataset the model is used on (`mapi_spec.model_recipes`).
+ */
+export const DRIVER_SOURCE_OPTIONS: { value: MadeSource; label: string; name: string; words: string; hint: string }[] = [
+  {
+    value: "time",
+    label: "Time",
+    name: "time_trend",
+    words: "time (a steady drift over the periods)",
+    hint: "A steady drift up or down over the periods, already standardised. Needs data over time: one row for each period, or for each period and group.",
+  },
+  {
+    value: "index",
+    label: "Row order",
+    name: "row_index",
+    words: "the row order (the row number)",
+    hint: "The number of each row: 0, 1, 2 and so on. On one series over time, it is the number of each period.",
+  },
+  {
+    value: "lagged_outcome",
+    label: "Last period's outcome",
+    name: "lagged_outcome",
+    words: "the outcome of the period before",
+    hint: "The outcome one period earlier in the same group. A first period has none and gets the average outcome of its group. Needs data over time: one row for each period, or for each period and group.",
+  },
+];
+
+/** Where a driver's values come from (a column unless the term says otherwise). */
+export function termSource(t: Pick<TermSpec, "source">): TermSource {
+  return t.source ?? "column";
+}
+
+/** The builder's entry for a driver that is not a column (`undefined` for a column). */
+export function madeSourceOf(t: Pick<TermSpec, "source">): (typeof DRIVER_SOURCE_OPTIONS)[number] | undefined {
+  return DRIVER_SOURCE_OPTIONS.find((o) => o.value === termSource(t));
+}
+
 // ------------------------------------------------------------------------------ names
 
 /** A metadata name (`Slug`) from a title: lower-case letters, digits and `-`, ≤ 64 characters. */
@@ -103,6 +145,18 @@ export function newTerm(variable: string): TermSpec {
   return { var: variable, transform: [{ use: "standardize" }], prior: { dist: "normal", mu: 0, sigma: 1 }, sign: "any" };
 }
 
+/**
+ * A driver the compiler makes. Its variable gets the source's name, numbered when a dataset
+ * column or another driver in `taken` holds it already. Time comes standardised from the
+ * compiler; the other two start standardised like a column (R3).
+ */
+export function newMadeTerm(source: MadeSource, taken: readonly string[]): TermSpec {
+  const base = DRIVER_SOURCE_OPTIONS.find((o) => o.value === source)?.name ?? source;
+  let name = base;
+  for (let n = 2; taken.includes(name); n += 1) name = `${base}_${n}`;
+  return { var: name, source, ...(source === "time" ? {} : { transform: [{ use: "standardize" as const }] }), prior: { dist: "normal", mu: 0, sigma: 1 }, sign: "any" };
+}
+
 export function newModelRecipe(title = ""): ModelRecipeDoc {
   return {
     apiVersion: API_VERSION,
@@ -123,6 +177,37 @@ export function newPrepPreset(title = ""): PrepPresetDoc {
 
 export function newChartTemplate(sourceRecipe: string, plot: JsonObject, title = ""): ChartTemplateDoc {
   return { apiVersion: API_VERSION, kind: "ChartTemplate", metadata: { name: slugify(title, "my-chart"), title, summary: "", tags: [] }, source_recipe: sourceRecipe, plot, caption_plain: "" };
+}
+
+/** `doc` starting from the chart type `sourceRecipe` (a template has one way to start: its tables go). */
+export function withChartSource(doc: ChartTemplateDoc, sourceRecipe: string): ChartTemplateDoc {
+  const { reads: _reads, ...rest } = doc;
+  return { ...rest, source_recipe: sourceRecipe };
+}
+
+/** `doc` reading the tables `reads` (`alias → "<recipe>/<table>"`) and tied to no chart type. */
+export function withChartReads(doc: ChartTemplateDoc, reads: Record<string, string>): ChartTemplateDoc {
+  const { source_recipe: _source, ...rest } = doc;
+  return { ...rest, reads };
+}
+
+/** A name for the table `dataset` that the chart can use and that is not in `taken`: its own name, then `name_2`, `name_3`. */
+export function chartAlias(dataset: string, taken: readonly string[]): string {
+  const cleaned = dataset.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 56);
+  const base = /^[A-Za-z_]/.test(cleaned) ? cleaned : `t_${cleaned}`;
+  if (!taken.includes(base)) return base;
+  let n = 2;
+  while (taken.includes(`${base}_${n}`)) n++;
+  return `${base}_${n}`;
+}
+
+/**
+ * `doc` with the spec `plot` of `kind`. `plot_kind` is written only for a Plotly figure:
+ * Vega-Lite is the default, and a template saved before v0.22 has no such key.
+ */
+export function withChartPlot(doc: ChartTemplateDoc, kind: ChartPlotKind, plot: JsonObject): ChartTemplateDoc {
+  const { plot_kind: _kind, ...rest } = doc;
+  return kind === "plotly" ? { ...rest, plot, plot_kind: "plotly" } : { ...rest, plot };
 }
 
 export function newWorkflowTemplate(document: JsonObject, title = ""): WorkflowTemplateDoc {
@@ -174,7 +259,8 @@ function list(words: string[]): string {
 }
 
 function termWords(t: TermSpec): string {
-  const name = t.label?.trim() ? `${t.label.trim()} (${t.var})` : t.var || "a column you have not picked";
+  const what = madeSourceOf(t)?.words ?? t.var;
+  const name = t.label?.trim() ? `${t.label.trim()} (${what})` : what || "a column you have not picked";
   const tf = (t.transform ?? []).map((c) => TRANSFORM_OPTIONS.find((o) => o.value === c.use)?.words ?? c.use);
   const sign = POSITIVE_DISTS.has(t.prior?.dist ?? "normal") && (t.sign ?? "any") === "any" ? "positive" : (t.sign ?? "any");
   const parts = [name];
@@ -191,7 +277,7 @@ export function summarizeDeclarative(m: DeclarativeModel | null | undefined): st
   const outcome = m.outcome?.var ? `${m.outcome.var}` : "an outcome you have not picked";
   out.push(`Explains ${outcome}, which is ${familyLabel(m.outcome?.family).toLowerCase()}.`);
   const terms = m.terms ?? [];
-  if (!terms.length) out.push("It has no drivers yet. Add at least one.");
+  if (!terms.length) out.push("No drivers: a baseline alone explains it.");
   else out.push(`${terms.length === 1 ? "One driver" : `${terms.length} drivers`}: ${terms.map(termWords).join("; ")}.`);
   const groups = (m.groups ?? []).map((g) => g.dim).filter(Boolean);
   if (groups.length) out.push(`Each ${list(groups)} gets its own starting level.`);

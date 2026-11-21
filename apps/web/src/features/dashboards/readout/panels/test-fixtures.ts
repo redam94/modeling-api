@@ -13,6 +13,8 @@ import type {
   Readout,
   ReadoutHeader,
   ReadoutSnapshot,
+  ScenarioRow,
+  SeriesBlock,
 } from "../../types";
 
 export const CREATED = "2026-10-20T09:40:00Z";
@@ -108,6 +110,92 @@ export function classifierDashboard(over: Partial<ClientDashboard> = {}): Client
   };
 }
 
+// ------------------------------------------------------------------------------ a forecast dashboard
+
+type SeriesPoints = NonNullable<NonNullable<SeriesBlock["series"]>[number]["points"]>;
+
+/** The observed passengers of the four months before the forecast starts. */
+export const FORECAST_OBSERVED: SeriesPoints = [
+  { t: "1960-09-01", actual: 508 },
+  { t: "1960-10-01", actual: 461 },
+  { t: "1960-11-01", actual: 390 },
+  { t: "1960-12-01", actual: 432 },
+];
+
+/** The "fan" panel: `observed` first (when given), then the forecast from January 1961. */
+export function fanBlock(forecast: SeriesPoints, observed: SeriesPoints = []): SeriesBlock {
+  return { kind: "series", panel_id: "fan", title: "Passengers and forecast", intent: "fan", x_kind: "time", split_at: "1961-01-01", series: [{ name: "y_hat", label: "Passengers", points: [...observed, ...forecast] }] };
+}
+
+/**
+ * The panels of the forecast dashboard as a readout carries them: `next` is the subject's KPI,
+ * `fan` the line with its range; the others cannot be drawn from one case (accuracy needs
+ * uploads; the note and the picture are the same for every case).
+ */
+export function forecastBlocks(next: number, fan: SeriesBlock): PanelBlock[] {
+  return [
+    { kind: "kpi", panel_id: "next", title: "Passengers next month", tile: { key: "panel", label: "Passengers next month", value: next, low: next - 30, high: next + 30, unit: "count", panel_id: "next" } },
+    { kind: "unavailable", panel_id: "typical_error", title: "Typical error", reason: "This shows after you send actual results." },
+    fan,
+    { kind: "series", panel_id: "accuracy", title: "Accuracy over time", intent: "accuracy_history", x_kind: "time", series: [{ name: "mape", label: "Accuracy over time", points: [{ t: "2026-08-03", mean: 4.2 }, { t: "2026-09-07", mean: 3.9 }] }] },
+    { kind: "table", panel_id: "next_periods", title: "The next periods", columns: ["Month", "Passengers"], rows: [["1961-01-01", next]] },
+    { kind: "note", panel_id: "about", title: "About this model", text: "A seasonal model of monthly passengers." },
+    { kind: "picture", panel_id: "pic", title: "Seasonal pattern", asset_id: "dsa_01jaf3w1abcdefghjkmnpqrstv", alt: "The seasonal pattern of the fit.", width: 640, height: 400 },
+  ];
+}
+
+/** The Overview's forecast: three months ahead, after the observed months. */
+export const OVERVIEW_FORECAST: SeriesPoints = [
+  { t: "1961-01-01", mean: 445, low: 420, high: 470 },
+  { t: "1961-02-01", mean: 430, low: 400, high: 460 },
+  { t: "1961-03-01", mean: 475, low: 440, high: 510 },
+];
+
+/** A forecast dashboard whose only input is the number of periods ahead (the reported one). */
+export function forecastDashboard(over: Partial<ClientDashboard> = {}): ClientDashboard {
+  return classifierDashboard({
+    id: "dsh_forecast",
+    title: "Passenger Forecast",
+    period_label: "month",
+    preset: "forecast",
+    kpi: { variable: "y_hat", label: "Passengers", unit: "count", currency: null, decimals: 0, value_per_unit: null },
+    subject: { variable: "y_hat", label: "Passengers", unit: "count", decimals: 0 },
+    inputs: { whatif: false, exact: false, actuals: false, refit_requests: false, scenario_rows: true, batch: false },
+    scenario_form: { max_rows: 1, outputs: ["y_hat"], inputs: [], horizon: { dim: "t", min: 1, max: 12, default: 2 } },
+    batch_form: null,
+    sections: ["overview", "try", "history"],
+    latest_readout: readout(3, { snapshot: snapshot({ lead: "We expect 445 passengers next month.", preset: "forecast", panels: forecastBlocks(445, fanBlock(OVERVIEW_FORECAST, FORECAST_OBSERVED)) }) }),
+    ...over,
+  });
+}
+
+/**
+ * The readout of a forecast case two months ahead, as the server answers it: the dashboard's
+ * panels resolved for the case, and one prediction row per period (only the first echoes the
+ * inputs: a forecast scores one case at a time).
+ */
+export function forecastCase(over: { observed?: SeriesPoints } = {}): Partial<Readout> {
+  const forecast: SeriesPoints = [
+    { t: "1961-01-01", mean: 450, low: 420, high: 480 },
+    { t: "1961-02-01", mean: 470, low: 425, high: 515 },
+  ];
+  return {
+    snapshot: snapshot({
+      lead: "We expect 450 passengers next month, likely between 420 and 480.",
+      preset: "forecast",
+      panels: forecastBlocks(450, fanBlock(forecast, over.observed ?? FORECAST_OBSERVED)),
+      inputs_echo: [{ horizon: 2 }],
+      prediction: {
+        band: "outcome",
+        rows: [
+          { inputs: { horizon: 2 }, outputs: { y_hat: { centre: 450, low: 420, high: 480 } } },
+          { inputs: {}, outputs: { y_hat: { centre: 470, low: 425, high: 515 } } },
+        ],
+      },
+    }),
+  };
+}
+
 export const BATCH_TEMPLATE: BatchTemplate = {
   id_column: "case_id",
   max_rows: 3,
@@ -141,8 +229,16 @@ export interface FakeClient extends DashboardClientV2 {
   readouts_: Map<number, Readout>;
 }
 
+export interface FakeClientOptions {
+  kind?: PrincipalKind;
+  actualsTemplate?: ActualsTemplate;
+  onPredict?: () => Promise<never> | null;
+  /** The readout a tried case gives (its snapshot, or a status that is not ready yet). */
+  caseReadout?: (rows: ScenarioRow[]) => Partial<Readout>;
+}
+
 /** An in-memory client: every POST makes a ready readout at once with the given snapshot. */
-export function fakeClient(dashboard: ClientDashboard, opts: { kind?: PrincipalKind; actualsTemplate?: ActualsTemplate; onPredict?: () => Promise<never> | null } = {}): FakeClient {
+export function fakeClient(dashboard: ClientDashboard, opts: FakeClientOptions = {}): FakeClient {
   const readouts = new Map<number, Readout>();
   for (const r of [dashboard.latest_readout].filter(Boolean) as Readout[]) readouts.set(r.seq, r);
   let next = 10;
@@ -194,6 +290,7 @@ export function fakeClient(dashboard: ClientDashboard, opts: { kind?: PrincipalK
           lead: "The model gives a 42% chance of churn for this case.",
           prediction: { band: "mean", rows: body.rows.map((row) => ({ inputs: row, outputs: { churn: { centre: 0.42, low: 0.3, high: 0.55, label: "no", probability: 0.58 } } })) },
         }),
+        ...opts.caseReadout?.(body.rows),
       });
       return Promise.resolve(r);
     },

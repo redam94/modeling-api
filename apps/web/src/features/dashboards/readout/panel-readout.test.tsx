@@ -10,7 +10,7 @@ import { useViewedReadout } from "../chat/viewed-readout";
 import type { ClientDashboard } from "../types";
 import { resetUpgradeNoteMemory } from "./panel-model";
 import { PanelReadout } from "./panel-readout";
-import { classifierDashboard, fakeClient, readout, snapshot } from "./panels/test-fixtures";
+import { classifierDashboard, fakeClient, forecastCase, forecastDashboard, readout, snapshot } from "./panels/test-fixtures";
 import { ReadoutPage } from "./readout-page";
 
 function view(ui: React.ReactNode) {
@@ -348,6 +348,23 @@ describe("History", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => expect(screen.getByTestId("viewed")).toHaveTextContent("null"));
+  });
+
+  it("reads a tried forecast case in History as one case with its periods, in tiles sized by their room", async () => {
+    const d = forecastDashboard();
+    const client = fakeClient(d);
+    client.readouts_.set(7, readout(7, { kind: "prediction", visibility: "private", title: "2 months ahead", mine: true, ...forecastCase() }));
+    view(<PanelReadout client={client} dashboard={d} section="history" />);
+    const list = await screen.findByRole("list", { name: "Readouts" });
+    await userEvent.click(await within(list).findByRole("button", { name: /2 months ahead/ }));
+    const tiles = await screen.findByRole("list", { name: "Predictions" });
+    expect(within(tiles).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Passengers, month 1450Likely between 420 and 480.", "Passengers, month 2470Likely between 425 and 515."]);
+    expect(tiles.className).not.toMatch(/xl:grid-cols-4/);
+    // the panels of the readout are drawn as before (History always drew them)
+    const detail = document.querySelector("[data-readout=detail]") as HTMLElement;
+    expect(within(detail).getByRole("list", { name: "Key numbers of 2 months ahead" })).toBeInTheDocument();
+    expect(detail.querySelector("[data-panel=fan] svg[data-chart=band-line]")).not.toBeNull();
+    expect(detail.querySelector("[data-panel=typical_error]")).not.toBeNull();
   });
 
   it("offers Keep on the viewer's own private tried case, never on somebody else's", async () => {

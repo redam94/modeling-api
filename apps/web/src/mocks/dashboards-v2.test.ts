@@ -360,6 +360,38 @@ describe("layout 2 share links", () => {
     expect((await shared<{ code: string }>(s.session, "POST", "/v1/shared/batch", { inputs: { coords: { image: { dims: ["image"], data: ["a"] } }, data_vars: {} } })).data.code).toBe("DASHBOARD_INPUT_DISABLED");
   });
 
+  it("give a tried forecast case the dashboard's panels for the case: the observed months, then the periods asked", async () => {
+    const f = await openLink(MOCK_SHARE_TOKENS.forecastV2);
+    const shown = f.dashboard.latest_readout?.snapshot?.panels?.find((b) => b.panel_id === "fan");
+    const p = await shared<Readout>(f.session, "POST", "/v1/shared/predictions", { rows: [{ horizon: 3, price: 12 }] }, { "Idempotency-Key": "f-case" });
+    expect(p.status).toBe(202);
+    let r = p.data;
+    for (let i = 0; i < 20 && r.status !== "ready"; i++) {
+      await wait(20);
+      r = (await shared<Readout>(f.session, "GET", `/v1/shared/readouts/${p.data.seq}`)).data;
+    }
+    const fan = r.snapshot?.panels?.find((b) => b.panel_id === "fan");
+    if (fan?.kind !== "series" || shown?.kind !== "series") throw new Error("the fan panel is a series");
+    const points = fan.series?.[0]?.points ?? [];
+    const observed = points.filter((x) => x.actual != null);
+    const ahead = points.filter((x) => x.mean != null);
+    // what happened (the months of the fit, as on the Overview), then the three months asked
+    const seen = (shown.series?.[0]?.points ?? []).filter((x) => x.actual != null && x.t < "2020-01-01");
+    expect(observed).toEqual(seen);
+    expect(observed.length).toBeGreaterThan(12);
+    expect(ahead.map((x) => x.t)).toEqual(["2020-01-01", "2020-02-01", "2020-03-01"]);
+    expect(fan.split_at).toBe("2020-01-01");
+    // a higher price lowers the visits: the chart moves with the case, like its number
+    const first = r.snapshot?.prediction?.rows?.[0]?.outputs?.y_hat;
+    expect(ahead[0]?.mean).toBeCloseTo(first?.centre ?? NaN, 6);
+    expect(ahead[0]?.mean).toBeLessThan((shown.series?.[0]?.points ?? []).find((x) => x.t === "2020-01-01")?.mean ?? 0);
+    const table = r.snapshot?.panels?.find((b) => b.panel_id === "next_periods");
+    expect(table?.kind === "table" && table.rows?.map((row) => row[0])).toEqual(["2020-01-01", "2020-02-01", "2020-03-01"]);
+    const total = r.snapshot?.panels?.find((b) => b.panel_id === "horizon_total");
+    expect(total?.kind === "kpi" && total.tile.caption).toBe("The total over the next 3 periods");
+    expect(total?.kind === "kpi" && total.tile.value).toBeCloseTo(ahead.reduce((a, x) => a + (x.mean ?? 0), 0), 6);
+  });
+
   it("open the forecast and upgraded MMM links", async () => {
     const f = await openLink(MOCK_SHARE_TOKENS.forecastV2);
     expect(f.dashboard.sections).toEqual(["overview", "try", "accuracy", "history"]);

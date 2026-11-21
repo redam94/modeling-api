@@ -20,6 +20,7 @@ import type {
   PlotEmbedCreate,
   PlotRender,
   PlotRenderRequest,
+  PlotSpec,
   Problem,
   ScoreSummary,
   PromotionGateDecision,
@@ -46,6 +47,21 @@ export const WEBHOOK_ID = "whk_01jaf3w1x2y3z4a5b6c7d8e9f0";
 export const WEBHOOK_DISABLED_ID = "whk_01jaf3w1x2y3z4a5b6c7d8e9g1";
 export const SAVED_PLOT_ID = "plt_01jaf3p1q2r3s4t5v6w7x8y9z0";
 export const SAVED_PLOTLY_ID = "plt_01jaf3p1q2r3s4t5v6w7x8y9z1";
+
+/** The hand-written Plotly plot of the mock workspace (its data is inside the spec). */
+const plotlySpec: PlotSpec = {
+  id: "spend-by-market",
+  title: "Spend by market (3D)",
+  kind: "plotly",
+  spec: {
+    data: [{ type: "bar", x: ["DE", "FR", "ES", "IT"], y: [42, 31, 18, 24], name: "Spend" }],
+    layout: { xaxis: { title: { text: "Market" } }, yaxis: { title: { text: "Spend (k)" } } },
+  },
+  datasets: {},
+  schema_version: "v5",
+  persona: "both",
+  provenance: { author: "ana", generated_at: "2026-10-13T10:00:00Z" },
+};
 export const EMBED_ID = "emb_01jaf3e1m2b3d4e5f6g7h8j9k0";
 
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
@@ -347,6 +363,7 @@ export function createIntegrationsState(): IntegrationsState {
         provenance: "author",
         recipe: null,
         embeddable: false,
+        spec: plotlySpec,
         created_by: ana,
         created_at: "2026-10-13T10:00:00Z",
         updated_at: "2026-10-13T10:00:00Z",

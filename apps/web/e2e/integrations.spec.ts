@@ -141,10 +141,16 @@ test("an embed link is created for a saved plot and renders download", async ({ 
   await card.getByRole("button", { name: "Download SVG" }).click();
   expect((await download).suggestedFilename()).toBe("EU_posterior_predictive_fan_v1.svg");
 
+  // The server refuses Plotly: the sandbox on the card makes the file, so the click still downloads.
   const plotly = page.getByTestId("saved-plot").filter({ hasText: "Spend by market (3D)" });
+  const png = page.waitForEvent("download");
   await plotly.getByRole("button", { name: "Download PNG" }).click();
+  expect((await png).suggestedFilename()).toBe("Spend_by_market_3D.png");
   await expect(plotly.getByTestId("plotly-refused")).toBeVisible();
   await expect(plotly.getByRole("button", { name: "Download PDF" })).toBeDisabled();
+  const svg = page.waitForEvent("download");
+  await plotly.getByRole("button", { name: "Download SVG" }).click();
+  expect((await svg).suggestedFilename()).toBe("Spend_by_market_3D.svg");
 });
 
 test("sign-up links the terms it asks to accept, which open without a session", async ({ page, context }) => {

@@ -6,4 +6,4 @@
  * case, Check accuracy, Score a file) are lazy chunks of their own, each with a budget.
  */
 export { HeavyBlock } from "./heavy-blocks";
-export { ReadoutResults } from "./results";
+export { PredictionView, ReadoutResults } from "./results";

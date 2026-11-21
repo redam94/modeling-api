@@ -21,11 +21,42 @@ Data shape (WP0 probe (b)). The model reads one row per observation on the canon
 * a dense ``(time, group)`` panel (what the upload page makes of a flat CSV with a group
   column) gets the built-in ``core.to_long`` step (``group_dim`` = the group, ``within_dim``
   = the other dim), which gives ``obs`` rows, ``{g}_idx`` and the ``{g}`` dim;
+* one time series (a long table whose row dim is a time dim) is bound like any long table;
+  ``obs`` then keeps its dates, so the model is told ``row_kind: time`` and the recipe needs
+  ``tabular.declarative_glm@^1.1`` (v0.22; every other shape compiles as before);
 * anything else is ``LIBRARY_DATA_SHAPE`` with a hint.
 
 Transforms become steps ``t<i>_<use>`` (``use`` = ``core.<use>@^1``, ``vars`` = the terms'
 variables in term order). Identical transforms (same use and settings at the same position
 of the terms' transform lists) are merged into one step, so each variable keeps its order.
+
+Drivers that are not columns (v0.22, ``TermSpec.source``). A term's ``var`` is then the name
+of a new variable that built-in steps ``d<i>_<use>`` make from the dataset the recipe is
+used on:
+
+* ``time``: the time dim as a number (``core.formula`` reads the coordinate), standardised
+  with the fit's mean and spread (``core.standardize``, so new periods continue the same
+  line). On a ``(time, group)`` grid it is made on the grid, before ``core.to_long``.
+* ``lagged_outcome``: the outcome one period earlier within each group (``core.lag`` along
+  the time dim writes ``y_lagged``; ``core.formula`` takes its one lag as the new variable),
+  also before ``core.to_long``. A first period has no earlier value. No built-in step can
+  drop it (``core.filter_coords`` needs the label, which a schema does not hold, and
+  ``core.to_long`` drops by a boolean mask that no step makes), and 0 would make the row a
+  high-leverage point when the outcome is far from 0. So ``core.impute`` gives it the mean
+  of the lagged outcome over time, learned at fit: one mean for each group on a grid, the
+  mean of the series otherwise (a group the fit did not see gets the mean of the groups).
+  No row is dropped.
+* ``index``: the row number, after the shape step. Numbered rows (a long table, or the rows
+  ``core.to_long`` makes): ``core.formula`` reads the ``obs`` coordinate. One time series:
+  the number of the period since the first one (``core.trend``, unscaled, writes
+  ``obs_step``; ``core.formula`` copies it), which needs a time dim with a frequency.
+
+Time and the lagged outcome need a time dim: the within dim of a grid, or the row dim of a
+time series. A long table with numbered rows has none: ``LIBRARY_DATA_SHAPE`` at the term's
+``source``. A model may also have no terms at all: it then explains the outcome with its
+intercept and groups.
+
+The pipeline order is prep steps, time drivers, shape step, row drivers, transforms.
 
 Every issue points into the recipe document (``/declarative/terms/2/prior/sigma``). This
 module is pure and JSON-only.
@@ -40,7 +71,7 @@ from typing import Any, Final, Literal
 
 from pydantic import JsonValue
 
-from mapi_spec.catalog import Catalog, ModelCatalogEntry
+from mapi_spec.catalog import Catalog, ModelCatalogEntry, StepCatalogEntry
 from mapi_spec.effects import EffectInput, propagate
 from mapi_spec.errors import ErrorCode, Issue, Severity, has_errors, json_pointer
 from mapi_spec.library import (
@@ -84,6 +115,8 @@ __all__ = [
 
 DECLARATIVE_MODEL_ID: Final = "tabular.declarative_glm"
 DECLARATIVE_MODEL_RANGE: Final = "^1"
+SERIES_MODEL_RANGE: Final = "^1.1"
+"""The model range of a recipe used on one time series (``row_kind``, v1.1 of the model)."""
 FALLBACK_MODEL_ID: Final = "tabular.hierarchical_glm"
 FALLBACK_MODEL_RANGE: Final = "^1.1"
 CompileTarget = Literal["declarative", "fallback"]
@@ -113,6 +146,25 @@ _NO_MU_DISTS: Final = frozenset({"half_normal", "exponential"})
 _SHAPE_HINT: Final = (
     "Map the row number as the dim (long layout), or upload one row for each period and group."
 )
+_TIME_HINT: Final = (
+    "Upload one row for each period, or one row for each period and group with that group "
+    "in the model."
+)
+_SOURCE_WORDS: Final[Mapping[str, str]] = {
+    "time": "Time",
+    "index": "The row order",
+    "lagged_outcome": "The lagged outcome",
+}
+"""A made driver in the words of the messages (``TermSpec.source`` other than ``column``)."""
+LAG_DIM: Final = "lag"
+"""The dim ``core.lag`` adds (its default ``lag_dim``)."""
+LAGGED_VAR: Final = f"{TARGET_VAR}_lagged"
+"""The variable ``core.lag`` writes for the outcome (``{v}_lagged``; the outcome is bound to
+``y`` before the pipeline runs)."""
+PERIOD_VAR: Final = f"{ROW_DIM}_step"
+"""The period number ``core.trend`` writes on one time series (the row order there)."""
+RowKind = Literal["integer", "time"]
+"""``row_kind`` of ``tabular.declarative_glm``: numbered rows, or the periods of a series."""
 
 LibraryResolver = Callable[[LibraryRef, LibraryKind], LibraryDoc | None]
 """Look up a referenced library item (scope-aware); ``None`` when it does not exist."""
@@ -179,7 +231,9 @@ def _prior(p: PriorSpec) -> dict[str, JsonValue]:
     return out
 
 
-def declarative_settings(m: DeclarativeModel) -> dict[str, JsonValue]:
+def declarative_settings(
+    m: DeclarativeModel, *, row_kind: RowKind = "integer"
+) -> dict[str, JsonValue]:
     """The exact ``tabular.declarative_glm`` settings JSON of a declarative model::
 
         {"family": "negative_binomial",            # + "n_categories" for ordinal
@@ -192,7 +246,8 @@ def declarative_settings(m: DeclarativeModel) -> dict[str, JsonValue]:
          "group_sigma": {"store": {"dist": "half_normal", "mu": 0.0, "sigma": 1.0}},
          "noise": {"dist": "half_normal", "mu": 0.0, "sigma": 1.0}}
 
-    A prior's ``nu`` is present only when set; a term's ``varies_by`` only when set.
+    A prior's ``nu`` is present only when set; a term's ``varies_by`` only when set;
+    ``row_kind`` (last) only for one time series (``"time"``).
     """
     out: dict[str, JsonValue] = {"family": m.outcome.family}
     if m.outcome.n_categories is not None:
@@ -210,6 +265,8 @@ def declarative_settings(m: DeclarativeModel) -> dict[str, JsonValue]:
     out["intercept"] = _prior(m.intercept)
     out["group_sigma"] = {g.dim: _prior(g.sigma_prior) for g in m.groups}
     out["noise"] = _prior(m.noise)
+    if row_kind != "integer":
+        out["row_kind"] = row_kind
     return out
 
 
@@ -256,7 +313,7 @@ def fallback_settings(m: DeclarativeModel) -> tuple[dict[str, JsonValue], list[I
         "varying_slopes": [t.var for t in m.terms if t.varies_by is not None],
         "intercept_sigma": m.intercept.sigma,
         "group_sigma_scale": m.groups[0].sigma_prior.sigma if m.groups else 1.0,
-        "beta_sigma": max(t.prior.sigma for t in m.terms),
+        "beta_sigma": max((t.prior.sigma for t in m.terms), default=1.0),
         "noise_sigma": m.noise.sigma,
     }
     if m.outcome.n_categories is not None:
@@ -296,9 +353,28 @@ def _declarative_issues(m: DeclarativeModel) -> list[Issue]:
         )
     groups = [g.dim for g in m.groups]
     term_vars = [t.var for t in m.terms]
+    kept: set[str] = set()  # names the steps of the made drivers write themselves
+    if any(t.source == "lagged_outcome" for t in m.terms):
+        kept |= {LAGGED_VAR, LAG_DIM}
+    if any(t.source == "index" for t in m.terms):
+        kept.add(PERIOD_VAR)
     seen: set[str] = set()
+    made: set[str] = set()
     for i, t in enumerate(m.terms):
         ptr = json_pointer("declarative", "terms", i)
+        if t.source != "column":
+            if t.source in made:
+                issues.append(
+                    _issue(ptr + "/source", f"{_SOURCE_WORDS[t.source]} is already a driver.")
+                )
+            made.add(t.source)
+            if t.var in kept:
+                issues.append(
+                    _issue(
+                        ptr + "/var",
+                        f"The name {t.var!r} is kept for the model. Rename the driver.",
+                    )
+                )
         if t.var in seen:
             issues.append(_issue(ptr + "/var", f"Variable {t.var!r} is in more than one term."))
         seen.add(t.var)
@@ -373,6 +449,35 @@ class _Transform:
     pointer: str  # the first term transform merged into this step
 
 
+def _step_use(use: str) -> str:
+    """The reference of the built-in step ``use`` (``core.<use>@^1``)."""
+    return f"core.{use}@{STEP_RANGE}"
+
+
+def _step_entry(
+    use: str, catalog: Catalog, issues: list[Issue], pointer: str
+) -> StepCatalogEntry | None:
+    """The catalog entry of the built-in step ``use``, or an issue at ``pointer``."""
+    ref = UseRef.parse(_step_use(use))
+    entry = catalog.resolve_step(ref)
+    if entry is None:
+        issues.append(
+            _issue(
+                pointer,
+                f"The step {str(ref)!r} is not in the current catalog.",
+                code=ErrorCode.EXTENSION_UNAVAILABLE,
+            )
+        )
+    return entry
+
+
+def _step_call(prefix: str, n: int, use: str, with_: Mapping[str, Any]) -> StepCall:
+    """The compiled step ``<prefix><n>_<use>`` (``t`` for transforms, ``d`` for drivers)."""
+    return StepCall.model_validate(
+        {"id": f"{prefix}{n}_{use}", "use": _step_use(use), "with": dict(with_)}
+    )
+
+
 def _transform_steps(
     m: DeclarativeModel, catalog: Catalog, issues: list[Issue]
 ) -> tuple[list[StepCall], list[str]]:
@@ -384,17 +489,8 @@ def _transform_steps(
             with_ = {k: v for k, v in tr.with_.items() if k != "vars"}
             if tr.use in _SCALE_STEPS and "over" not in with_:
                 with_["over"] = [ROW_DIM]
-            ref = UseRef.parse(f"core.{tr.use}@{STEP_RANGE}")
-            entry = catalog.resolve_step(ref)
-            if entry is None:
-                issues.append(
-                    _issue(
-                        ptr + "/use",
-                        f"The step {str(ref)!r} is not in the current catalog.",
-                        code=ErrorCode.EXTENSION_UNAVAILABLE,
-                    )
-                )
-            else:
+            entry = _step_entry(tr.use, catalog, issues, ptr + "/use")
+            if entry is not None:
                 issues.extend(
                     x.model_copy(update={"code": ErrorCode.LIBRARY_INVALID})
                     for x in validate_settings(
@@ -411,41 +507,192 @@ def _transform_steps(
     steps: list[StepCall] = []
     pointers: list[str] = []
     for n, (_, step) in enumerate(ordered):
-        steps.append(
-            StepCall.model_validate(
-                {
-                    "id": f"t{n}_{step.use}",
-                    "use": f"core.{step.use}@{STEP_RANGE}",
-                    "with": {"vars": step.vars, **step.with_},
-                }
-            )
-        )
+        steps.append(_step_call("t", n, step.use, {"vars": step.vars, **step.with_}))
         pointers.append(step.pointer)
     return steps, pointers
+
+
+# -------------------------------------------------------------------------------- drivers
+
+
+@dataclass(frozen=True, slots=True)
+class _Rows:
+    """Where the outcome's values sit, for the drivers the compiler makes."""
+
+    dims: tuple[str, ...]
+    """The outcome's dims at the steps before the shape step (after the binding)."""
+    time: str | None
+    """The time dim among them: the within dim of a ``(time, group)`` grid, or the row dim
+    of one time series; ``None`` when the data has none."""
+    label: str
+    """The dataset's own name of the row dim (a long table) or of the within dim (a grid)."""
+    numbered: bool
+    """The rows the model reads carry numbers (an integer row dim, or ``core.to_long``)."""
+    spaced: bool = True
+    """One time series only: its time dim has a frequency (its periods can be counted)."""
+
+
+@dataclass(slots=True)
+class _Drivers:
+    """The steps of the made drivers: ``grid`` before the shape step, ``rows`` after it."""
+
+    grid: list[StepCall] = field(default_factory=list)
+    rows: list[StepCall] = field(default_factory=list)
+    grid_pointers: list[str] = field(default_factory=list)
+    row_pointers: list[str] = field(default_factory=list)
+    grid_vars: list[str] = field(default_factory=list)
+    """New variables on the grid (the shape step must list them)."""
+
+
+def _driver_steps(
+    m: DeclarativeModel, rows: _Rows, catalog: Catalog, issues: list[Issue]
+) -> _Drivers:
+    """The steps that make the terms whose ``source`` is not a column (see the module
+    docstring), numbered ``d<n>_<use>`` in pipeline order, with an issue at the term's
+    ``source`` for each driver the data cannot give."""
+    grid: list[tuple[str, dict[str, JsonValue], str]] = []
+    after: list[tuple[str, dict[str, JsonValue], str]] = []
+    out = _Drivers()
+    dims: list[JsonValue] = list(rows.dims)
+    for i, t in enumerate(m.terms):
+        if t.source == "column":
+            continue
+        ptr = json_pointer("declarative", "terms", i, "source")
+        words = _SOURCE_WORDS[t.source]
+        if t.source == "index":
+            if rows.numbered:
+                after.append(("formula", {"out": t.var, "expr": ROW_DIM, "dims": [ROW_DIM]}, ptr))
+            elif rows.time is None:
+                issues.append(
+                    _issue(
+                        ptr,
+                        f"{words} needs numbered rows. The rows of this dataset are labelled "
+                        f"by {rows.label!r}.",
+                        code=ErrorCode.LIBRARY_DATA_SHAPE,
+                        action=_SHAPE_HINT,
+                    )
+                )
+            elif not rows.spaced:
+                issues.append(
+                    _issue(
+                        ptr,
+                        f"{words} needs evenly spaced periods, and the time dimension "
+                        f"{rows.label!r} has no frequency.",
+                        code=ErrorCode.LIBRARY_DATA_SHAPE,
+                        action="Use time as the driver, or give the time dimension a frequency.",
+                    )
+                )
+            else:  # one time series: its rows carry dates, so count the periods
+                counted: dict[str, JsonValue] = {
+                    "along": rows.time,
+                    "out": PERIOD_VAR,
+                    "scale_to_fit": False,
+                }
+                after.append(("trend", counted, ptr))
+                after.append(("formula", {"out": t.var, "expr": PERIOD_VAR, "dims": dims}, ptr))
+            continue
+        if rows.time is None:
+            issues.append(
+                _issue(
+                    ptr,
+                    f"{words} needs a time dimension, and this dataset has none.",
+                    code=ErrorCode.LIBRARY_DATA_SHAPE,
+                    action=_TIME_HINT,
+                )
+            )
+            continue
+        if t.source == "time":
+            # the coordinate as a number, on the scale of the fit (the state of standardize)
+            grid.append(("formula", {"out": t.var, "expr": rows.time, "dims": dims}, ptr))
+            grid.append(("standardize", {"vars": [t.var], "over": dims}, ptr))
+            out.grid_vars.append(t.var)
+        else:
+            grid.append(("lag", {"vars": [TARGET_VAR], "along": rows.time, "lags": [1]}, ptr))
+            # a first period has no period before it: the mean over time, learned at fit
+            # (one for each group of a grid), never 0 and never a dropped row
+            mean: dict[str, JsonValue] = {
+                "vars": [LAGGED_VAR],
+                "method": "mean",
+                "over": [rows.time],
+                "unseen_levels": "pooled",
+            }
+            grid.append(("impute", mean, ptr))
+            reduce = f"sum({LAGGED_VAR}, '{LAG_DIM}')"  # its one lag, without the lag dim
+            grid.append(("formula", {"out": t.var, "expr": reduce, "dims": dims}, ptr))
+            out.grid_vars += [LAGGED_VAR, t.var]
+    for n, (use, with_, ptr) in enumerate([*grid, *after]):
+        entry = _step_entry(use, catalog, issues, ptr)
+        if entry is not None:  # the settings are generated: the issues point at the term
+            issues.extend(
+                x.model_copy(update={"code": ErrorCode.LIBRARY_INVALID, "pointer": ptr})
+                for x in validate_settings(entry.settings_schema, with_, ptr)
+            )
+        steps, pointers = (
+            (out.grid, out.grid_pointers) if n < len(grid) else (out.rows, out.row_pointers)
+        )
+        steps.append(_step_call("d", n, use, with_))
+        pointers.append(ptr)
+    return out
 
 
 # ----------------------------------------------------------------------------- data shape
 
 
+def _is_series(m: DeclarativeModel, schema: DataSchema) -> bool:
+    """The outcome is one time series: its only dim is a time dim (no group dim)."""
+    ov = schema.vars.get(m.outcome.var)
+    if ov is None or len(ov.dims) != 1:
+        return False
+    dim = schema.dims.get(ov.dims[0])
+    return dim is not None and dim.kind == "time"
+
+
 def _shape(
-    m: DeclarativeModel, schema: DataSchema, target: CompileTarget, issues: list[Issue]
-) -> tuple[Binding, list[StepCall]]:
-    """The binding and shape steps that give the model one row per observation on ``obs``."""
+    m: DeclarativeModel,
+    schema: DataSchema,
+    target: CompileTarget,
+    catalog: Catalog,
+    issues: list[Issue],
+) -> tuple[Binding, list[StepCall], list[str]]:
+    """The binding and the steps that give the model one row per observation on ``obs``
+    (the shape step, with the made drivers around it), and the doc pointer of each step."""
     o = m.outcome
     ov = schema.vars.get(o.var)
     if ov is None:
         issues.append(_issue("/declarative/outcome/var", f"The dataset has no variable {o.var!r}."))
-        return Binding(), []
+        return Binding(), [], []
     bad = False
+    series = _is_series(m, schema)
+    columns = [(i, t) for i, t in enumerate(m.terms) if t.source == "column"]
     for i, t in enumerate(m.terms):
-        if t.var not in schema.vars:
+        ptr = json_pointer("declarative", "terms", i)
+        taken = t.var in schema.vars or t.var in schema.dims
+        if t.source == "column" and t.var not in schema.vars:
+            issues.append(_issue(ptr + "/var", f"The dataset has no variable {t.var!r}."))
+            bad = True
+        elif t.source != "column" and taken:
             issues.append(
                 _issue(
-                    json_pointer("declarative", "terms", i, "var"),
-                    f"The dataset has no variable {t.var!r}.",
+                    ptr + "/var",
+                    f"The dataset already has a column {t.var!r}. Rename the driver.",
                 )
             )
             bad = True
+        writes: tuple[str, ...] = ()  # what the steps of this driver write besides ``var``
+        if t.source == "lagged_outcome":
+            writes = (LAGGED_VAR, LAG_DIM)
+        elif t.source == "index" and series:
+            writes = (PERIOD_VAR,)
+        for name in writes:
+            if name != o.var and (name in schema.vars or name in schema.dims):
+                issues.append(
+                    _issue(
+                        ptr + "/source",
+                        f"{_SOURCE_WORDS[t.source]} makes a column {name!r}, and the dataset "
+                        "already has one. Rename that column.",
+                    )
+                )
+                bad = True
     for i, g in enumerate(m.groups):
         if g.dim not in schema.vars and g.dim not in schema.dims:
             issues.append(
@@ -456,13 +703,13 @@ def _shape(
             )
             bad = True
     if bad:
-        return Binding(), []
+        return Binding(), [], []
 
-    def shape_error(pointer: str, message: str) -> tuple[Binding, list[StepCall]]:
+    def shape_error(pointer: str, message: str) -> tuple[Binding, list[StepCall], list[str]]:
         issues.append(
             _issue(pointer, message, code=ErrorCode.LIBRARY_DATA_SHAPE, action=_SHAPE_HINT)
         )
-        return Binding(), []
+        return Binding(), [], []
 
     bind_vars = {TARGET_VAR: o.var} if o.var != TARGET_VAR else {}
     dims = ov.dims
@@ -473,7 +720,7 @@ def _shape(
                 "/declarative/outcome/var",
                 f"The dataset already has a {ROW_DIM!r} that is not its rows.",
             )
-        for i, t in enumerate(m.terms):
+        for i, t in columns:
             if schema.vars[t.var].dims != (row,):
                 return shape_error(
                     json_pointer("declarative", "terms", i, "var"),
@@ -500,7 +747,20 @@ def _shape(
                         f"Group dim {g.dim!r} needs an index variable {g.dim}_idx over the rows.",
                     )
         bind_dims = {ROW_DIM: row} if row != ROW_DIM else {}
-        return Binding(dims=bind_dims, vars=bind_vars), []
+        rdim = schema.dims.get(row)
+        rows = _Rows(
+            (ROW_DIM,),
+            ROW_DIM if series else None,
+            row,
+            numbered=rdim is not None and rdim.kind == "integer",
+            spaced=rdim is not None and rdim.freq is not None,
+        )
+        made = _driver_steps(m, rows, catalog, issues)
+        return (
+            Binding(dims=bind_dims, vars=bind_vars),
+            [*made.grid, *made.rows],
+            [*made.grid_pointers, *made.row_pointers],
+        )
 
     dim_groups = [g.dim for g in m.groups if g.dim in dims]
     if len(dims) == 2 and len(dim_groups) == 1:  # a dense (time, group) panel → long rows
@@ -512,7 +772,7 @@ def _shape(
                 f"The dataset already has a {ROW_DIM!r}. It cannot be made long.",
             )
         grid = set(dims)
-        for i, t in enumerate(m.terms):
+        for i, t in columns:
             if set(schema.vars[t.var].dims) != grid:
                 return shape_error(
                     json_pointer("declarative", "terms", i, "var"),
@@ -531,6 +791,13 @@ def _shape(
                     json_pointer("declarative", "groups", i, "dim"),
                     "The fallback model needs exactly one group.",
                 )
+        is_time = within in schema.dims and schema.dims[within].kind == "time"
+        made = _driver_steps(
+            m,
+            _Rows(tuple(dims), within if is_time else None, within, numbered=True),
+            catalog,
+            issues,
+        )
         # the step runs after the binding: it sees the outcome as ``y``
         on_grid = [
             TARGET_VAR if n == o.var else n for n, v in schema.vars.items() if set(v.dims) == grid
@@ -543,11 +810,15 @@ def _shape(
                     "group_dim": group,
                     "within_dim": within,
                     "row_dim": ROW_DIM,
-                    "vars": on_grid,
+                    "vars": [*on_grid, *made.grid_vars],
                 },
             }
         )
-        return Binding(vars=bind_vars), [step]
+        return (
+            Binding(vars=bind_vars),
+            [*made.grid, step, *made.rows],
+            [*made.grid_pointers, "/declarative/groups", *made.row_pointers],
+        )
     return shape_error(
         "/declarative/outcome/var",
         f"The outcome {o.var!r} has dims {list(dims)}. The model needs one row "
@@ -721,6 +992,7 @@ def compile_model_recipe(
     fit = doc.fit if doc.fit is not None else FitConfig()
     bind = Binding()
     shape_steps: list[StepCall] = []
+    shape_ptrs: list[str] = []
     transform_steps: list[StepCall] = []
     transform_ptrs: list[str] = []
 
@@ -747,8 +1019,11 @@ def compile_model_recipe(
                 )
             issues.extend(_declarative_issues(m))
             if target == "declarative":
-                use = UseRef.parse(f"{DECLARATIVE_MODEL_ID}@{DECLARATIVE_MODEL_RANGE}")
-                settings = declarative_settings(m)
+                # one time series keeps its dates on the row dim: the model must know (v1.1)
+                series = schema is not None and _is_series(m, schema)
+                rng = SERIES_MODEL_RANGE if series else DECLARATIVE_MODEL_RANGE
+                use = UseRef.parse(f"{DECLARATIVE_MODEL_ID}@{rng}")
+                settings = declarative_settings(m, row_kind="time" if series else "integer")
             else:
                 use = UseRef.parse(f"{FALLBACK_MODEL_ID}@{FALLBACK_MODEL_RANGE}")
                 settings, fb = fallback_settings(m)
@@ -774,7 +1049,7 @@ def compile_model_recipe(
             model = ModelBlock(use=use, settings=settings, fit=fit)
             transform_steps, transform_ptrs = _transform_steps(m, catalog, issues)
             if schema is not None:
-                bind, shape_steps = _shape(m, schema, target, issues)
+                bind, shape_steps, shape_ptrs = _shape(m, schema, target, catalog, issues)
             else:
                 bind = Binding(
                     vars={TARGET_VAR: m.outcome.var} if m.outcome.var != TARGET_VAR else {}
@@ -820,10 +1095,11 @@ def compile_model_recipe(
                     )
                 )
                 continue
-            # a chart template restyles the stored plot of its source recipe: draw it
-            src = chart.source_recipe
-            if all(p.id != src.id for p in plots) and catalog.resolve_plot(src) is not None:
-                plots.append(src)
+            # a chart template draws on the stored plot of its source recipe, or of each
+            # recipe whose tables it reads (v0.22): draw them
+            for src in chart.recipes():
+                if all(p.id != src.id for p in plots) and catalog.resolve_plot(src) is not None:
+                    plots.append(src)
 
     pipeline = [*prep_steps, *shape_steps, *transform_steps]
     if schema is not None and not has_errors(issues):
@@ -833,9 +1109,7 @@ def compile_model_recipe(
                 bind,
                 pipeline,
                 catalog,
-                ["/prep"] * len(prep_steps)
-                + ["/declarative/groups"] * len(shape_steps)
-                + transform_ptrs,
+                ["/prep"] * len(prep_steps) + shape_ptrs + transform_ptrs,
             )
         )
     return CompiledModel(

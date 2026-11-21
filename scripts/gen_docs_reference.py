@@ -331,7 +331,7 @@ def extension_points_page() -> str:
         f"| Workflow template | `WorkflowTemplate` | `{library.LABEL_TEMPLATE}` |",
         "",
         f"- Document size: at most {library.LIBRARY_DOC_MAX_BYTES:,} B; a chart template's "
-        f"Vega-Lite spec at most {library.PLOT_SPEC_MAX_BYTES:,} B.",
+        f"spec (Vega-Lite or Plotly) at most {library.PLOT_SPEC_MAX_BYTES:,} B.",
         f"- Items per tenant: {library.MAX_ITEMS_PER_TENANT}; revisions per item: "
         f"{library.MAX_REVISIONS_PER_ITEM}.",
         f"- A declarative model recipe compiles to `{model_recipes.DECLARATIVE_MODEL_ID}@"

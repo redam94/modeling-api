@@ -5,6 +5,76 @@ milestone releases are tagged on `main`.
 
 ## [Unreleased]
 
+### Charts you can change, more drivers, and an Explorer for each model (v0.22)
+
+The chart builder starts from the chart you picked and changes that picture. A chart
+template can also read a model's tables with no source chart. The question "What drives
+it?" of the model builder accepts time, the row order, the outcome of the period before,
+or nothing. The Model Explorer shows the plots of the Plots tab and the diagnostics that
+fit the model. A saved Plotly plot always has a working export.
+
+#### Added
+- Make your own, charts: a chart template can start **from a model's tables**. It names the
+  tables it reads (`reads`: a name for each `<recipe>/<dataset>`, at most 8) and has no
+  `source_recipe`. One chart can layer tables that no platform chart draws together. The
+  template is offered on each model version that has every chart it reads. It reaches only
+  tables that a chart of the model already carries.
+- Make your own, charts: the simple editor also draws a histogram, a box plot, a heatmap,
+  stacked bars and a scatter. **Change how it looks** sets the axis titles, the heading,
+  the palette colours, the colour scale, the weight of lines and dots, the legend and the
+  chart height and width.
+- Make your own, charts: a template records what its spec is (`plot_kind`: `vega-lite` or
+  `plotly`). A Plotly template is checked, previewed and applied as Plotly, with the same
+  rules: it carries no data, it reads datasets by name (`{"$ref": "<dataset>.<column>"}`),
+  it passes the plot sanitizer and it is never shown in share links.
+- Make your own, models: a driver can be **Time**, **Row order** or **Last period's
+  outcome** (`source`: `time`, `index`, `lagged_outcome`), and a model can have no drivers.
+  The first period of a lagged outcome gets the average outcome of its group.
+- `tabular.declarative_glm` 1.1.0: the setting `row_kind` (`integer` or `time`). Your own
+  model now fits on one time series with no group.
+- Model Explorer: the page **Model plots** shows each plot of the Plots tab and **Your
+  charts**, with the same export buttons. A link can open it (`?section=plots`).
+- Model Explorer: the Diagnostics page shows the diagnostics table of the version and the
+  diagnostic plots the model made, in groups (sampling, fit and predictive checks,
+  classification, training, hidden states). Each section shows the stored plots that
+  belong to it. This needs no new fit.
+- Model Explorer, new fits: feature importance for tree and scikit-learn regressors, the
+  effect of the intervention for causal models, the training history, the time in each
+  hidden state, a check that a classifier is better than the most common class, and fit
+  and residuals over rows for a model with no time dimension.
+
+#### Changed
+- Make your own, charts: when you pick a chart type, the template starts as that chart as
+  the platform draws it, and **As the platform draws it** is the first starting point.
+  Before, the builder drew a new line or dots chart from the column names.
+- Integrations, sharing: when the server does not render Plotly plots, **PNG** and **SVG**
+  of a saved Plotly plot are exported in your browser, from the plot on the card. Only
+  **PDF** is turned off. A plot saved from a model has the link **Open on the model's
+  Plots tab**.
+- Model Explorer: a section with no computed view but with stored plots is no longer under
+  **Does not apply**.
+
+#### Fixed
+- Make your own, charts: a Plotly chart type (for example the vector field) previewed as a
+  grid of dots. The note "added $schema" and the warning that the columns of a recipe are
+  not known no longer show in the builder as problems.
+- Make your own, models: a model on one time series failed the spec check ("dim 'obs': the
+  model needs kind 'integer'").
+
+- Dashboards, Try a case: a case showed one small number tile for each row and no chart,
+  and the periods of one forecast showed as "Case 1", "Case 2". The tab now draws the
+  panels of the Overview for the case under the numbers, puts the observed numbers of the
+  Overview in the same time chart, shows the periods of one forecast as one case, and
+  gives each tile the room it needs. Share links and client portals read nothing new.
+
+#### Known limits
+- The chart type `ml.misclassified` keeps its pictures inside the chart, not in a table. A
+  template cannot start from it as drawn; the builder starts from a chart of its data.
+- Only a dimension of kind `time` counts as time for the **Time** and **Last period's
+  outcome** drivers. Scoring a model with a lagged outcome needs the outcome in the data.
+- Dashboards, Try a case: a forecast with no posterior draws (for example a statsmodels
+  forecast) has no observed numbers in its results, so its case shows no history yet.
+
 ### One look, and a search that finds your work (v0.21)
 
 The web app and the documentation site have one look: monochrome controls, colour for data,
