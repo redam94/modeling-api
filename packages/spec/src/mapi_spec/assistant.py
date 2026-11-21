@@ -375,13 +375,18 @@ class AssistantFallback(ResponseModel):
 
 class AssistantAvailability(ResponseModel):
     """``GET /v1/assistant``: may the caller use the assistant in this project, and if not,
-    why. ``tasks``: the tasks the project's data level allows."""
+    why. ``tasks``: the tasks the project's data level allows. ``model`` is the model the
+    assistant uses (also when the caller has no key yet: the page that asks for a key names
+    it); ``needs_paid_key`` says that this model works only with a paid-tier key."""
 
     available: bool
     reason: AssistantUnavailableReason | None = None
     data: AssistantData = Field(..., description="The project's data level")
     key_status: AssistantKeyStatus = "none"
     model: str | None = Field(None, max_length=64)
+    needs_paid_key: bool = Field(
+        False, description="The model works only with a paid-tier API key of the provider"
+    )
     tasks: list[AssistantTask] = Field(default_factory=list, max_length=4)
 
     model_config = dto_examples(

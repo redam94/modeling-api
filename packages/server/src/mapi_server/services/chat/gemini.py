@@ -19,11 +19,19 @@ Error mapping (``docs/api-errors``, plan probe (c)): 401, 403 and a 400 whose re
 ``API_KEY_INVALID`` → ``auth``; 429 →
 ``rate_limited``; 408, 504 and client timeouts → ``timeout``; 402, 404, 400
 ``failed_precondition``, other 5xx, connection errors and redirects → ``unavailable``; any
-other 4xx and a body that is not a valid response → ``bad_response``. A candidate stopped by
+other 4xx and a body that is not a valid response → ``bad_response``; 499 (the request was
+cancelled) → ``cancelled``. A candidate stopped by
 a safety rule → ``blocked``; a malformed function call or a missing thought signature →
 ``bad_response`` (both carry the billed ``usageMetadata`` as :attr:`ChatModelError.usage`); a
 candidate with no parts and a normal finish reason is an empty answer. ``MAX_TOKENS`` and
 ``TOO_MANY_TOOL_CALLS`` are returned as the ``finish_reason`` for the loop to handle.
+
+v0.24 (the assistant's model, built per request with a person's own key; the dashboard chat's
+requests are unchanged): ``temperature=None`` leaves the sampling value out of the body (Gemini
+4 models take none); the thinking level also takes ``medium``, ``high`` and ``xhigh``; and
+``strict_finish=True`` also classifies the finish reasons of :data:`STRICT_BLOCKED_FINISH_REASONS`
+(→ ``blocked``) and :data:`STRICT_INVALID_FINISH_REASONS` (→ ``bad_response``), which are
+otherwise returned as the ``finish_reason`` of a normal reply.
 """
 
 from __future__ import annotations
@@ -58,6 +66,8 @@ __all__ = [
     "INVALID_FINISH_REASONS",
     "MAX_RESPONSE_BYTES",
     "MODEL_ID_RE",
+    "STRICT_BLOCKED_FINISH_REASONS",
+    "STRICT_INVALID_FINISH_REASONS",
     "FunctionMode",
     "GeminiChatModel",
     "ThinkingLevel",
@@ -72,7 +82,10 @@ MODEL_ID_RE: Final = r"^[a-z0-9][a-z0-9.\-]{1,62}$"
 MAX_RESPONSE_BYTES: Final = 2 * 1024 * 1024
 """Largest response body read (the answer is capped at ``maxOutputTokens``)."""
 
-ThinkingLevel = Literal["omit", "minimal", "low"]
+ThinkingLevel = Literal["omit", "minimal", "low", "medium", "high", "xhigh"]
+"""``omit`` sends no thinking configuration. The dashboard chat's setting takes the first three
+only; ``medium``, ``high`` and ``xhigh`` are for the assistant's model (Gemini 4 refuses
+``minimal``)."""
 FunctionMode = Literal["VALIDATED", "AUTO"]
 
 BLOCKED_FINISH_REASONS: Final = frozenset(
@@ -101,6 +114,16 @@ INVALID_FINISH_REASONS: Final = frozenset(
 )
 """Finish reasons of a candidate that cannot be used."""
 
+STRICT_BLOCKED_FINISH_REASONS: Final = frozenset({"PUP_LIMITED_DISABLED"})
+"""With ``strict_finish``: a finish reason of the reference that names a provider rule (the
+nearest existing kind is ``blocked``)."""
+
+STRICT_INVALID_FINISH_REASONS: Final = frozenset({"OTHER", "IMAGE_OTHER", "NO_IMAGE"})
+"""With ``strict_finish``: finish reasons of the reference for an answer that stopped for a
+reason the provider does not name, or that has no usable content (the nearest existing kind is
+``bad_response``). Without ``strict_finish`` they stay the ``finish_reason`` of a normal reply,
+as the dashboard chat has always read them."""
+
 _HTTP_KIND: Final[dict[int, ModelErrorKind]] = {
     401: "auth",
     403: "auth",
@@ -108,6 +131,7 @@ _HTTP_KIND: Final[dict[int, ModelErrorKind]] = {
     404: "unavailable",
     408: "timeout",
     429: "rate_limited",
+    499: "cancelled",
     504: "timeout",
 }
 
@@ -124,7 +148,8 @@ class GeminiChatModel(ChatModel):
         thinking_level: ThinkingLevel = "omit",
         function_mode: FunctionMode = "VALIDATED",
         max_output_tokens: int = 1024,
-        temperature: float = 0.2,
+        temperature: float | None = 0.2,
+        strict_finish: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not re.fullmatch(MODEL_ID_RE, model_id):
@@ -138,6 +163,7 @@ class GeminiChatModel(ChatModel):
         self._function_mode: FunctionMode = function_mode
         self._max_output_tokens = max_output_tokens
         self._temperature = temperature
+        self._strict_finish = strict_finish
         self._transport = transport
 
     def __repr__(self) -> str:
@@ -148,10 +174,9 @@ class GeminiChatModel(ChatModel):
         self, *, system: str, turns: Sequence[ModelTurn], tools: Sequence[FunctionDecl]
     ) -> dict[str, Any]:
         """The ``generateContent`` request body (no secret in it)."""
-        generation: dict[str, Any] = {
-            "maxOutputTokens": self._max_output_tokens,
-            "temperature": self._temperature,
-        }
+        generation: dict[str, Any] = {"maxOutputTokens": self._max_output_tokens}
+        if self._temperature is not None:  # 0.0 is a value; None sends no sampling parameter
+            generation["temperature"] = self._temperature
         if self._thinking_level != "omit":
             generation["thinkingConfig"] = {"thinkingLevel": self._thinking_level}
         body: dict[str, Any] = {
@@ -263,6 +288,11 @@ class GeminiChatModel(ChatModel):
             raise self._fail("blocked")
         if finish_reason in INVALID_FINISH_REASONS:
             raise self._fail("bad_response")
+        if self._strict_finish:
+            if finish_reason in STRICT_BLOCKED_FINISH_REASONS:
+                raise self._fail("blocked")
+            if finish_reason in STRICT_INVALID_FINISH_REASONS:
+                raise self._fail("bad_response")
         content = cand.get("content")
         if content is None:
             content = {"role": "model", "parts": []}

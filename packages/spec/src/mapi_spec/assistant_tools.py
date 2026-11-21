@@ -39,7 +39,9 @@ from mapi_spec._types import Slug
 from mapi_spec.about import CHOOSER_QUESTIONS, ChooserAnswer
 from mapi_spec.api import RunCreate, SpecCreate
 from mapi_spec.assistant import (
+    ASSISTANT_MAX_REPLY_CHARS,
     AssistantData,
+    AssistantNextStep,
     AssistantTask,
     Proposal,
     assistant_data_allows,
@@ -58,6 +60,8 @@ __all__ = [
     "ASSISTANT_TOOLS",
     "ASSISTANT_TOOL_NAMES",
     "FUNCTION_SCHEMA_KEYWORDS",
+    "SUBMIT_RESULT",
+    "SUBMIT_RESULT_ARGS",
     "AssistantToolDecl",
     "DatasetArgs",
     "DetectRolesArgs",
@@ -74,12 +78,15 @@ __all__ = [
     "RecommendModelsArgs",
     "RunArgs",
     "SpecArgs",
+    "SubmitExplanationArgs",
     "TermArgs",
     "assistant_function_declarations",
     "assistant_tool",
     "assistant_tools_for",
+    "assistant_turn_declarations",
     "chooser_answers",
     "function_parameters",
+    "submit_result_declaration",
 ]
 
 _MAX_LIST: Final = 50
@@ -585,4 +592,66 @@ def assistant_function_declarations(
             "parameters": function_parameters(t.args),
         }
         for t in assistant_tools_for(task, data=data, guided_locked=guided_locked)
+    ]
+
+
+# ============================================================================= the last call
+
+SUBMIT_RESULT: Final = "submit_result"
+"""The function a model calls once to finish a task: its arguments are the structured result
+of the task. It is not in :data:`ASSISTANT_TOOLS` (it reads nothing, proposes nothing and
+needs no permission): the server adds it to the tools of every model call of a turn, validates
+its arguments with the task's result model, and asks the model to correct them once."""
+
+
+class SubmitExplanationArgs(RequestModel):
+    """The result of ``explain``: the explanation in plain words, glossary words the person
+    may want explained, and what they can do next (the fields of
+    :class:`~mapi_spec.assistant.Explanation`)."""
+
+    text: str = Field(
+        ...,
+        min_length=1,
+        max_length=ASSISTANT_MAX_REPLY_CHARS,
+        description="The explanation for the person, in plain language and short sentences",
+    )
+    terms: list[Slug] = Field(
+        default_factory=list, max_length=8, description="Words of the app used in the text"
+    )
+    next: list[AssistantNextStep] = Field(
+        default_factory=list, max_length=3, description="Next steps, the most useful first"
+    )
+
+
+SUBMIT_RESULT_ARGS: Final[dict[AssistantTask, type[RequestModel]]] = {
+    "explain": SubmitExplanationArgs,
+}
+"""The argument model of ``submit_result`` for each task that has one. A task is added here
+with its prompt and its rules (the other tasks of v0.24 join in their own unit)."""
+
+_SUBMIT_SUMMARY: Final = (
+    "Finish the task: give the result. Call this once, when you have read what you need. "
+    "The person sees only what you give here."
+)
+
+
+def submit_result_declaration(task: AssistantTask) -> dict[str, JsonValue]:
+    """The function declaration of :data:`SUBMIT_RESULT` for ``task`` (``KeyError`` for a
+    task that has no argument model yet)."""
+    return {
+        "name": SUBMIT_RESULT,
+        "description": _SUBMIT_SUMMARY,
+        "parameters": function_parameters(SUBMIT_RESULT_ARGS[task]),
+    }
+
+
+def assistant_turn_declarations(
+    task: AssistantTask, *, data: AssistantData, guided_locked: bool
+) -> list[dict[str, JsonValue]]:
+    """Every function declaration of one model call of a turn: the tools of
+    :func:`assistant_function_declarations`, then :data:`SUBMIT_RESULT`. (The server leaves
+    out the tools the signed-in person has no permission for.)"""
+    return [
+        *assistant_function_declarations(task, data=data, guided_locked=guided_locked),
+        submit_result_declaration(task),
     ]

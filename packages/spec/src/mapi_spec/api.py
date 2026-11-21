@@ -5550,7 +5550,8 @@ _V024_SERVED: Final[tuple[str, ...]] = (
     "get_assistant_key",
     "put_assistant_key",
     "delete_assistant_key",
-    # loop:    "get_assistant", "post_assistant_turn",
+    "get_assistant",  # the loop
+    "post_assistant_turn",
     "create_report_narrative",  # reports: the plan of a report's narrative
 )
 V024_SERVED_OPERATIONS: Final[frozenset[str]] = frozenset(_V024_SERVED)

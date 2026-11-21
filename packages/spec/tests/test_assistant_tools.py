@@ -13,6 +13,9 @@ from mapi_spec.api import ROUTE_ACCESS, RouteScope, RunCreate, SpecCreate
 from mapi_spec.assistant import (
     ASSISTANT_DATA_LEVELS,
     ASSISTANT_TASK_DATA,
+    AssistantAvailability,
+    AssistantNextStep,
+    Explanation,
     Proposal,
     ProposalOperation,
 )
@@ -20,17 +23,22 @@ from mapi_spec.assistant_tools import (
     ASSISTANT_TOOL_NAMES,
     ASSISTANT_TOOLS,
     FUNCTION_SCHEMA_KEYWORDS,
+    SUBMIT_RESULT,
+    SUBMIT_RESULT_ARGS,
     ProposeExplorationArgs,
     ProposeFitArgs,
     ProposeReportExportArgs,
     ProposeSaveSpecArgs,
     ProposeWorkflowRunArgs,
     RecommendModelsArgs,
+    SubmitExplanationArgs,
     assistant_function_declarations,
     assistant_tool,
     assistant_tools_for,
+    assistant_turn_declarations,
     chooser_answers,
     function_parameters,
+    submit_result_declaration,
 )
 from mapi_spec.dashboard_tools import ToolDecl
 from mapi_spec.explore import DataExploreRequest, ModelExploreRequest
@@ -338,3 +346,58 @@ def _path_names(path: str) -> list[str]:
     import re
 
     return re.findall(r"\{([a-z_]+)\}", path)
+
+
+# ============================================================= the last call: submit_result
+
+
+def test_submit_result_is_not_a_tool_and_is_declared_last() -> None:
+    assert SUBMIT_RESULT == "submit_result" and SUBMIT_RESULT not in ASSISTANT_TOOL_NAMES
+    for level in ASSISTANT_DATA_LEVELS:
+        for locked in (False, True):
+            tools_ = assistant_function_declarations("explain", data=level, guided_locked=locked)
+            turn_ = assistant_turn_declarations("explain", data=level, guided_locked=locked)
+            # the tools of a turn are the declared tools, unchanged, then the result
+            assert turn_[:-1] == tools_ and turn_[-1] == submit_result_declaration("explain")
+    # a task without a result model has no declaration yet
+    assert set(SUBMIT_RESULT_ARGS) == {"explain"}
+    with pytest.raises(KeyError):
+        submit_result_declaration("choose_model")
+
+
+def test_the_explain_result_arguments_are_the_fields_of_an_explanation() -> None:
+    decl = submit_result_declaration("explain")
+    params = decl["parameters"]
+    assert isinstance(params, dict)
+    assert set(params) <= FUNCTION_SCHEMA_KEYWORDS
+    assert params["required"] == ["text"] and params["additionalProperties"] is False
+    props = params["properties"]
+    assert isinstance(props, dict) and set(props) == {"text", "terms", "next"}
+    assert set(props) == set(Explanation.model_fields) - {"kind"}
+    steps = props["next"]["items"]["enum"]  # type: ignore[index, call-overload]
+    assert steps == list(get_args(AssistantNextStep))  # only steps the app can link to
+    ok = SubmitExplanationArgs.model_validate({"text": "It failed.", "next": ["fit_again"]})
+    assert Explanation(text=ok.text, terms=ok.terms, next=ok.next).next == ["fit_again"]
+    for bad in (
+        {},
+        {"text": ""},
+        {"text": "x", "next": ["https://evil.example"]},
+        {"text": "x", "terms": ["Not A Slug"]},
+        {"text": "x", "next": ["fit_again"] * 4},
+        {"text": "x", "kind": "chooser"},
+        {"text": "x", "project_id": "other"},
+    ):
+        with pytest.raises(ValidationError):
+            SubmitExplanationArgs.model_validate(bad)
+
+
+def test_availability_can_say_that_the_model_needs_a_paid_tier_key() -> None:
+    a = AssistantAvailability(available=False, reason="no_key", data="summaries")
+    assert a.needs_paid_key is False  # the field is optional: older answers still validate
+    b = AssistantAvailability.model_validate(
+        {"available": False, "reason": "no_key", "data": "off", "model": "gemini-4-neon",
+         "needs_paid_key": True}
+    )  # fmt: skip
+    assert b.needs_paid_key is True and b.model == "gemini-4-neon"
+    schema = AssistantAvailability.model_json_schema()
+    assert "needs_paid_key" not in schema.get("required", [])

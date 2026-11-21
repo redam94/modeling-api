@@ -88,6 +88,7 @@ from mapi_server.context import FinalizeQueue, ServerContext
 from mapi_server.db import Database, acting_as_gateway, resolve_database_url
 from mapi_server.devidp import DevIdP, mount_devidp
 from mapi_server.errors import install_error_handlers
+from mapi_server.services.assistant.model import build_assistant_models
 from mapi_server.services.assistant.validate import build_key_validator
 from mapi_server.services.catalog import CatalogService
 from mapi_server.services.chat.model import build_chat_model
@@ -199,6 +200,8 @@ V023_BODY_LIMITS: tuple[tuple[tuple[str, ...], int, tuple[str, ...]], ...] = (
 V024_BODY_LIMITS: tuple[tuple[tuple[str, ...], int, tuple[str, ...]], ...] = (
     # your own model API key: one field of at most 256 characters
     (assistant.KEY_BODY_PATHS, assistant.KEY_BODY_MAX_BYTES, ("PUT",)),
+    # an assistant turn: at most 20 turns of text and a page context
+    (assistant.TURN_BODY_PATHS, assistant.TURN_BODY_MAX_BYTES, ("POST",)),
 )
 """JSON body caps of the v0.24 routes, with the methods they cover."""
 
@@ -468,6 +471,10 @@ def create_app(
     # v0.24: the check of a person's own model API key at entry, built once (no I/O); None
     # when MAPI_ASSISTANT_PROVIDER=off. It never holds a key: each call gets the person's.
     app.state.assistant_key_validator = build_key_validator(settings)
+    # v0.24: the factory of the assistant's model, built once (no I/O); None when
+    # MAPI_ASSISTANT_PROVIDER=off. It holds no key and no model: each turn gets a model built
+    # with the signed-in person's own key. It is not the dashboard chat's model above.
+    app.state.assistant_models = build_assistant_models(settings)
     base_openapi = app.openapi
 
     def openapi() -> dict[str, Any]:
@@ -614,8 +621,9 @@ def create_app(
         reports.router,
         reports.models_router,
         reports.reports_router,
-        # v0.24 the assistant: each person's own model API key
+        # v0.24 the assistant: each person's own model API key, availability and turns
         assistant.router,
+        assistant.project_router,
         internal.router,
         *trust.ROUTERS,
     ):

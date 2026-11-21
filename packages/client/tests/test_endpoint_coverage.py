@@ -156,6 +156,8 @@ NOT_FOR_PROGRAMS = frozenset(
         "get_assistant_key",
         "put_assistant_key",
         "delete_assistant_key",
+        "get_assistant",  # v0.24: the assistant in a project (web only)
+        "post_assistant_turn",
         "create_report_narrative",  # v0.24: the plan of a report's narrative (web only)
     }
     # v0.18: library, catalog diagnostics/refresh, recipe previews, onboarding and samples are

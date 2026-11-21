@@ -1,4 +1,23 @@
-"""Your own model API key: ``/v1/tenants/{tenant_id}/assistant/key`` (v0.24, S3).
+"""The assistant's routes (v0.24): your own model API key, and the assistant in a project.
+
+**The assistant in a project** (S1, S2; :data:`project_router`). Project routes (the project
+comes from ``X-Mapi-Project``, as for every project route) for signed-in members, viewer and
+up. API tokens answer ``403``, a client-portal user ``404``, and a share link has no session.
+
+* ``GET /v1/assistant`` answers :class:`~mapi_spec.assistant.AssistantAvailability`: may you
+  use the assistant here, the reason if not, the model, the project's data level and the
+  tasks it allows;
+* ``POST /v1/assistant/turns`` runs one turn of one task
+  (:func:`~mapi_server.services.assistant.loop.run_turn`) and answers ``200`` with the model's
+  answer or with a ``fallback``. It answers ``400 CHAT_HISTORY_INVALID`` for a history that
+  does not carry this server's signatures and ``429 RATE_LIMITED`` for too many turns in a
+  minute. It takes no ``Idempotency-Key``.
+
+The model of a turn is built for that turn with the signed-in person's own key by the app's
+factory (``app.state.assistant_models``, :func:`get_assistant_models`; tests put a factory
+with a scripted fake there). It is never the dashboard chat's model.
+
+**Your own model API key**: ``/v1/tenants/{tenant_id}/assistant/key`` (S3).
 
 Each person brings their own Gemini API key, one per tenant. Tenant routes for signed-in
 members with at least the viewer role somewhere in the tenant, on every trust tier. API
@@ -35,8 +54,11 @@ from mapi_spec.assistant import (
     KEY_CHARACTERS_MESSAGE,
     KEY_LENGTH_MESSAGE,
     KEY_TEXT_MESSAGE,
+    AssistantAvailability,
     AssistantKeySet,
     AssistantKeyView,
+    AssistantTurnRequest,
+    AssistantTurnResponse,
     AssistantUnavailableReason,
 )
 from mapi_spec.audit import AuditAction
@@ -49,7 +71,8 @@ from mapi_server.auth.request import RequestAuth
 from mapi_server.context import ServerContext
 from mapi_server.db import models as m
 from mapi_server.errors import ProblemWithHeaders
-from mapi_server.services.assistant import keys
+from mapi_server.services.assistant import keys, loop
+from mapi_server.services.assistant.model import AssistantModels
 from mapi_server.services.assistant.validate import KeyValidator, key_message
 from mapi_server.services.audit import write_audit
 from mapi_server.services.quotas import count_requests, kill_switches
@@ -58,9 +81,14 @@ from mapi_server.services.runs import now
 __all__ = [
     "KEY_BODY_MAX_BYTES",
     "KEY_BODY_PATHS",
+    "TURN_BODY_MAX_BYTES",
+    "TURN_BODY_PATHS",
+    "AssistantModelsDep",
     "KeyValidatorDep",
     "SecretBodyRoute",
+    "get_assistant_models",
     "get_key_validator",
+    "project_router",
     "router",
     "scrub_validation_errors",
 ]
@@ -68,6 +96,9 @@ __all__ = [
 KEY_BODY_MAX_BYTES: Final = 2 * 1024
 """A key request: one field of at most 256 characters."""
 KEY_BODY_PATHS: Final = (r"/v1/tenants/[a-z0-9][a-z0-9_-]{0,62}/assistant/key",)
+TURN_BODY_MAX_BYTES: Final = 64 * 1024
+"""A turn: at most 20 turns of text (24,000 characters of history) and a page context."""
+TURN_BODY_PATHS: Final = (r"/v1/assistant/turns",)
 NO_STORE: Final = "no-store"
 
 TenantId = Annotated[str, Path(pattern=r"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$")]
@@ -273,3 +304,46 @@ async def delete_assistant_key(
             ctx.db, [_audit(ctx, auth, AuditAction.ASSISTANT_KEY_DELETE, had)], session=session
         )
     return Response(status_code=status.HTTP_204_NO_CONTENT, headers={"Cache-Control": NO_STORE})
+
+
+# ================================================================ the assistant in a project
+
+project_router = APIRouter(prefix="/v1/assistant", tags=["assistant"])
+
+
+def get_assistant_models(request: Request) -> AssistantModels | None:
+    """The app's factory of assistant models (``None`` when ``MAPI_ASSISTANT_PROVIDER=off``;
+    tests replace it with a factory that builds a scripted fake)."""
+    models: AssistantModels | None = getattr(request.app.state, "assistant_models", None)
+    return models
+
+
+AssistantModelsDep = Annotated[AssistantModels | None, Depends(get_assistant_models)]
+
+
+@project_router.get("", response_model=AssistantAvailability, **_op("get_assistant"))
+async def get_assistant(
+    ctx: Ctx, auth: Auth, models: AssistantModelsDep, response: Response
+) -> AssistantAvailability:
+    """May you use the assistant in this project now: the reason if not, the model it uses,
+    whether that model needs a paid-tier key, the project's data level and the tasks that
+    level allows."""
+    response.headers["Cache-Control"] = NO_STORE
+    return await loop.availability(ctx, auth, models)
+
+
+@project_router.post("/turns", response_model=AssistantTurnResponse, **_op("post_assistant_turn"))
+async def post_assistant_turn(
+    ctx: Ctx,
+    auth: Auth,
+    request: Request,
+    body: AssistantTurnRequest,
+    models: AssistantModelsDep,
+    response: Response,
+) -> AssistantTurnResponse:
+    """One turn of one task, with your own model API key. The answer is the model's (a
+    reply, the structured result of the task and any proposals for you to confirm) or a
+    ``fallback``: the page then shows the task's own path without a model."""
+    response.headers["Cache-Control"] = NO_STORE
+    # no database transaction is held open here: the turn opens short ones as it goes
+    return await loop.run_turn(ctx, request, auth, body, models)

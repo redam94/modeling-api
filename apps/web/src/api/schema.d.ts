@@ -498,6 +498,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/assistant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant
+         * @description May you use the assistant in this project now: the reason if not, the model it uses,
+         *     whether that model needs a paid-tier key, the project's data level and the tasks that
+         *     level allows.
+         */
+        get: operations["get_assistant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assistant/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Assistant Turn
+         * @description One turn of one task, with your own model API key. The answer is the model's (a
+         *     reply, the structured result of the task and any proposals for you to confirm) or a
+         *     ``fallback``: the page then shows the task's own path without a model.
+         */
+        post: operations["post_assistant_turn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/catalog": {
         parameters: {
             query?: never;
@@ -2925,6 +2969,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/models/{model_id}/versions/{version}/report-narrative": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Report Narrative
+         * @description Plan the narrative of the report of a model version: a summary, a finding and a
+         *     "so what" for each chart, the order of the charts and recommendations. Read it, change
+         *     it, then send it with the export.
+         *
+         *     The narrative names only the charts of the report (the first 24 of the model version,
+         *     as the export picks them). ``use_assistant=false`` asks for the narrative of the
+         *     template. With ``use_assistant=true`` the assistant writes it when it is available to
+         *     the caller; when it is not, or when its answer does not pass the checks, the answer is
+         *     the template's narrative with a ``fallback`` that says why. A narrative of the
+         *     assistant is returned only whole: one chart id that is not in the report, one text
+         *     that is empty or too long after links and markup are removed, or one number that is
+         *     not in the stored metrics and scorecard of the model version rejects it.
+         *
+         *     Web session only: an API token answers ``403``. Nothing is stored.
+         */
+        post: operations["create_report_narrative"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/models/{model_id}/versions/{version}/reports": {
         parameters: {
             query?: never;
@@ -2940,6 +3017,20 @@ export interface paths {
          *     request of this project returns the stored export (``reused``) and starts nothing.
          *     ``Prefer: wait=N`` (at most 60) waits up to N s: ``200`` when the export is ready or
          *     failed, else ``202`` (poll ``GET /v1/reports/{report_id}``).
+         *
+         *     Every report has a narrative (v0.24): a summary, a finding for each chart and
+         *     recommendations. Send the ``narrative`` that the report-narrative route planned, as the
+         *     person read and changed it. Without one, the platform writes the narrative of the
+         *     template (so a request without a narrative and a request that sends the template's
+         *     narrative unchanged are the same request). To get a report without the narrative
+         *     pages, send a narrative that has no summary, no chart notes and no recommendations.
+         *
+         *     What is checked here, and what is not: the shape of the narrative, its chart ids (each
+         *     must be one of the charts of the report, else ``422``), the lengths of its texts and
+         *     their characters (links, markup and control characters are removed). **Its numbers are
+         *     not checked here.** They are checked when the narrative is planned; after a person
+         *     changes the text, the text is theirs. ``source`` is what the request says: a narrative
+         *     with ``source: "assistant"`` gets the line that says an AI model wrote it.
          */
         post: operations["create_model_report"];
         delete?: never;
@@ -4664,47 +4755,6 @@ export interface paths {
          * @description Delete your stored model API key (``204`` also when none is stored).
          */
         delete: operations["delete_assistant_key"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/assistant": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Assistant
-         * @description May you use the assistant in this project, and if not, why.
-         */
-        get: operations["get_assistant"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/models/{model_id}/versions/{version}/report-narrative": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Report Narrative
-         * @description Plan the narrative of the report of a model version: the summary, a finding for each
-         *     chart and recommendations (the template's narrative when the model path is not taken).
-         */
-        post: operations["create_report_narrative"];
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6600,6 +6650,76 @@ export interface components {
             upload_id: string;
         };
         /**
+         * AssistantAvailability
+         * @description ``GET /v1/assistant``: may the caller use the assistant in this project, and if not,
+         *     why. ``tasks``: the tasks the project's data level allows. ``model`` is the model the
+         *     assistant uses (also when the caller has no key yet: the page that asks for a key names
+         *     it); ``needs_paid_key`` says that this model works only with a paid-tier key.
+         * @example {
+         *       "available": true,
+         *       "data": "summaries",
+         *       "key_status": "ok",
+         *       "model": "gemini-3.1-flash-lite",
+         *       "tasks": [
+         *         "explain",
+         *         "choose_model",
+         *         "setup_analysis",
+         *         "report_plan"
+         *       ]
+         *     }
+         * @example {
+         *       "available": false,
+         *       "data": "summaries",
+         *       "key_status": "none",
+         *       "reason": "no_key"
+         *     }
+         */
+        AssistantAvailability: {
+            /** Available */
+            available: boolean;
+            /**
+             * Data
+             * @description The project's data level
+             * @enum {string}
+             */
+            data: "off" | "summaries" | "details";
+            /**
+             * Key Status
+             * @default none
+             * @enum {string}
+             */
+            key_status?: "none" | "ok" | "invalid" | "unchecked";
+            /** Model */
+            model?: string | null;
+            /**
+             * Needs Paid Key
+             * @description The model works only with a paid-tier API key of the provider
+             * @default false
+             */
+            needs_paid_key?: boolean;
+            /** Reason */
+            reason?: ("no_key" | "key_invalid" | "off" | "project_data_off" | "residency" | "budget") | null;
+            /** Tasks */
+            tasks?: ("explain" | "choose_model" | "setup_analysis" | "report_plan")[];
+        };
+        /**
+         * AssistantFallback
+         * @description The model path was not taken or did not finish: show the deterministic path of the
+         *     task. ``code`` is set by the server from ``kind``.
+         * @example {
+         *       "code": "ASSISTANT_NO_KEY",
+         *       "kind": "no_key"
+         *     }
+         */
+        AssistantFallback: {
+            code: components["schemas"]["ErrorCode"];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "no_key" | "key_invalid" | "off" | "project_data_off" | "residency" | "budget" | "timeout" | "model_error" | "invalid_output" | "blocked";
+        };
+        /**
          * AssistantKeySet
          * @description ``PUT /v1/tenants/{tenant_id}/assistant/key``: your own Gemini API key for this
          *     workspace. It replaces the key you stored before. It is stored sealed, it is never
@@ -6651,54 +6771,184 @@ export interface components {
             status: "none" | "ok" | "invalid" | "unchecked";
         };
         /**
-         * AssistantAvailability
-         * @description ``GET /v1/assistant``: may the caller use the assistant in this project, and if not,
-         *     why. ``tasks``: the tasks the project's data level allows.
+         * AssistantMessage
+         * @description One turn of a conversation: plain text. A ``user`` turn has no ``sig``. An
+         *     ``assistant`` turn carries the ``sig`` the server returned with it, unchanged (the server
+         *     stores no conversation: the browser holds the history and the signature proves it).
+         * @example {
+         *       "role": "user",
+         *       "text": "Why did this run fail?"
+         *     }
+         * @example {
+         *       "role": "assistant",
+         *       "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+         *       "text": "The data has no rows for March."
+         *     }
          */
-        AssistantAvailability: {
-            /** Available */
-            available: boolean;
+        AssistantMessage: {
             /**
-             * Data
-             * @description The project's data level
+             * Role
              * @enum {string}
              */
-            data: "off" | "summaries" | "details";
-            /**
-             * Key Status
-             * @default none
-             * @enum {string}
-             */
-            key_status?: "none" | "ok" | "invalid" | "unchecked";
-            /** Model */
-            model?: string | null;
-            /**
-             * Needs Paid Key
-             * @description The model works only with a paid-tier API key of the provider
-             * @default false
-             */
-            needs_paid_key?: boolean;
-            /** Reason */
-            reason?: ("no_key" | "key_invalid" | "off" | "project_data_off" | "residency" | "budget") | null;
-            /** Tasks */
-            tasks?: ("explain" | "choose_model" | "setup_analysis" | "report_plan")[];
+            role: "user" | "assistant";
+            /** Sig */
+            sig?: string | null;
+            /** Text */
+            text: string;
         };
         /**
-         * AssistantFallback
-         * @description The model path was not taken or did not finish: show the deterministic path of the
-         *     task. ``code`` is set by the server from ``kind``.
+         * AssistantTurnRequest
+         * @description ``POST /v1/assistant/turns``: one turn of one task.
+         *
+         *     ``messages`` is the conversation so far plus the new message: it starts and ends with a
+         *     ``user`` turn and the roles alternate. ``conversation_id`` is ``None`` on the first
+         *     message (the server makes one). ``context`` is what the person's page shows.
+         * @example {
+         *       "context": {
+         *         "id": "mdl_01jaf3q2x8m9v7k5h4g3f2e1d0",
+         *         "kind": "model",
+         *         "version": 3
+         *       },
+         *       "messages": [
+         *         {
+         *           "role": "user",
+         *           "text": "Can I trust this model?"
+         *         }
+         *       ],
+         *       "task": "explain"
+         *     }
+         * @example {
+         *       "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *       "messages": [
+         *         {
+         *           "role": "user",
+         *           "text": "I want to know what my TV spend adds."
+         *         },
+         *         {
+         *           "role": "assistant",
+         *           "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+         *           "text": "A marketing mix model fits."
+         *         },
+         *         {
+         *           "role": "user",
+         *           "text": "I have weekly data for six markets."
+         *         }
+         *       ],
+         *       "task": "choose_model"
+         *     }
          */
-        AssistantFallback: {
-            code: components["schemas"]["ErrorCode"];
+        AssistantTurnRequest: {
+            context?: components["schemas"]["PageContext"] | null;
+            /** Conversation Id */
+            conversation_id?: string | null;
+            /** Messages */
+            messages: components["schemas"]["AssistantMessage"][];
             /**
-             * Kind
+             * Task
              * @enum {string}
              */
-            kind: "no_key" | "key_invalid" | "off" | "project_data_off" | "residency" | "budget" | "timeout" | "model_error" | "invalid_output" | "blocked";
+            task: "explain" | "choose_model" | "setup_analysis";
+        };
+        /**
+         * AssistantTurnResponse
+         * @description The answer to an :class:`AssistantTurnRequest`: either the model's answer (``reply``,
+         *     the structured ``result`` of the task and any ``proposals``) or a ``fallback``.
+         *
+         *     Send ``reply`` back unchanged in the next request's ``messages``. With a ``fallback``
+         *     there is no reply: show the deterministic path of the task.
+         * @example {
+         *       "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *       "proposals": [
+         *         {
+         *           "body": {
+         *             "kind": "fit",
+         *             "revision": 2,
+         *             "spec_id": "spc_01jaf3q2x8m9v7k5h4g3f2e1d0"
+         *           },
+         *           "id": "prp_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *           "operation_id": "create_run",
+         *           "summary": {
+         *             "action": "Fit the model",
+         *             "settings": [
+         *               {
+         *                 "label": "Kind",
+         *                 "value": "fit"
+         *               }
+         *             ],
+         *             "target": "sales-forecast, revision 2"
+         *           }
+         *         }
+         *       ],
+         *       "reply": {
+         *         "role": "assistant",
+         *         "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+         *         "text": "The model did not settle on one answer."
+         *       },
+         *       "result": {
+         *         "kind": "explanation",
+         *         "next": [
+         *           "fit_again",
+         *           "open_scorecard"
+         *         ],
+         *         "terms": [
+         *           "r_hat"
+         *         ],
+         *         "text": "The model did not settle on one answer, so its numbers can change if you fit it again."
+         *       },
+         *       "task": "explain",
+         *       "usage": {
+         *         "input_tokens": 3120,
+         *         "model": "gemini-3.1-flash-lite",
+         *         "model_calls": 3,
+         *         "output_tokens": 212,
+         *         "thought_tokens": 0,
+         *         "tool_calls": 2,
+         *         "total_tokens": 3332
+         *       }
+         *     }
+         * @example {
+         *       "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *       "fallback": {
+         *         "code": "ASSISTANT_NO_KEY",
+         *         "kind": "no_key"
+         *       },
+         *       "task": "choose_model",
+         *       "usage": {
+         *         "input_tokens": 0,
+         *         "output_tokens": 0,
+         *         "thought_tokens": 0,
+         *         "total_tokens": 0
+         *       }
+         *     }
+         */
+        AssistantTurnResponse: {
+            /** Conversation Id */
+            conversation_id: string;
+            fallback?: components["schemas"]["AssistantFallback"] | null;
+            /** Proposals */
+            proposals?: components["schemas"]["Proposal"][];
+            reply?: components["schemas"]["AssistantMessage"] | null;
+            /** Result */
+            result?: (components["schemas"]["Explanation"] | components["schemas"]["ChooserPlan"] | components["schemas"]["SetupPlan"]) | null;
+            /**
+             * Task
+             * @enum {string}
+             */
+            task: "explain" | "choose_model" | "setup_analysis";
+            usage: components["schemas"]["AssistantUsage"];
         };
         /**
          * AssistantUsage
          * @description What one turn spent: counts only (all model calls of the turn together).
+         * @example {
+         *       "input_tokens": 3120,
+         *       "model": "gemini-3.1-flash-lite",
+         *       "model_calls": 3,
+         *       "output_tokens": 212,
+         *       "thought_tokens": 0,
+         *       "tool_calls": 2,
+         *       "total_tokens": 3332
+         *     }
          */
         AssistantUsage: {
             /** Input Tokens */
@@ -6724,41 +6974,6 @@ export interface components {
              * @description What the daily allowance counts
              */
             total_tokens: number;
-        };
-        /**
-         * ReportNarrativePlan
-         * @description A narrative to read and change before the export. ``narrative.source`` says who wrote
-         *     it. With a ``fallback`` the model path did not finish and the template wrote it.
-         */
-        ReportNarrativePlan: {
-            fallback?: components["schemas"]["AssistantFallback"] | null;
-            narrative: components["schemas"]["ReportNarrative"];
-            usage: components["schemas"]["AssistantUsage"];
-        };
-        /**
-         * ReportNarrativeRequest
-         * @description ``POST /v1/models/{model_id}/versions/{version}/report-narrative``: plan the narrative
-         *     of the report of a model version. ``use_assistant=false`` asks for the narrative the
-         *     template writes (no model call).
-         */
-        ReportNarrativeRequest: {
-            /**
-             * Audience
-             * @default business
-             * @enum {string}
-             */
-            audience?: "business" | "analyst";
-            /**
-             * Length
-             * @default full
-             * @enum {string}
-             */
-            length?: "executive" | "full";
-            /**
-             * Use Assistant
-             * @default true
-             */
-            use_assistant?: boolean;
         };
         /**
          * AuditAction
@@ -8682,6 +8897,16 @@ export interface components {
             /** Size */
             size: number;
         };
+        /**
+         * ChooserAnswer
+         * @description One answered question (``values``: one choice, or several for ``multiple``).
+         */
+        ChooserAnswer: {
+            /** Question Id */
+            question_id: string;
+            /** Values */
+            values: string[];
+        };
         /** ChooserChoice */
         ChooserChoice: {
             /** Help Plain */
@@ -8690,6 +8915,38 @@ export interface components {
             label: string;
             /** Value */
             value: string;
+        };
+        /**
+         * ChooserPlan
+         * @description The result of ``choose_model``: answers to the questions of "Help me choose", with the
+         *     reasons. The server then ranks the catalog with the same function as "Help me choose"
+         *     (``recommendations``), so the model cannot invent a recommendation.
+         * @example {
+         *       "answers": [
+         *         {
+         *           "question_id": "goal",
+         *           "values": [
+         *             "forecast"
+         *           ]
+         *         }
+         *       ],
+         *       "kind": "chooser",
+         *       "reasons": [
+         *         "You want to know next quarter's sales."
+         *       ]
+         *     }
+         */
+        ChooserPlan: {
+            /** Answers */
+            answers?: components["schemas"]["ChooserAnswer"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "chooser";
+            /** Reasons */
+            reasons?: string[];
+            recommendations?: components["schemas"]["ChooserResult"] | null;
         };
         /**
          * ChooserQuestion
@@ -14030,6 +14287,35 @@ export interface components {
             add?: string[];
             /** Remove */
             remove?: string[];
+        };
+        /**
+         * Explanation
+         * @description The result of ``explain``. ``terms`` are glossary keys the app can explain;
+         *     ``next`` are next steps, most useful first.
+         * @example {
+         *       "kind": "explanation",
+         *       "next": [
+         *         "fit_again",
+         *         "open_scorecard"
+         *       ],
+         *       "terms": [
+         *         "r_hat"
+         *       ],
+         *       "text": "The model did not settle on one answer, so its numbers can change if you fit it again."
+         *     }
+         */
+        Explanation: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "explanation";
+            /** Next */
+            next?: ("open_guided" | "help_me_choose" | "check_data" | "add_data" | "fix_spec" | "fit_again" | "open_scorecard" | "open_explorer" | "export_report" | "ask_admin" | "read_guide")[];
+            /** Terms */
+            terms?: string[];
+            /** Text */
+            text: string;
         };
         /**
          * Exploration
@@ -19755,6 +20041,34 @@ export interface components {
             source: "upload" | "base";
         };
         /**
+         * PageContext
+         * @description The thing on the person's page: a kind, an id and, for a dataset, a spec or a model,
+         *     its version (a spec's revision). No text.
+         * @example {
+         *       "id": "mdl_01jaf3q2x8m9v7k5h4g3f2e1d0",
+         *       "kind": "model",
+         *       "version": 3
+         *     }
+         * @example {
+         *       "id": "run_01jaf3q2x8m9v7k5h4g3f2e1d0",
+         *       "kind": "run"
+         *     }
+         */
+        PageContext: {
+            /**
+             * Id
+             * @example run_01jaf3q2x8m9v7k5h4g3f2e1d0
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "dataset" | "spec" | "run" | "model" | "exploration" | "workflow" | "report";
+            /** Version */
+            version?: number | null;
+        };
+        /**
          * Page[ApiToken]
          * @example {
          *       "items": [],
@@ -22539,6 +22853,81 @@ export interface components {
             scorecard_overall?: ("pass" | "warn" | "fail") | null;
         };
         /**
+         * Proposal
+         * @description An action the model proposed. Nothing ran. When the person confirms, the browser calls
+         *     ``operation_id`` with ``path_params`` and ``body`` and the header ``Idempotency-Key:
+         *     asst-<id>`` (:func:`proposal_idempotency_key`), in the person's own session.
+         *
+         *     ``body`` passed the operation's own request DTO on the server. ``fit_after`` (only with
+         *     ``create_spec``): after the spec is saved, the same confirmation starts a fit of its
+         *     first revision.
+         * @example {
+         *       "body": {
+         *         "kind": "fit",
+         *         "revision": 2,
+         *         "spec_id": "spc_01jaf3q2x8m9v7k5h4g3f2e1d0"
+         *       },
+         *       "id": "prp_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *       "operation_id": "create_run",
+         *       "summary": {
+         *         "action": "Fit the model",
+         *         "settings": [
+         *           {
+         *             "label": "Kind",
+         *             "value": "fit"
+         *           }
+         *         ],
+         *         "target": "sales-forecast, revision 2"
+         *       }
+         *     }
+         */
+        Proposal: {
+            /** Body */
+            body: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /**
+             * Fit After
+             * @default false
+             */
+            fit_after?: boolean;
+            /** Id */
+            id: string;
+            /**
+             * Operation Id
+             * @enum {string}
+             */
+            operation_id: "create_spec" | "create_run" | "explore_dataset_version" | "explore_model_version" | "create_model_report" | "start_workflow_run";
+            /** Path Params */
+            path_params?: {
+                [key: string]: string;
+            };
+            summary: components["schemas"]["ProposalSummary"];
+        };
+        /**
+         * ProposalField
+         * @description One setting of a proposal as the confirmation card lists it.
+         */
+        ProposalField: {
+            /** Label */
+            label: string;
+            /** Value */
+            value: string;
+        };
+        /**
+         * ProposalSummary
+         * @description What the confirmation card shows. The server writes it from the validated body, never
+         *     from the model's prose.
+         */
+        ProposalSummary: {
+            /** Action */
+            action: string;
+            /** Settings */
+            settings?: components["schemas"]["ProposalField"][];
+            /** Target */
+            target: string;
+        };
+        /**
          * PurgedKFoldPlan
          * @description Blocked k-fold with ``purge`` periods before and ``embargo`` after each test block
          *     removed from training (labels that overlap the test window).
@@ -23356,7 +23745,8 @@ export interface components {
         };
         /**
          * ReportChartOutcome
-         * @description What became of one chart of the job: a picture (``drawn``) or a visible note.
+         * @description What became of one chart of the job: a picture (``drawn``), a visible note, or (v0.24,
+         *     ``reason == "left_out"``) a line on the Caveats page because the narrative left it out.
          */
         ReportChartOutcome: {
             /** Drawn */
@@ -23366,7 +23756,7 @@ export interface components {
             /** Message */
             message?: string | null;
             /** Reason */
-            reason?: ("no_image" | "unsafe" | "too_large" | "renderer_missing" | "render_failed" | "image_invalid" | "data_missing") | null;
+            reason?: ("no_image" | "unsafe" | "too_large" | "renderer_missing" | "render_failed" | "image_invalid" | "data_missing" | "left_out") | null;
             /** Title */
             title: string;
         };
@@ -23488,7 +23878,7 @@ export interface components {
             format: "pptx" | "pdf";
             /** Images */
             images?: components["schemas"]["ReportChartImage"][];
-            /** @description v0.24: the narrative to draw, as the person read and changed it (from the report-narrative route). A chart id that is not a chart of the report is refused with 422 */
+            /** @description v0.24: the narrative to draw, as the person read and changed it (from the report-narrative route). A chart id that is not a chart of the report is refused with 422. Without one, the platform writes the narrative of the template, so every report has a summary. The numbers of a narrative are checked when it is planned, not here: after a person changes the text, only its shape, its chart ids, its lengths and its characters are checked */
             narrative?: components["schemas"]["ReportNarrative"] | null;
             /** Template */
             template?: components["schemas"]["BuiltinTemplateRef"] | components["schemas"]["UploadedTemplateChoice"];
@@ -23559,6 +23949,87 @@ export interface components {
             source: "template" | "assistant";
             /** Summary */
             summary?: string[];
+        };
+        /**
+         * ReportNarrativePlan
+         * @description A narrative to read and change before the export. ``narrative.source`` says who wrote
+         *     it. With a ``fallback`` the model path did not finish and the template wrote it.
+         * @example {
+         *       "narrative": {
+         *         "audience": "business",
+         *         "chart_notes": [
+         *           {
+         *             "chart_id": "contribution_by_channel",
+         *             "finding": "TV adds the most sales",
+         *             "so_what": "Moving budget away from TV costs more sales than any other cut."
+         *           }
+         *         ],
+         *         "leave_out": [
+         *           "trace"
+         *         ],
+         *         "length": "executive",
+         *         "order": [
+         *           "contribution_by_channel",
+         *           "response_curves"
+         *         ],
+         *         "recommendations": [
+         *           "Keep the TV budget and test a higher search budget."
+         *         ],
+         *         "source": "template",
+         *         "summary": [
+         *           "Sales grew 4% in the last quarter, and TV explains most of the growth.",
+         *           "The model's checks passed, so you can plan with these numbers."
+         *         ]
+         *       },
+         *       "usage": {
+         *         "input_tokens": 3120,
+         *         "model": "gemini-3.1-flash-lite",
+         *         "model_calls": 3,
+         *         "output_tokens": 212,
+         *         "thought_tokens": 0,
+         *         "tool_calls": 2,
+         *         "total_tokens": 3332
+         *       }
+         *     }
+         */
+        ReportNarrativePlan: {
+            fallback?: components["schemas"]["AssistantFallback"] | null;
+            narrative: components["schemas"]["ReportNarrative"];
+            usage: components["schemas"]["AssistantUsage"];
+        };
+        /**
+         * ReportNarrativeRequest
+         * @description ``POST /v1/models/{model_id}/versions/{version}/report-narrative``: plan the narrative
+         *     of the report of a model version. ``use_assistant=false`` asks for the narrative the
+         *     template writes (no model call).
+         * @example {
+         *       "audience": "business",
+         *       "length": "executive"
+         *     }
+         * @example {
+         *       "audience": "analyst",
+         *       "length": "full",
+         *       "use_assistant": false
+         *     }
+         */
+        ReportNarrativeRequest: {
+            /**
+             * Audience
+             * @default business
+             * @enum {string}
+             */
+            audience?: "business" | "analyst";
+            /**
+             * Length
+             * @default full
+             * @enum {string}
+             */
+            length?: "executive" | "full";
+            /**
+             * Use Assistant
+             * @default true
+             */
+            use_assistant?: boolean;
         };
         /**
          * ReportTemplate
@@ -26113,6 +26584,36 @@ export interface components {
              */
             operator?: boolean;
             principal?: components["schemas"]["UserPrincipal"] | null;
+        };
+        /**
+         * SetupPlan
+         * @description The result of ``setup_analysis``: a Guided template and its answers, as the Guided
+         *     wizard sends them. The server builds the draft with the wizard's own function.
+         * @example {
+         *       "answers": {
+         *         "answers": {
+         *           "date": "week",
+         *           "target": "sales"
+         *         },
+         *         "name": "sales-forecast",
+         *         "stored_dataset": "dataset://growth/sales_weekly",
+         *         "template_id": "weekly_forecast"
+         *       },
+         *       "kind": "setup",
+         *       "reasons": [
+         *         "Your data has one number for each week."
+         *       ]
+         *     }
+         */
+        SetupPlan: {
+            answers: components["schemas"]["GuidedAnswers"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "setup";
+            /** Reasons */
+            reasons?: string[];
         };
         /**
          * Severity
@@ -31055,6 +31556,140 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_assistant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantAvailability"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_assistant_turn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantTurnRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantTurnResponse"];
+                };
+            };
+            /** @description Problem: CHAT_HISTORY_INVALID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -39329,6 +39964,78 @@ export interface operations {
             };
         };
     };
+    create_report_narrative: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                model_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportNarrativeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportNarrativePlan"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     create_model_report: {
         parameters: {
             query?: never;
@@ -45152,102 +45859,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-            /** @description Problem: RATE_LIMITED */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    get_assistant: {
-        parameters: {
-            query?: never;
-            header?: {
-                "X-Mapi-Project"?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AssistantAvailability"];
-                };
-            };
-            /** @description Problem: FORBIDDEN */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Problem: NOT_FOUND */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    create_report_narrative: {
-        parameters: {
-            query?: never;
-            header?: {
-                "X-Mapi-Project"?: string | null;
-            };
-            path: {
-                model_id: string;
-                version: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReportNarrativeRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReportNarrativePlan"];
-                };
-            };
-            /** @description Problem: FORBIDDEN */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Problem: NOT_FOUND */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Problem: RATE_LIMITED */

@@ -106,7 +106,7 @@ class ModelReply:
 
 
 ModelErrorKind = Literal[
-    "timeout", "rate_limited", "unavailable", "bad_response", "blocked", "auth"
+    "timeout", "rate_limited", "unavailable", "bad_response", "blocked", "auth", "cancelled"
 ]
 
 MODEL_ERROR_MESSAGES: Final[dict[str, str]] = {
@@ -116,6 +116,7 @@ MODEL_ERROR_MESSAGES: Final[dict[str, str]] = {
     "bad_response": "The chat model sent a response that is not valid.",
     "blocked": "The chat model stopped the answer because of its safety rules.",
     "auth": "The chat model refused the server's credentials.",
+    "cancelled": "The request to the chat model was cancelled.",
 }
 """Fixed text per error kind. A model error never carries provider text."""
 
