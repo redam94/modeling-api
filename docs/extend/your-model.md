@@ -81,7 +81,7 @@ before.
     for each observation (for example, the outcome and a driver have different dims), you get
     `LIBRARY_DATA_SHAPE` with a hint of what to change.
 
-### Drivers that are not columns <span class="mapi-badge">v0.22</span>
+### Drivers that are not columns <span class="mapi-badge">v0.22</span> { #drivers-that-are-not-columns }
 
 A term has a `source`. The default is `column`: `var` is a variable of the dataset. For the
 other three sources, the platform makes the variable when you use the recipe, and `var` is

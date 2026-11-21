@@ -29,7 +29,7 @@ words.
   The page shows the result in plain words and the reason for each refusal. A PowerPoint
   template uses the slide layouts `MAPI Cover`, `MAPI Section`, `MAPI Content` and
   `MAPI Closing`. A PDF template is one to three background pages with margins that you
-  set. The guide [Make a report template](docs/guides/report-templates.md) has three sample
+  set. The guide "Make a report template" has three sample
   files.
 - Reports: the check of an uploaded template refuses a file that carries an embedded file,
   content from a location outside the file, a script or a program action, a picture that
