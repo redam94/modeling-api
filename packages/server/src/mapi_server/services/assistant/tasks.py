@@ -393,11 +393,12 @@ def _dates_only(template: GuidedTemplate, answers: Mapping[str, JsonValue]) -> N
             raise ResultInvalid(f"{q.id}: give one date as YYYY-MM-DD and nothing else.")
 
 
-def _dataset_values(summary: Any) -> dict[str, str]:
-    """Each level of a categorical coordinate of the dataset, by its text without case."""
+def _dataset_values(summary: Any, columns: set[str]) -> dict[str, str]:
+    """Each level of a categorical coordinate of the dataset that is one of ``columns``, by
+    its text without case."""
     known: dict[str, str] = {}
-    for coord in (summary.coords if summary is not None else {}).values():
-        if coord.kind == "categorical" and coord.values:
+    for name, coord in (summary.coords if summary is not None else {}).items():
+        if name in columns and coord.kind == "categorical" and coord.values:
             for value in coord.values:
                 known.setdefault(str(value).strip().casefold(), str(value))
     return known
@@ -407,9 +408,17 @@ def _values_of_the_dataset(
     template: GuidedTemplate, answers: Mapping[str, JsonValue], summary: Any
 ) -> dict[str, JsonValue]:
     """``answers`` with each list answer of a text question written as the dataset writes
-    its values. An item that is not a value of the dataset refuses the result. When the
-    dataset's summary lists no values, the app cannot check the answer: the template path."""
+    its values. The values must be levels of a column that an answer of this result names
+    (the markets of the market column, not a value of any column: a channel name under a
+    question about markets would mislead). An item that is not such a value refuses the
+    result. When the summary lists no values for those columns, the app cannot check the
+    answer: the template path."""
     out = dict(answers)
+    named: set[str] = set()
+    for q in template.questions:
+        if q.kind in ("column", "columns") and q.id in out:
+            given = out[q.id]
+            named.update(str(v) for v in (given if isinstance(given, list) else [given]))
     known: dict[str, str] | None = None
     for q in template.questions:
         if q.kind != "text" or not q.as_list or q.id not in out:
@@ -418,15 +427,15 @@ def _values_of_the_dataset(
         raw = value if isinstance(value, list) else str(value).split(",")
         items = [str(i).strip() for i in raw if str(i).strip()]
         if known is None:
-            known = _dataset_values(summary)
+            known = _dataset_values(summary, named)
         if not known:
             raise TaskFallback("invalid_output")
         missing = sum(1 for i in items if i.casefold() not in known)
         if not items or missing:
             raise ResultInvalid(
-                f"{q.id}: give only values that the dataset holds, with a comma between "
-                f"them, and no other words. {missing} of the {len(items)} values that you "
-                "gave are not values of the dataset."
+                f"{q.id}: give only values that the dataset holds in a column that your "
+                f"answers name, with a comma between them, and no other words. {missing} of "
+                f"the {len(items)} values that you gave are not such values."
             )
         canon = list(dict.fromkeys(known[i.casefold()] for i in items))
         out[q.id] = cast(JsonValue, canon) if isinstance(value, list) else ", ".join(canon)

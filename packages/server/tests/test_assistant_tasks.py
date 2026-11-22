@@ -912,6 +912,25 @@ async def test_a_free_text_answer_is_on_the_card_only_as_values_that_the_dataset
     assert await rows(ctx) == before
 
 
+async def test_a_free_text_answer_holds_values_of_a_column_that_the_answers_name(
+    ctx: ServerContext, client: httpx.AsyncClient, models: FakeAssistantModels
+) -> None:
+    """ "tv" is a value of the dataset, but of its channel column. Under "Which markets got the
+    campaign?" it would mislead: the values must come from a column that an answer names
+    (here the market column, ``region``)."""
+    who = await people(ctx, client, keys_for=("runner",))
+    dataset_id = await _geo(ctx)
+    for treated in ("tv", "north, tv"):
+        models.script = [
+            _detect(dataset_id, "geo_lift"),
+            done(**_lift(dataset_id, treated=treated)),
+            done(**_lift(dataset_id, treated=treated)),
+        ]
+        t = turn(await who["runner"].post(TURNS, json=_setup()))
+        assert t.fallback is not None and t.fallback.kind == "invalid_output", treated
+        assert t.proposals == [], treated
+
+
 async def test_a_text_answer_that_is_not_a_list_must_be_a_date(
     ctx: ServerContext, client: httpx.AsyncClient, models: FakeAssistantModels
 ) -> None:
