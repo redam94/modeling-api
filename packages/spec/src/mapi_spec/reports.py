@@ -132,11 +132,11 @@ __all__ = [
 
 _MIB: Final = 1024 * 1024
 
-REPORT_RENDERER_VERSION: Final = "0.24.0"
+REPORT_RENDERER_VERSION: Final = "0.24.1"
 """The version of the report layout, hashed with each request (:func:`report_request_hash`):
 an export from before a change of the layout is not reused. Change it when the runner
 changes what a report looks like. ``0.24.0``: a report carries a narrative
-(:class:`ReportNarrative`)."""
+(:class:`ReportNarrative`). ``0.24.1``: cards, metric tiles and the appendix."""
 
 ReportFormat = Literal["pptx", "pdf"]
 TextTone = Literal["dark", "light"]
