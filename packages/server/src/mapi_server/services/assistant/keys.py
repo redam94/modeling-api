@@ -252,14 +252,27 @@ def _stored(status: str | None) -> StoredStatus | None:
     return "ok" if status == "ok" else ("unchecked" if status == "unchecked" else "invalid")
 
 
-async def _mark(session: AsyncSession, auth: RequestAuth, **values: object) -> None:
+async def _mark(
+    session: AsyncSession,
+    auth: RequestAuth,
+    *,
+    stored_before: datetime | None = None,
+    **values: object,
+) -> None:
+    """Update the signed-in person's row. ``stored_before``: only a key that was stored at or
+    before that time (``created_at`` is set anew each time a key is stored). A model call
+    takes seconds, and the person can store another key in that time: the answer to a call
+    says something about the key that made the call, not about the newer one."""
     person = person_of(auth)
+    where = [
+        m.AssistantKey.tenant_id == person.tenant_id,
+        m.AssistantKey.user_id == person.user_id,
+    ]
+    if stored_before is not None:
+        where.append(m.AssistantKey.created_at <= stored_before)
     await session.execute(
         update(m.AssistantKey)
-        .where(
-            m.AssistantKey.tenant_id == person.tenant_id,
-            m.AssistantKey.user_id == person.user_id,
-        )
+        .where(*where)
         .values(**values)
         .execution_options(synchronize_session=False)
     )
@@ -273,7 +286,11 @@ async def mark_used(
 
 
 async def mark_working(
-    session: AsyncSession, auth: RequestAuth, *, at: datetime | None = None
+    session: AsyncSession,
+    auth: RequestAuth,
+    *,
+    at: datetime | None = None,
+    stored_before: datetime | None = None,
 ) -> None:
     """The provider answered a model call made with the signed-in person's key at ``at``:
     the key was used, and a key that was stored ``unchecked`` (the check at entry could not
@@ -286,6 +303,7 @@ async def mark_working(
     await _mark(
         session,
         auth,
+        stored_before=stored_before,
         last_used_at=at,
         status=case((unchecked, "ok"), else_=table.status),
         checked_at=case((unchecked, at), else_=table.checked_at),
@@ -294,13 +312,19 @@ async def mark_working(
 
 
 async def mark_invalid(
-    session: AsyncSession, auth: RequestAuth, *, at: datetime | None = None
+    session: AsyncSession,
+    auth: RequestAuth,
+    *,
+    at: datetime | None = None,
+    stored_before: datetime | None = None,
 ) -> None:
     """The provider refused the signed-in person's key at ``at``: it stays stored, shows as
     ``invalid`` and is not used again (:func:`open_for` returns ``None``) until they enter a
     key again."""
     at = at or utcnow()
-    await _mark(session, auth, status="invalid", checked_at=at, updated_at=at)
+    await _mark(
+        session, auth, stored_before=stored_before, status="invalid", checked_at=at, updated_at=at
+    )
 
 
 async def drop_departed(

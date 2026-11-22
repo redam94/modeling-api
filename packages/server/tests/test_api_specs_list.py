@@ -72,6 +72,31 @@ async def test_the_list_fills_latest_with_the_latest_revision(
         assert listing[spec_id] == one
 
 
+async def test_the_list_leaves_out_the_latest_revision_of_a_large_spec(
+    client: httpx.AsyncClient, ctx: ServerContext
+) -> None:
+    """A page can hold 200 specs and a spec can be 256 KiB of text. The list fills ``latest``
+    only for a spec whose text is small (a Guided analysis is a few KiB), so a page stays
+    small. A large spec lists as before this field was filled; its own route gives it."""
+    from mapi_server.api.specs import LIST_LATEST_MAX_CHARS
+
+    await ready_dataset(ctx)
+    small = await _create(client, GUIDED)
+    filler = "# " + "x" * 198 + "\n"
+    big_yaml = _named(TREND_SPEC, "large") + filler * (LIST_LATEST_MAX_CHARS // len(filler) + 1)
+    assert len(big_yaml) > LIST_LATEST_MAX_CHARS
+    big = await _create(client, big_yaml)
+
+    items = {s["id"]: s for s in (await client.get("/v1/specs")).json()["items"]}
+    assert items[small["id"]]["latest"] is not None
+    assert items[big["id"]]["latest"] is None
+    assert items[big["id"]]["latest_revision"] == 1
+    one = (await client.get(f"/v1/specs/{big['id']}")).json()
+    assert one["latest"] is not None and one["latest"]["yaml"] == big_yaml
+    # the answer does not grow with the text of the large spec
+    assert len((await client.get("/v1/specs")).content) < LIST_LATEST_MAX_CHARS
+
+
 async def test_every_other_field_of_the_list_is_as_before(
     client: httpx.AsyncClient, ctx: ServerContext
 ) -> None:

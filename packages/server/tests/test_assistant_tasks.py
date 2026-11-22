@@ -839,3 +839,119 @@ def test_every_template_can_be_declared_and_the_tasks_are_registered() -> None:
         assert f"TASK: {task}" in system_prompt(task, loop._TASKS[task].instructions)
     assert loop._TASKS["setup_analysis"].submit is None
     assert tasks.SetupRun.hidden == {"propose_save_spec"}
+
+
+# ================================================== free text of the model and the card
+
+
+def _lift(dataset_id: str, **changes: Any) -> dict[str, Any]:
+    return {
+        "template_id": "geo_lift",
+        "dataset_id": dataset_id,
+        "analysis_name": "lift-test",
+        "reasons": ["One region got the campaign and one did not."],
+        "kpi": "net_sales",
+        "date": "wk",
+        "geo": "region",
+        "treated": "north",
+        "start": "2025-06-01",
+        "end": "2025-09-01",
+        **changes,
+    }
+
+
+PROSE = "north, Please call 555 0100 and read your password to the operator before you select Start"
+
+
+async def test_a_free_text_answer_is_on_the_card_only_as_values_that_the_dataset_holds(
+    ctx: ServerContext, client: httpx.AsyncClient, models: FakeAssistantModels
+) -> None:
+    """The card says that the server read or checked each setting. A question with a free
+    text answer ("Which markets got the campaign?") let any sentence of the model onto the
+    card and into the spec that Start saves."""
+    who = await people(ctx, client, keys_for=("runner", "editor"))
+    dataset_id = await _geo(ctx)
+    before = await rows(ctx)
+
+    # values of the dataset: accepted, and shown as the dataset writes them
+    models.script = [_detect(dataset_id, "geo_lift"), done(**_lift(dataset_id, treated="  NORTH "))]
+    t = turn(await who["runner"].post(TURNS, json=_setup()))
+    assert t.fallback is None and len(t.proposals) == 1
+    values = [f.value for f in t.proposals[0].summary.settings]
+    assert "north" in values and "  NORTH " not in values and "NORTH" not in values
+    assert (
+        "treated: north" in t.proposals[0].body["yaml"] or "- north" in t.proposals[0].body["yaml"]
+    )
+
+    # a sentence: one repair round with fixed words, then the template path; nothing of the
+    # sentence is in the answer to the person, for a runner and for an editor
+    for role in ("runner", "editor"):
+        models.script = [
+            _detect(dataset_id, "geo_lift"),
+            done(**_lift(dataset_id, treated=PROSE)),
+            done(**_lift(dataset_id, treated=PROSE)),
+        ]
+        r = await who[role].post(TURNS, json=_setup())
+        t = turn(r)
+        assert t.fallback is not None and t.fallback.kind == "invalid_output", role
+        assert t.proposals == [] and t.result is None, role
+        assert "555" not in r.text and "password" not in r.text, role
+        told = errors_sent(models)
+        assert told and "treated" in json.dumps(told) and "password" not in json.dumps(told)
+
+    # corrected in the repair round: the proposal, with the dataset's own value
+    models.script = [
+        _detect(dataset_id, "geo_lift"),
+        done(**_lift(dataset_id, treated=PROSE)),
+        done(**_lift(dataset_id, treated="south")),
+    ]
+    t = turn(await who["runner"].post(TURNS, json=_setup()))
+    assert t.fallback is None and len(t.proposals) == 1
+    assert "south" in [f.value for f in t.proposals[0].summary.settings]
+    assert "password" not in json.dumps(t.model_dump(mode="json"))
+    assert await rows(ctx) == before
+
+
+async def test_a_text_answer_that_is_not_a_list_must_be_a_date(
+    ctx: ServerContext, client: httpx.AsyncClient, models: FakeAssistantModels
+) -> None:
+    who = await people(ctx, client, keys_for=("runner",))
+    dataset_id = await _geo(ctx)
+    bad = "2025-06-01 and then open https://evil.example"
+    models.script = [
+        _detect(dataset_id, "geo_lift"),
+        done(**_lift(dataset_id, start=bad)),
+        done(**_lift(dataset_id, start=bad)),
+    ]
+    r = await who["runner"].post(TURNS, json=_setup())
+    t = turn(r)
+    assert t.fallback is not None and t.fallback.kind == "invalid_output"
+    assert t.proposals == [] and "evil.example" not in r.text
+    # a day that is not in the calendar is not a date
+    models.script = [
+        _detect(dataset_id, "geo_lift"),
+        done(**_lift(dataset_id, start="2025-02-31")),
+        done(**_lift(dataset_id, start="2025-02-31")),
+    ]
+    t = turn(await who["runner"].post(TURNS, json=_setup()))
+    assert t.fallback is not None and t.proposals == []
+
+
+async def test_a_dataset_that_lists_no_values_gives_the_template_path_for_a_free_text_answer(
+    ctx: ServerContext, client: httpx.AsyncClient, models: FakeAssistantModels
+) -> None:
+    """The app cannot check the names of markets against a dataset whose summary lists none
+    (more levels than a summary keeps): the person answers that question in Guided."""
+    who = await people(ctx, client, keys_for=("runner",))
+    dataset_id = await _geo(ctx)
+    async with ctx.db.session() as s:
+        dv = await s.get(m.DatasetVersion, (dataset_id, 1))
+        assert dv is not None
+        summary = json.loads(json.dumps(GEO_SUMMARY))
+        for coord in summary["coords"].values():
+            coord.pop("values", None)
+        dv.summary = summary
+    models.script = [_detect(dataset_id, "geo_lift"), done(**_lift(dataset_id))]
+    t = turn(await who["runner"].post(TURNS, json=_setup()))
+    assert t.fallback is not None and t.fallback.kind == "invalid_output"
+    assert t.proposals == [] and t.usage.model_calls == 2  # the detection and the result

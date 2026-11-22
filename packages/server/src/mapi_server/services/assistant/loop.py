@@ -59,6 +59,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, get_args
 
 from mapi_spec.api import RouteScope
@@ -402,6 +403,9 @@ class _Turn:
     limit_rounds: int = 0
     repaired: bool = False
     used_key: bool = False
+    #: when the turn opened the person's key: a status update of this turn is for that key,
+    #: not for a key that the person stored later, during the turn
+    key_opened_at: datetime | None = None
     usage_in: int = 0
     usage_out: int = 0
     usage_thoughts: int = 0
@@ -638,7 +642,7 @@ async def _loop(
             log.warning("assistant model call failed: kind=%s status=%s", exc.kind, exc.status)
             if exc.kind == "auth":
                 async with ctx.db.tenant_session(person.tenant_id) as s:
-                    await keys.mark_invalid(s, env.auth)
+                    await keys.mark_invalid(s, env.auth, stored_before=state.key_opened_at)
             raise _Fallback(FALLBACK_OF_MODEL_ERROR[exc.kind]) from None
         state.model_calls += 1
         state.add(reply.usage)
@@ -647,7 +651,7 @@ async def _loop(
             state.used_key = True
             async with ctx.db.tenant_session(person.tenant_id) as s:
                 # the provider answered with this key: it is used, and no longer unchecked
-                await keys.mark_working(s, env.auth)
+                await keys.mark_working(s, env.auth, stored_before=state.key_opened_at)
         turns.append(reply.turn)  # unchanged: thought signatures go back as they came
         if not reply.calls:
             if state.repaired:
@@ -823,6 +827,7 @@ async def run_task(
     if gates.reason is not None:
         return await fall_back(gates.reason)
     assert models is not None
+    state.key_opened_at = now()
     async with ctx.db.tenant_session(person.tenant_id) as s:
         model = await model_for_person(models, ctx, s, auth)
     if model is None:  # the key went between the two reads

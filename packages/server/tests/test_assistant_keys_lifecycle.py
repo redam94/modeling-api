@@ -283,7 +283,9 @@ def test_tenant_counter_subjects_cover_the_assistant() -> None:
 async def test_running_assistant_budgets_survive_the_counter_sweep(ctx: ServerContext) -> None:
     assert "asstok:" in DAILY_COUNTER_PREFIXES
     assert not any(p.startswith(("asst:", "asstkey:")) for p in DAILY_COUNTER_PREFIXES)
-    at = now()
+    # midday of today (UTC), so "30 minutes later" is the same day at any time that the test
+    # runs (with the real time it failed in the last minutes before midnight UTC)
+    at = now().replace(hour=12, minute=0, second=0, microsecond=0)
     day, _ = window_starts(at)
     async with ctx.db.session() as s:
         await charge_daily(s, "asstok:acme:usr_1", 900, at)
@@ -292,8 +294,7 @@ async def test_running_assistant_budgets_survive_the_counter_sweep(ctx: ServerCo
         s.add(m.RateCounter(subject="asstok:acme:usr_old", window_start=day - timedelta(days=1),
                             count=5))  # fmt: skip
     later = at + timedelta(minutes=30)
-    if window_starts(later)[0] != day:  # the test runs just before midnight UTC
-        later = at + timedelta(seconds=150)
+    assert window_starts(later)[0] == day
     await Housekeeper(ctx).sweep_once(now=later)
     left = await counters(ctx)
     assert left == {"asstok:acme:usr_1": 900}  # the day's budget stays; minutes are over

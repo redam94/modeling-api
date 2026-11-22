@@ -52,7 +52,8 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Final, get_args
+from datetime import date
+from typing import TYPE_CHECKING, Any, Final, cast, get_args
 
 from mapi_spec.assistant import (
     ASSISTANT_MAX_PROPOSALS,
@@ -371,6 +372,67 @@ def _problem(exc: MapiError) -> str:
     return f"{where}{tools._t(exc.detail, tools.ERROR_MESSAGE_CHARS) or exc.code.value}"
 
 
+# A question of kind "text" takes free text. The wizard takes it from the person; here it
+# comes from a model, and the confirmation card says that the server read or checked each
+# setting. So a text answer of the model has two forms only: a date, or values that the
+# dataset holds. Any other text is refused: the person answers that question in Guided.
+_ISO_DATE: Final = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _dates_only(template: GuidedTemplate, answers: Mapping[str, JsonValue]) -> None:
+    """Refuse a text answer that is not a list and not a date of the calendar."""
+    for q in template.questions:
+        if q.kind != "text" or q.as_list or q.id not in answers:
+            continue
+        text = str(answers[q.id]).strip()
+        try:
+            ok = bool(_ISO_DATE.fullmatch(text)) and bool(date.fromisoformat(text))
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ResultInvalid(f"{q.id}: give one date as YYYY-MM-DD and nothing else.")
+
+
+def _dataset_values(summary: Any) -> dict[str, str]:
+    """Each level of a categorical coordinate of the dataset, by its text without case."""
+    known: dict[str, str] = {}
+    for coord in (summary.coords if summary is not None else {}).values():
+        if coord.kind == "categorical" and coord.values:
+            for value in coord.values:
+                known.setdefault(str(value).strip().casefold(), str(value))
+    return known
+
+
+def _values_of_the_dataset(
+    template: GuidedTemplate, answers: Mapping[str, JsonValue], summary: Any
+) -> dict[str, JsonValue]:
+    """``answers`` with each list answer of a text question written as the dataset writes
+    its values. An item that is not a value of the dataset refuses the result. When the
+    dataset's summary lists no values, the app cannot check the answer: the template path."""
+    out = dict(answers)
+    known: dict[str, str] | None = None
+    for q in template.questions:
+        if q.kind != "text" or not q.as_list or q.id not in out:
+            continue
+        value = out[q.id]
+        raw = value if isinstance(value, list) else str(value).split(",")
+        items = [str(i).strip() for i in raw if str(i).strip()]
+        if known is None:
+            known = _dataset_values(summary)
+        if not known:
+            raise TaskFallback("invalid_output")
+        missing = sum(1 for i in items if i.casefold() not in known)
+        if not items or missing:
+            raise ResultInvalid(
+                f"{q.id}: give only values that the dataset holds, with a comma between "
+                f"them, and no other words. {missing} of the {len(items)} values that you "
+                "gave are not values of the dataset."
+            )
+        canon = list(dict.fromkeys(known[i.casefold()] for i in items))
+        out[q.id] = cast(JsonValue, canon) if isinstance(value, list) else ", ".join(canon)
+    return out
+
+
 class SetupRun(TaskRun):
     """One turn of ``setup_analysis`` (see the module text)."""
 
@@ -411,6 +473,7 @@ class SetupRun(TaskRun):
         assert template is not None  # the result function is declared only with a template
         given: Any = setup_submit_args(template).model_validate(dict(args))
         answers = setup_answers(template, given)
+        _dates_only(template, answers)
         ctx, scope = env.ctx, env.auth.scope
         if scope is None:
             raise TaskFallback("model_error")
@@ -427,6 +490,8 @@ class SetupRun(TaskRun):
                     "dataset_id: the project has no such dataset version. Use the id of a "
                     "dataset that the page or list_datasets gave."
                 ) from None
+            # before anything is built from them: a text answer is free text of the model
+            answers = _values_of_the_dataset(template, answers, dv.summary)
             name = await _free_name(s, scope.tenant_id, scope.project_id, given.analysis_name)
             body = GuidedAnswers.model_validate(
                 {

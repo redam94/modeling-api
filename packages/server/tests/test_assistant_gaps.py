@@ -144,6 +144,41 @@ async def test_an_unchecked_key_becomes_ok_after_the_first_model_call_that_is_an
     assert stored.last_used_at is not None and stored.last_used_at >= checked
 
 
+async def test_what_a_call_says_is_about_the_key_that_made_the_call(
+    ctx: ServerContext, client: httpx.AsyncClient, models: FakeAssistantModels
+) -> None:
+    """A model call takes seconds, and the person can store another key in that time. The
+    answer to the call is about the key that made it: a newer key is not made ``ok`` by the
+    success of the old one, and not made ``invalid`` by its refusal."""
+    who = await people(ctx, client, keys_for=())
+    user = who["viewer_user"].id
+    url = KEY_URL.format(tenant="acme")
+    newer = UNCHECKED_KEY + "-the-second-key"
+    assert (await who["viewer"].put(url, json={"key": UNCHECKED_KEY})).status_code == 200
+
+    async def store_another(_n: int) -> None:
+        models.on_generate = None
+        r = await who["viewer"].put(url, json={"key": newer})
+        assert r.status_code == 200 and r.json()["status"] == "unchecked", r.text
+
+    # the old key's call is answered while the new key is already stored
+    models.on_generate = store_another
+    models.script = [submit()]
+    assert turn(await who["viewer"].post(TURNS, json=ask())).fallback is None
+    stored = await key_row(ctx, user)
+    assert stored is not None and stored.key_hint == newer[-4:]
+    assert (stored.status, stored.checked_at) == ("unchecked", None)
+
+    # the old key's call is refused while a new key is already stored
+    assert (await who["viewer"].put(url, json={"key": UNCHECKED_KEY})).status_code == 200
+    models.on_generate = store_another
+    models.script = [FakeTurnStep(error="auth")]
+    assert fallback_kind(await who["viewer"].post(TURNS, json=ask())) == "key_invalid"
+    stored = await key_row(ctx, user)
+    assert stored is not None and stored.key_hint == newer[-4:]
+    assert stored.status == "unchecked"  # not "invalid": the refusal was of the other key
+
+
 async def test_a_refused_key_is_not_made_ok_and_only_the_persons_own_row_changes(
     ctx: ServerContext, client: httpx.AsyncClient, models: FakeAssistantModels
 ) -> None:
