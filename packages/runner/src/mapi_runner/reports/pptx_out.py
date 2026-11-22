@@ -8,6 +8,14 @@ and each piece of the page goes into the placeholder of its kind:
 * a chart picture **inside** the picture placeholder's area (else the body's area): it is
   made as large as fits, centred, and never stretched or cut. python-pptx's own "insert
   picture" crops to fill, so the placeholder gives its area and is then removed;
+* the tiles of the key numbers and the cards of the summary and of the recommendations as
+  shapes of the file's own kind (rounded rectangles, text boxes, a circle, a triangle or a
+  diamond for a signal), inside the largest content area of the layout. :mod:`.layout`
+  says where each one goes. Their fills and their text name the text colour of the
+  template's theme (a fill is a light tint of it), and their text has no font of its own,
+  so they take the colours and the fonts of the template, light or dark, and the text
+  always reads on its surface. Only the signal of a tile has a fixed colour, and it always
+  comes with a shape and a word;
 * a table in the table placeholder's area (else the body's);
 * the report title, the date and the slide number into the footer, date and slide number
   placeholders, when the layout has them.
@@ -25,13 +33,23 @@ on the next slide.
 from __future__ import annotations
 
 import io
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
 from mapi_spec.reports import ReportLayoutRole
 
-from mapi_runner.reports.content import Budget, Page, Para, ReportPlan, char_wrap, paginate
+from mapi_runner.reports import layout as grid
+from mapi_runner.reports.content import (
+    Budget,
+    Card,
+    Page,
+    Para,
+    ReportPlan,
+    char_wrap,
+    paginate,
+)
 from mapi_runner.reports.geometry import DEFAULT_BOXES, FOOTER_BOXES, fit_inside
 from mapi_runner.reports.template import (
     ROLES,
@@ -62,6 +80,20 @@ _TABLE_PT: Final = 14.0
 _TABLE_ROW_PT: Final = _TABLE_PT * 3.2
 """The height of a table row: two lines of text and the cell margins."""
 _CAPTION_SHARE: Final = 0.14
+_BOLD_WIDTH: Final = 0.62
+"""The width of an average bold character or digit, in units of the font size."""
+_SHAPE_PT: Final = (12.0, 18.0)
+"""The least and the most body type of tiles and cards, whatever the template's own."""
+_SURFACE_ALPHA: Final = 7
+"""How much of the text colour the surface of a tile or card has, in percent: a light
+tint on a light template and on a dark one, whatever its background."""
+_EDGE_ALPHA: Final = 16
+_BADGE_ALPHA: Final = 16
+"""The circle of a card's number: a little more of the text colour than the card has."""
+_QUIET_ALPHA: Final = 72
+_SIGNAL_RGB: Final = {"pass": (12, 163, 12), "warn": (250, 178, 25), "fail": (208, 59, 59)}
+"""The colours of a signal: fixed, the same on every template, never the only sign."""
+_SIGNAL_SHAPE: Final = {"pass": "OVAL", "warn": "ISOSCELES_TRIANGLE", "fail": "DIAMOND"}
 _NS: Final = (
     'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
     'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
@@ -158,6 +190,41 @@ def _takeaway_chars(area: _Rect) -> int:
     return max(chars * max(lines, 1), 60)
 
 
+def _measure(text: str, size: float, bold: bool, width: float) -> list[str]:
+    """The lines of ``text`` at ``size`` points in ``width`` points, by counted characters
+    (the fonts of the computer that opens the file are not known here)."""
+    chars = int(width / (size * (_BOLD_WIDTH if bold else _CHAR_WIDTH)))
+    return char_wrap(chars)(text, "body")
+
+
+def _shape_area(layout: ResolvedLayout, size: tuple[int, int]) -> grid.Area:
+    """Where the tiles and cards of a slide on ``layout`` go, in points: the largest of its
+    text, picture and table placeholders (the standard body where it has none)."""
+    found = [_layout_placeholder(layout, slot) for slot in ("body", "picture", "table")]
+    rects = [rect for ph in found if ph is not None and (rect := _rect_of(ph)) is not None]
+    rect = max(rects, key=lambda r: r.width * r.height, default=None)
+    rect = rect or _default_rect(layout.role, "body", size)
+    return grid.Area(*(v / _EMU_PER_PT for v in (rect.left, rect.top, rect.width, rect.height)))
+
+
+def _shape_pt(layout: ResolvedLayout) -> float:
+    """The body type of the tiles and cards on ``layout``: its text placeholder's, kept
+    between 12 and 18 points."""
+    pt = _font_pt(_layout_placeholder(layout, "body"), _DEFAULT_PT["body"], title=False)
+    return min(max(pt, _SHAPE_PT[0]), _SHAPE_PT[1])
+
+
+def _tile_pt(layout: ResolvedLayout, area: grid.Area) -> float:
+    """The body type of the tiles on ``layout``: as for the cards, or smaller (12 points
+    at the least) when that puts the six key numbers of a report on one slide."""
+    pt = _shape_pt(layout)
+    if grid.tiles_per_page(area, pt) < grid.MAX_TILES:
+        smaller = grid.full_page_type(area)
+        if _SHAPE_PT[0] <= smaller < pt:
+            return smaller
+    return pt
+
+
 def budget_for(layout: ResolvedLayout, size: tuple[int, int]) -> Budget:
     """The room of one role's slides: characters and lines counted from the size and the
     font size of the layout's placeholders (the standard boxes where there is none)."""
@@ -194,6 +261,11 @@ def budget_for(layout: ResolvedLayout, size: tuple[int, int]) -> Budget:
         takeaway_chars = _takeaway_chars(caption_rect)
     cell = int(body_rect.width / _EMU_PER_PT / (_TABLE_PT * _CHAR_WIDTH))
     rows = max(int(body_rect.height / (_TABLE_ROW_PT * _EMU_PER_PT)), 2)
+    shapes, shape_pt = _shape_area(layout, size), _shape_pt(layout)
+
+    def card_pages(cards: Sequence[Card], notes: Sequence[Para]) -> list[list[Card]]:
+        return grid.card_pages(cards, notes, shapes, shape_pt, _measure)
+
     return Budget(
         title_chars=title_chars,
         second_chars=0,
@@ -207,6 +279,8 @@ def budget_for(layout: ResolvedLayout, size: tuple[int, int]) -> Budget:
         ),
         table_rows=lambda _rows: rows,
         takeaway_chars=takeaway_chars,
+        tiles_per_page=grid.tiles_per_page(shapes, _tile_pt(layout, shapes)),
+        card_pages=card_pages,
     )
 
 
@@ -320,6 +394,86 @@ class _Slide:
             Emu(max(round(height), 1)),
         )
 
+    def blocks(self, page: Page) -> None:
+        """The tiles or the cards of ``page`` as shapes, where :mod:`.layout` puts them."""
+        area = _shape_area(self.layout, self.size)
+        if page.tiles:
+            drawn = grid.lay_tiles(page.tiles, area, _tile_pt(self.layout, area), _measure)
+        else:
+            drawn = grid.lay_cards(page.cards, page.paras, area, _shape_pt(self.layout), _measure)
+        for item in drawn:
+            if isinstance(item, grid.Block):
+                self._block(item)
+            else:
+                self._words(item)
+
+    def _block(self, block: grid.Block) -> None:
+        from pptx.enum.dml import MSO_THEME_COLOR
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+        from pptx.oxml.ns import qn
+        from pptx.util import Pt
+
+        kind = {"surface": "ROUNDED_RECTANGLE", "badge": "OVAL"}.get(block.kind)
+        shape = self.slide.shapes.add_shape(
+            getattr(MSO_SHAPE, kind or _SIGNAL_SHAPE[block.kind]), *_emu(block)
+        )
+        shape.name = block.name
+        # no style of the theme: its fill, outline, shadow and text colour are not ours
+        style = shape._element.find(qn("p:style"))
+        if style is not None:
+            shape._element.remove(style)
+        shape.fill.solid()
+        if block.kind == "surface":
+            shape.adjustments[0] = min(block.radius / max(min(block.w, block.h), 1.0), 0.5)
+            shape.fill.fore_color.theme_color = MSO_THEME_COLOR.TEXT_1
+            _alpha(shape._element.spPr.find(qn("a:solidFill")), _SURFACE_ALPHA)
+            shape.line.fill.solid()
+            shape.line.fill.fore_color.theme_color = MSO_THEME_COLOR.TEXT_1
+            shape.line.width = Pt(0.75)
+            _alpha(shape._element.spPr.find(qn("a:ln")).find(qn("a:solidFill")), _EDGE_ALPHA)
+            return
+        shape.line.fill.background()
+        if block.kind != "badge":
+            from pptx.dml.color import RGBColor
+
+            red, green, blue = _SIGNAL_RGB[block.kind]
+            shape.fill.fore_color.rgb = RGBColor(red, green, blue)  # type: ignore[no-untyped-call]
+            return
+        shape.fill.fore_color.theme_color = MSO_THEME_COLOR.TEXT_1
+        _alpha(shape._element.spPr.find(qn("a:solidFill")), _BADGE_ALPHA)
+        frame = shape.text_frame
+        frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+        frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+        frame.word_wrap = False
+        paragraph = frame.paragraphs[0]
+        paragraph.alignment = PP_ALIGN.CENTER
+        run = paragraph.add_run()
+        run.text = block.text
+        run.font.size, run.font.bold = Pt(_half(block.size)), True
+        run.font.color.theme_color = MSO_THEME_COLOR.TEXT_1
+
+    def _words(self, text: grid.Text) -> None:
+        from pptx.enum.dml import MSO_THEME_COLOR
+        from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE
+        from pptx.oxml.ns import qn
+        from pptx.util import Pt
+
+        box = self.slide.shapes.add_textbox(*_emu(text))
+        box.name = text.name
+        frame = box.text_frame
+        frame.word_wrap = True
+        frame.auto_size = MSO_AUTO_SIZE.NONE
+        frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+        frame.vertical_anchor = getattr(MSO_ANCHOR, text.anchor.upper())
+        run = frame.paragraphs[0].add_run()
+        # one paragraph: the program that opens the file breaks the lines with its own font
+        run.text = " ".join(text.lines)
+        run.font.size, run.font.bold = Pt(_half(text.size)), text.bold
+        run.font.color.theme_color = MSO_THEME_COLOR.TEXT_1
+        if text.tone == "quiet":
+            _alpha(run._r.find(qn("a:rPr")).find(qn("a:solidFill")), _QUIET_ALPHA)
+
     def table(self, page: Page) -> None:
         from pptx.util import Emu, Pt
 
@@ -380,6 +534,34 @@ class _Slide:
         tree.append(shape)
 
 
+def _emu(item: grid.Block | grid.Text) -> tuple[Any, Any, Any, Any]:
+    """The box of ``item`` (points) in the units of a slide."""
+    from pptx.util import Emu
+
+    left, top = round(item.x * _EMU_PER_PT), round(item.y * _EMU_PER_PT)
+    right = round((item.x + item.w) * _EMU_PER_PT)
+    bottom = round((item.y + item.h) * _EMU_PER_PT)
+    return Emu(left), Emu(top), Emu(max(right - left, 1)), Emu(max(bottom - top, 1))
+
+
+def _half(pt: float) -> float:
+    """``pt`` to the half point (the sizes a person can set in the program)."""
+    return max(round(pt * 2) / 2, 1.0)
+
+
+def _alpha(fill: Any, percent: int) -> None:
+    """Make the colour of the solid ``fill`` see-through: ``percent`` of it stays."""
+    from pptx.oxml.ns import qn
+    from pptx.oxml.xmlchemy import OxmlElement
+
+    colour = fill[0]
+    for old in colour.findall(qn("a:alpha")):
+        colour.remove(old)
+    alpha = OxmlElement("a:alpha")
+    alpha.set("val", str(percent * 1000))
+    colour.append(alpha)
+
+
 def _add_slide(
     prs: Any, layout: ResolvedLayout, page: Page, plan: ReportPlan, size: tuple[int, int]
 ) -> None:
@@ -391,6 +573,8 @@ def _add_slide(
         slide.text(("subtitle", "body"), "second", second, _DEFAULT_PT["second"])
     elif page.picture is not None:
         slide.picture(page)
+    elif page.tiles or page.cards:
+        slide.blocks(page)
     elif page.table:
         slide.table(page)
     else:

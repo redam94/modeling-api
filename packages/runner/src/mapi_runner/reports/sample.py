@@ -1,8 +1,9 @@
 """The sample report a ``template_check`` run makes with a template it accepted, so the
 person who uploaded it sees every kind of page on it before any real export: a cover, a
-summary, a headline, key numbers, checks, a chart with its finding and its "so what", what to
-do next, method notes, caveats and a closing page. The words and the chart are fixed; nothing
-of a tenant's data is in it."""
+headline, a summary of cards, key numbers as tiles (one with a signal, two without), a
+chart with its finding and its "so what", what to do next, and the appendix (its divider
+page, the checks, method notes and caveats) before the closing page. The words and the
+chart are fixed; nothing of a tenant's data is in it."""
 
 from __future__ import annotations
 
@@ -96,6 +97,8 @@ def sample_job(
                             "suggested_action": "Add more history, or use the forecast as a "
                             "range and not as one number.",
                             "category": "holdout",
+                            # the check names the metric: its tile shows the warning
+                            "metric": "mape",
                         },
                     ],
                 },

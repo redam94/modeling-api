@@ -47,17 +47,20 @@ PowerPoint samples have the four layouts and no slides.
 
 ## The pages of a report { #pages }
 
-A report has the same pages for each template. Each page uses one of four layouts.
+A report has the same pages for each template. Each page uses one of four layouts. The
+main part comes first. The appendix follows: it holds the checks, the method notes and the
+caveats.
 
 | Page | Layout | What the platform puts on the page |
 |---|---|---|
 | Cover | `MAPI Cover` | The title, the model, the data and the date |
-| Summary <span class="mapi-badge">v0.24</span> | `MAPI Summary` if the template has it, else `MAPI Content` | A maximum of five points, as a list. Each point has a maximum of 400 characters |
-| Headline | `MAPI Section` | The result of the scorecard as one plain sentence |
-| Key numbers | `MAPI Content` | A maximum of six metrics |
-| Checks | `MAPI Content` | The checks of the scorecard, by category |
+| Headline | `MAPI Section` | The result of the scorecard as one plain sentence. Below it, one line tells how many checks passed, and one line says that the details are in the appendix |
+| Summary <span class="mapi-badge">v0.24</span> | `MAPI Summary` if the template has it, else `MAPI Content` | A maximum of five points. Each point is a card and has a maximum of 400 characters |
+| Key numbers | `MAPI Content` | A maximum of six metrics. Each metric is a tile. See [Tiles and cards](#tiles-and-cards) |
 | Charts | `MAPI Content` | One chart on each page. See [A chart page](#chart-page) |
-| What to do next <span class="mapi-badge">v0.24</span> | `MAPI Content` | A maximum of five recommendations, as a list |
+| What to do next <span class="mapi-badge">v0.24</span> | `MAPI Content` | A maximum of five recommendations. Each recommendation is a card |
+| Appendix | `MAPI Section` | The title "Appendix" and one line that tells what the appendix holds |
+| Can you trust this? | `MAPI Content` | The checks of the scorecard, by category |
 | Method notes | `MAPI Content` | How the platform made the model |
 | Caveats | `MAPI Content` | The checks that need attention, each chart that is a note, and each chart that the narrative left out |
 | Closing | `MAPI Closing` | A closing line |
@@ -65,11 +68,41 @@ A report has the same pages for each template. Each page uses one of four layout
 The Summary page, the text of a chart page and the "What to do next" page come from the
 narrative of the report. [The narrative of a report](model-explorer.md#report-narrative)
 tells what the narrative is. A report with no summary has no Summary page, and a report
-with no recommendation has no "What to do next" page.
+with no recommendation has no "What to do next" page. A model with no checks has no "Can
+you trust this?" page.
 
-Text that is too long for a page continues on the next page. The title then shows the
-count, for example "Checks (2 of 3)". A chart keeps its proportions. The platform makes the
+Content that is too long for a page continues on the next page. The title then shows the
+count, for example "Caveats (2 of 3)". A chart keeps its proportions. The platform makes the
 chart as large as its area permits, and it does not cut the chart.
+
+### Tiles and cards <span class="mapi-badge">v0.24</span> { #tiles-and-cards }
+
+The platform draws each key number as a tile, and each point of the summary and each
+recommendation as a card. Tiles and cards are shapes that the platform draws in the content
+area of the page. Your template does not need a placeholder for them.
+
+| Item | What it shows | Rules |
+|---|---|---|
+| Tile | The name of the number, the value, one short text that tells what the number means, and a signal | A page holds a maximum of six tiles, in a maximum of three columns. A name has a maximum of two lines and the text has a maximum of three lines. A longer name or text ends with "…". The platform does not cut a value |
+| Card | One point or one recommendation, with its number | Each card is as wide as the content area. A page holds the cards that fit. No word is left out |
+
+These rules apply to tiles and cards:
+
+- **Signal.** A tile has a signal only if a check of the scorecard is about that number.
+  The signal shows the result of that check: a circle and "Passed", a triangle and
+  "Warning", or a diamond and "Failed". If more than one check is about the number, the
+  tile shows the worst result. A number with no check has no signal. The platform does not
+  make its own limits.
+- **Colours.** The tiles and the cards use the text colour of your template: a light tint
+  of that colour for the surface, and that colour for the text. Thus they are readable on a
+  light template and on a dark template. Only a signal has a fixed colour (green, amber or
+  red), and a signal always has a shape and a word.
+- **More than one page.** If the content area is small, a page holds fewer tiles or cards
+  and the others continue on the next page. The pages then hold almost the same number of
+  tiles.
+- **Size of the text.** In a PowerPoint report, the text of tiles and cards has the size of
+  the text placeholder of the layout, but not less than 12 points and not more than 18
+  points.
 
 ### A chart page { #chart-page }
 
@@ -108,8 +141,8 @@ slides. Give these names to four layouts:
   It ignores spaces before and after a name.
 - On a content page, a chart goes into the area of the picture placeholder. If the layout
   has no picture placeholder, the chart goes into the area of the text placeholder.
-- A table goes into the area of the table placeholder. If the layout has no table
-  placeholder, the table goes into the area of the text placeholder.
+- Tiles and cards go into the largest of these areas of the layout: the text placeholder,
+  the picture placeholder and the table placeholder. The report puts no table on a page.
 - If a layout has more than one text placeholder, the report uses the largest one.
 - The report fills the date, the footer and the slide number only when the layout has
   these placeholders. The footer shows the title of the report.
@@ -130,8 +163,9 @@ layout, and you can give that page its own look. A template does not need this l
 - The platform finds this layout by its name only. It does not look for it by placeholders.
 - If the template has no layout with this name, the Summary page uses `MAPI Content`. This
   is not a warning.
-- The summary is a list of a maximum of five points. If the text placeholder is small, the
-  summary continues on a second Summary page.
+- The summary has a maximum of five points, and each point is a card in the area of the
+  text placeholder. If the text placeholder is small, the summary continues on a second
+  Summary page.
 - The check result shows the four layouts of the table above. It does not show the summary
   layout. Look at the sample report of your template to see the Summary page.
 - The sample files and the built-in templates do not have this layout.
@@ -276,7 +310,9 @@ platform draws the report on top of them.
   percent of the page. The default is 10%, and the maximum is 40%. The platform draws all
   content inside the margins.
 - **Dark or light text.** When you upload the file, you select the colour of the text.
-  Select dark text for a light background and light text for a dark background.
+  Select dark text for a light background and light text for a dark background. The tiles
+  and the cards have a light tint of the same colour. See
+  [Tiles and cards](#tiles-and-cards).
 - **Where the text goes.** On the cover, the text stays in the left 60% of the content
   area. On the headline and closing pages, it stays in the top 60%. A content page has a
   title at the top and one footer line at the bottom.

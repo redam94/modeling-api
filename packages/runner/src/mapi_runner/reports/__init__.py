@@ -11,8 +11,11 @@ modules, in the order a file passes through them:
 * :mod:`.builtin`: the built-in templates and the sample files of the guide, made by code
   from the background pictures in ``mapi_runner/report_templates``. They pass through the
   same two stages as an upload.
-* :mod:`.content`: a report job as pages (cover, headline, key numbers, checks, one chart
-  per page, method notes, caveats, closing), and how text is cut into continuation pages.
+* :mod:`.content`: a report job as pages (cover, headline, summary, key numbers, one chart
+  per page, what to do next; then the appendix: the checks, method notes and caveats; and
+  the closing page), and how text, tiles and cards are cut into continuation pages.
+* :mod:`.layout`: where the tiles of the key numbers and the cards of the summary and of
+  the recommendations go on a page, the same for both file formats.
 * :mod:`.pptx_out` and :mod:`.pdf_out`: the pages as a PowerPoint or a PDF file.
 * :mod:`.render`: a job and its chart pictures to a file and its result document.
 

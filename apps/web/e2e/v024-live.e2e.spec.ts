@@ -1075,10 +1075,21 @@ test.describe("@e2e v0.24: the assistant against the real stack, with the server
         const slides = doc.text.map(flat);
         note(F, `${name}.slides`, slides.map((s) => s.slice(0, 90)));
 
-        // a Summary slide after the cover, with the template's points
+        // a Summary slide after the cover and the headline, with the template's points
         expect(slides[0]).toContain(name);
-        expect(slides[1]).toMatch(/^Summary\b/);
-        for (const point of plan.summary) expect(slides[1]).toContain(flat(point));
+        expect(slides[1]).toContain("Details are in the appendix.");
+        expect(slides[2]).toMatch(/^Summary\b/);
+        // each point is a card; a long summary continues on a second Summary slide
+        const summaryText = slides.filter((s) => /^Summary\b/.test(s)).join(" ");
+        for (const point of plan.summary) expect(summaryText).toContain(flat(point));
+        // the checks, the method notes and the caveats are an appendix at the end
+        const appendix = slides.findIndex((s) => /^Appendix\b/.test(s));
+        const trust = slides.findIndex((s) => /^Can you trust this\?/.test(s));
+        note(F, `${name}.appendix`, slides.slice(appendix).map((s) => s.slice(0, 40)));
+        expect(appendix).toBeGreaterThan(2);
+        expect(trust).toBe(appendix + 1);
+        expect(slides.findIndex((s) => /^Method notes\b/.test(s))).toBeGreaterThan(trust);
+        expect(slides.findIndex((s) => /^Caveats\b/.test(s))).toBeGreaterThan(trust);
         // a slide for each chart, titled with its finding
         const findings = plan.chart_notes.map((n) => {
           const plot = plots.find((p) => p.id === n.chart_id);
@@ -1088,7 +1099,8 @@ test.describe("@e2e v0.24: the assistant against the real stack, with the server
         expect(findings).toHaveLength(plots.length);
         for (const f of findings) {
           const at = slides.findIndex((s) => s.startsWith(flat(f.finding)));
-          expect(at, `a slide titled "${f.finding}"`).toBeGreaterThan(1);
+          expect(at, `a slide titled "${f.finding}"`).toBeGreaterThan(2);
+          expect(at, `the slide "${f.finding}" is in the main part`).toBeLessThan(appendix);
           expect(doc.chart_pictures[at], `the slide "${f.finding}" holds its chart`).toBeGreaterThanOrEqual(1);
         }
         // "What to do next" when a check did not pass
@@ -1096,7 +1108,8 @@ test.describe("@e2e v0.24: the assistant against the real stack, with the server
         note(F, `${name}.what_to_do_next`, next >= 0 ? slides[next] : null);
         note(F, `${name}.recommendations`, plan.recommendations.length);
         expect(next >= 0).toBe(plan.recommendations.length > 0);
-        if (next >= 0) for (const r of plan.recommendations) expect(slides[next]).toContain(flat(r).slice(0, 60));
+        const nextText = slides.filter((s) => /^What to do next\b/.test(s)).join(" ");
+        if (next >= 0) for (const r of plan.recommendations) expect(nextText).toContain(flat(r).slice(0, 60));
         // no AI line in a report that the template wrote
         expect(slides.filter((s) => s.includes(AI_LINE))).toEqual([]);
         note(F, `${name}.key_numbers`, slides.find((s) => /^Key numbers\b/.test(s)) ?? null);
@@ -1154,9 +1167,10 @@ test.describe("@e2e v0.24: the assistant against the real stack, with the server
 
       // the changed line and the AI line are on the summary page
       const summary = pages.findIndex((p) => /^Summary\b/.test(p));
-      expect(summary).toBe(1);
+      expect(summary).toBe(2); // after the cover and the headline
       expect(pages[summary]).toContain(mine);
-      expect(pages[summary]).toContain(AI_LINE);
+      // the AI line stands under the last card: on the last Summary page when there are two
+      expect(pages.filter((p) => /^Summary\b/.test(p)).join(" ")).toContain(AI_LINE);
       note(F, "pdf.summary_page", pages[summary]);
       // the chart that was left out has no page, and the caveats name it
       const finding = "The local test assistant read this chart.";
@@ -1164,6 +1178,8 @@ test.describe("@e2e v0.24: the assistant against the real stack, with the server
       const caveats = pages.filter((p) => p.includes("Charts left out of this report by choice"));
       expect(caveats).toHaveLength(1);
       expect(caveats[0]).toMatch(/^Caveats\b/);
+      // the caveats are in the appendix, after its divider page
+      expect(pages.indexOf(caveats[0]!)).toBeGreaterThan(pages.findIndex((p) => /^Appendix\b/.test(p)));
       expect(caveats[0]).toContain(left?.title ?? "(no title)");
       note(F, "pdf.caveats_page", caveats[0]);
       await page.keyboard.press("Escape");

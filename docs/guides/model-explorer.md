@@ -224,20 +224,27 @@ or a PDF file. All members of the project can export, viewers too.
 5. Start the export and wait until the file is ready.
 6. Download the file.
 
-The report holds these pages, in this sequence:
+The report holds these pages, in this sequence. The main part comes first. The appendix
+is at the end, and it holds what tells you how far you can trust the results.
 
 | Page | What it holds |
 |---|---|
 | Cover | The title, the model, the data and the date |
-| Summary <span class="mapi-badge">v0.24</span> | What the report says, in a maximum of five points |
-| Headline | The result of the scorecard as one plain sentence |
-| Key numbers | A maximum of six metrics |
-| Checks | The checks of the scorecard, by category |
+| Headline | The result of the scorecard as one plain sentence. One line below it tells how many checks passed, and that the details are in the appendix |
+| Summary <span class="mapi-badge">v0.24</span> | What the report says, in a maximum of five points. Each point is a card |
+| Key numbers | A maximum of six metrics. Each metric is a tile with its name, its value and, if the platform has one, a short text that tells what it means |
 | Charts | One chart on each page. The title of the page is the finding of the chart. Below the chart are the text that tells what the finding means, and the name of the chart |
-| What to do next <span class="mapi-badge">v0.24</span> | A maximum of five recommendations. A report with no recommendation has no such page |
+| What to do next <span class="mapi-badge">v0.24</span> | A maximum of five recommendations, each one a card. A report with no recommendation has no such page |
+| Appendix | A page that starts the appendix |
+| Can you trust this? | The checks of the scorecard, by category |
 | Method notes | How the platform made the model |
 | Caveats | The checks that need attention, each chart that is a note, and each chart that the narrative left out |
 | Closing | A closing line |
+
+A tile of the Key numbers page has a signal only if a check of the scorecard is about that
+number. The signal is a shape and a word: "Passed", "Warning" or "Failed". A number with no
+check has no signal, because the platform does not make its own limits.
+[Tiles and cards](report-templates.md#tiles-and-cards) gives the rules.
 
 #### The narrative of a report <span class="mapi-badge">v0.24</span> { #report-narrative }
 

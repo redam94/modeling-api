@@ -140,7 +140,7 @@ def test_a_report_run_writes_a_powerpoint_file_and_its_result(gcs: Any) -> None:
         ("told", False, "no_image"),
     ]
     slides = list(Presentation(io.BytesIO(data)).slides)
-    assert len(slides) == doc.pages == 10
+    assert len(slides) == doc.pages == 11
     assert slides[0].shapes.title is not None
     assert slides[0].shapes.title.text == "Weekly sales model"
     pictures = sum(1 for s in slides for sh in s.shapes if sh.shape_type == MSO_SHAPE_TYPE.PICTURE)
@@ -160,7 +160,7 @@ def test_a_report_run_writes_a_pdf_file_on_a_stored_template(gcs: Any) -> None:
     assert result.code == RunnerExit.OK, result.stderr[-2000:]
     doc = ReportResult.model_validate_json(result.output(REPORT_RESULT_OUTPUT))
     reader = PdfReader(io.BytesIO(result.output("report/report.pdf")))
-    assert len(reader.pages) == doc.pages == 10 and (doc.drawn, doc.omitted) == (3, 2)
+    assert len(reader.pages) == doc.pages == 11 and (doc.drawn, doc.omitted) == (3, 2)
     assert "Weekly sales model" in reader.pages[0].extract_text()
     assert sum(len(p.images) for p in reader.pages) == 3
 
@@ -197,12 +197,14 @@ def test_a_report_run_draws_the_narrative_of_its_job(gcs: Any) -> None:
     assert (doc.drawn, doc.omitted, doc.left_out) == (2, 1, 2)
     slides = list(Presentation(io.BytesIO(result.output("report/report.pptx"))).slides)
     titles = [s.shapes.title.text for s in slides if s.shapes.title is not None]
-    assert len(slides) == doc.pages == 10
-    assert titles[:2] == ["Weekly sales model", "Summary"]
+    assert len(slides) == doc.pages == 11
+    assert (titles[0], titles[2]) == ("Weekly sales model", "Summary")
     assert titles[3:6] == [
         "The forecast follows the season", "Network", "Forecast from pinned data",
     ]  # fmt: skip
-    assert titles[6:] == ["What to do next", "Method notes", "Caveats", "End of report"]
+    assert titles[6:] == [
+        "What to do next", "Appendix", "Method notes", "Caveats", "End of report",
+    ]  # fmt: skip
     text = "\n".join(sh.text_frame.text for s in slides for sh in s.shapes if sh.has_text_frame)
     assert "Written with an AI model. Check the numbers against the pages that follow." in text
     assert "Plan stock for the peak weeks." in text
@@ -255,7 +257,7 @@ def test_a_template_check_run_accepts_the_sample_template(gcs: Any) -> None:
     )
     copy = result.output("template/template.pptx")
     assert doc.normalized_sha256 == "sha256:" + hashlib.sha256(copy).hexdigest()
-    assert len(Presentation(io.BytesIO(result.output("template/sample.pptx"))).slides) == 10
+    assert len(Presentation(io.BytesIO(result.output("template/sample.pptx"))).slides) == 11
 
 
 def test_a_template_check_run_accepts_a_pdf_and_places_its_sample(gcs: Any) -> None:
@@ -266,7 +268,7 @@ def test_a_template_check_run_accepts_a_pdf_and_places_its_sample(gcs: Any) -> N
     doc = TemplateInspection.model_validate_json(result.output(TEMPLATE_INSPECTION_OUTPUT))
     assert doc.ok and doc.pages == 3
     sample = PdfReader(io.BytesIO(result.output("template/sample.pdf")))
-    assert len(sample.pages) == 10
+    assert len(sample.pages) == 11
     assert b"0.96 0.96 0.97 rg" in sample.pages[0].get_contents().get_data()  # light text
 
 

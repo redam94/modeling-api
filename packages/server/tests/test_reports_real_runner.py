@@ -214,7 +214,7 @@ async def test_templates_and_reports_with_the_real_runner(
         assert deck["has_sample"]
         preview = await client.get(f"{TEMPLATES}/{deck['id']}/preview")
         assert preview.status_code == 200, preview.text
-        assert len(Presentation(io.BytesIO(preview.content)).slides) == 10
+        assert len(Presentation(io.BytesIO(preview.content)).slides) == 11
 
         pages = await _template(
             client, "Sample pages", "pdf", (DOCS / "sample-backgrounds.pdf").read_bytes(),
@@ -222,7 +222,7 @@ async def test_templates_and_reports_with_the_real_runner(
         )  # fmt: skip
         assert pages["state"] == "ready" and pages["inspection"]["pages"] == 3, pages
         sample = await client.get(f"{TEMPLATES}/{pages['id']}/preview")
-        assert len(PdfReader(io.BytesIO(sample.content)).pages) == 10
+        assert len(PdfReader(io.BytesIO(sample.content)).pages) == 11
 
         # ------------------------------------ a macro-enabled file: refused, with its reason
         refused = await _template(client, "With macros", "pptx", _macro_enabled_package())
@@ -267,6 +267,10 @@ async def test_templates_and_reports_with_the_real_runner(
             shape.text_frame.text for s in slides for shape in s.shapes if shape.has_text_frame
         )
         assert "Method notes" in text and "Caveats" in text and "store-demand v1" in text
+        # the checks, the method notes and the caveats are an appendix at the end
+        titles = [s.shapes.title.text if s.shapes.title is not None else "" for s in slides]
+        assert titles.index("Appendix") < titles.index("Method notes") < titles.index("Caveats")
+        assert not [t for t in titles[: titles.index("Appendix")] if t.startswith("Can you trust")]
         assert mv["spec_hash"] in text
 
         # an identical request returns the stored export: nothing runs
@@ -278,8 +282,8 @@ async def test_templates_and_reports_with_the_real_runner(
 
         # ------------------------------------ v0.24: every export has a narrative
         # the request above sent none, so the template wrote it: a summary after the cover
-        titles = [s.shapes.title.text if s.shapes.title is not None else "" for s in slides]
-        assert titles[1] == "Summary", titles
+        # and the headline
+        assert titles[2] == "Summary", titles
         assert "This report shows the results of the model store-demand v1." in text
         assert "Written with an AI model" not in text
         planned = await client.post(
@@ -320,7 +324,7 @@ async def test_templates_and_reports_with_the_real_runner(
         deck_told = list(Presentation(io.BytesIO(file.content)).slides)
         assert len(deck_told) == told["pages"]
         told_titles = [s.shapes.title.text if s.shapes.title is not None else "" for s in deck_told]
-        assert told_titles[1] == "Summary" and "What to do next" in told_titles
+        assert told_titles[2] == "Summary" and "What to do next" in told_titles
         charts_at = told_titles.index("Demand follows the weather")
         assert told_titles.index("Summary") < charts_at < told_titles.index("What to do next")
         told_text = "\n".join(
