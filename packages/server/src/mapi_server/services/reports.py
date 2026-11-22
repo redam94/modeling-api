@@ -53,6 +53,7 @@ from mapi_spec.audit import AuditAction
 from mapi_spec.capabilities import Diagnostic
 from mapi_spec.errors import ErrorCode, MapiError, Problem
 from mapi_spec.executor import RunKind
+from mapi_spec.glossary import model_term
 from mapi_spec.loader import spec_hash
 from mapi_spec.plots import DataRef, PlotSpec
 from mapi_spec.reports import (
@@ -538,7 +539,8 @@ def _slug(text: str) -> str:
 
 def _metrics(mv: m.ModelVersion) -> list[dict[str, Any]]:
     """Up to six numbers for the "Key numbers" page: the metrics the scorecard checks know
-    first (with their plain titles), then the others by name."""
+    first (with their plain titles), then the others by name. Each carries the glossary's
+    meaning of the metric when the glossary knows it (v0.24: the tiles show it)."""
     stored = {k: v for k, v in (mv.metrics or {}).items() if isinstance(v, int | float)}
     known = {c.metric: c for c in SCORECARD_CHECKS.values()}
     order = [name for name in known if name in stored]
@@ -556,6 +558,12 @@ def _metrics(mv: m.ModelVersion) -> list[dict[str, Any]]:
                 item["text"] = f"{fraction:.1%}"
             elif check.value_format == "int":
                 item["text"] = f"{round(value):,}"
+        # the tile's line of meaning, and a plain name where no check gives one: the
+        # glossary's own words for the metric, never words made here
+        term = model_term(name)
+        if term is not None:
+            item["description"] = term.text[:300]
+            item.setdefault("label", term.label)
         out.append(item)
     return out
 

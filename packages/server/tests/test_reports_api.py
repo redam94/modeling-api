@@ -313,6 +313,30 @@ async def test_charts_are_ordered_for_business_readers_and_capped_at_24(
     assert len(job.input_names()) <= 200
 
 
+async def test_key_numbers_carry_the_glossarys_meaning_for_the_tiles(
+    ctx: ServerContext, kit: dict[str, Any]
+) -> None:
+    """A tile of the report shows a value, its plain name and one line of meaning. The meaning
+    is the glossary's text for the metric; a metric the glossary does not know has none, and
+    takes no invented words."""
+    from mapi_spec.glossary import model_term
+
+    stored = {"mape": 14.0, "rmse": 1235.0, "r2": -4.0, "zzz_unknown": 9.0}
+    async with ctx.db.session() as s:
+        await s.execute(
+            update(m.ModelVersion).where(m.ModelVersion.id == kit["mv_id"]).values(metrics=stored)
+        )
+    job = await _job(ctx, (await _started(kit["viewer"], kit)).run_id)
+    by_name = {n.name: n for n in job.content.metrics}
+    for name in ("mape", "rmse", "r2"):
+        term = model_term(name)
+        assert term is not None
+        assert by_name[name].description == term.text, name
+    # a metric no check names takes the glossary's label; one nobody knows keeps its own name
+    assert by_name["rmse"].label == "RMSE"
+    assert (by_name["zzz_unknown"].label, by_name["zzz_unknown"].description) == (None, None)
+
+
 async def test_key_numbers_take_plain_names_from_the_scorecard_checks(
     ctx: ServerContext, kit: dict[str, Any]
 ) -> None:
