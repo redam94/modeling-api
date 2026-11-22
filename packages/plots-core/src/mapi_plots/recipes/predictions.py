@@ -393,6 +393,25 @@ def _point_and_obs(inp: RecipeInput, s: FitVsActualSettings) -> Bands:
     return b
 
 
+def fit_quality_sentence(r2: float, mape: float) -> str:
+    """How good the predictions are, in one sentence (a report takes a chart's title from it).
+
+    R² is a share of the variation only from 0 to 1. Below 0 the predictions are worse than
+    the plain average of the actual values, and "explains -400%" tells a reader nothing, so
+    the sentence says that in words. Without a finite R² only the error is stated."""
+    error = f"a typical error of {pct(mape)} (MAPE)" if np.isfinite(mape) else ""
+    if not np.isfinite(r2):
+        return f"The typical error is {pct(mape)} (MAPE)." if error else ""
+    if r2 < 0:
+        return (
+            "The predictions are further from the actual values than their plain average is "
+            f"(R² = {r2:.2f})" + (f", with {error}." if error else ".")
+        )
+    return f"The model explains {pct(r2)} of the variation (R² = {r2:.2f})" + (
+        f" with {error}." if error else "."
+    )
+
+
 @recipe(
     "core.fit_vs_actual",
     title="Predicted vs actual",
@@ -433,11 +452,8 @@ def fit_vs_actual(inp: RecipeInput, s: FitVsActualSettings) -> Figure:
     )
     caption = (
         f"Each dot compares an actual value of {b.label} with the prediction of the model. "
-        f"Dots on the dashed line are perfect predictions. The model explains {pct(r2)} of the "
-        f"variation "
-        f"(R² = {r2:.2f})"
-        + (f" with a typical error of {pct(mape)} (MAPE)." if np.isfinite(mape) else ".")
-    )
+        f"Dots on the dashed line are perfect predictions. {fit_quality_sentence(r2, mape)}"
+    ).rstrip()
     data = {"points": f[["x", "group", *_cell_col(b), "point", "observed"]], "identity": diag}
     return Figure(chart=chart, datasets=data, caption=caption)
 
