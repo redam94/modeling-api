@@ -95,7 +95,12 @@ describe("an answer of the model", () => {
         operation_id: "create_spec",
         path_params: {},
         body: { yaml: fx.specRevision.yaml },
-        summary: { action: "Save the analysis and fit the model", target: "A new Guided analysis", settings: [{ label: "Fit after saving", value: "yes" }] },
+        summary: { action: "Save the analysis and fit the model", target: "A new Guided analysis", settings: [
+          { label: "Fit after saving", value: "yes" },
+          { label: "Which column holds the number that you want to explain, such as sales?", value: "revenue_local" },
+          { label: "Which columns hold the money that you spent on each channel?", value: "spend_local" },
+        ],
+      },
         fit_after: true,
       },
     ]);

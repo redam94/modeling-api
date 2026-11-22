@@ -12,7 +12,7 @@
  * link loads nothing of the assistant. Every test ends without a CSP violation (the panel is
  * a lazy chunk of the production build).
  */
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 
 const MODEL_ID = "mdl_01jaf3c1d2e3f4g5h6j7k8m9n0";
 const MODEL_VERSION = `/models/${MODEL_ID}/versions/1`;
@@ -171,6 +171,31 @@ test("a proposal is confirmed one time, and its run is linked and followed", asy
   await expect(page).toHaveURL(/\/runs\/run_/);
   // the panel stays open beside the run's page, and now looks at the run
   await expect(panel(page).getByTestId("assistant-context")).toContainText("About: the run");
+});
+
+test("set up an analysis: the plan and the card can be read in the panel at its usual width, and every tab is in view", async ({ page }) => {
+  // On a real server the labels are the template's questions, a sentence each. In a list of
+  // two columns they took all of the width, and each value was one letter per line.
+  await as(page, "ana");
+  await withKeyOnModelVersion(page);
+  await launcher(page).click();
+  const box = await panel(page).boundingBox();
+  expect(box?.width).toBeLessThanOrEqual(440);
+  // the four tasks fit the panel: no tab is cut off
+  for (const name of ["Explain", "Choose a model", "Set up an analysis", "Write a report"]) {
+    const tab = await panel(page).getByRole("tab", { name }).boundingBox();
+    expect(tab && box && tab.x >= box.x && tab.x + tab.width <= box.x + box.width, `the tab ${name} is inside the panel`).toBe(true);
+  }
+  await panel(page).getByRole("tab", { name: "Set up an analysis" }).click();
+  await panel(page).getByLabel("Your question").fill("Set up a marketing mix analysis of my data.");
+  await panel(page).getByRole("button", { name: "Send" }).click();
+  const narrowest = (list: Locator) => list.locator("dd").evaluateAll((dds) => Math.round(Math.min(...dds.map((dd) => dd.getBoundingClientRect().width))));
+  const plan = panel(page).getByTestId("assistant-setup-answers");
+  await expect(plan).toBeVisible();
+  expect(await narrowest(plan), "the narrowest value of the plan, in px").toBeGreaterThanOrEqual(200);
+  const settings = panel(page).getByTestId("proposal-settings");
+  await expect(settings).toBeVisible();
+  expect(await narrowest(settings), "the narrowest value of the card, in px").toBeGreaterThanOrEqual(200);
 });
 
 test("the assistant could not answer: the reason, one more try, and the app's own way", async ({ page }) => {

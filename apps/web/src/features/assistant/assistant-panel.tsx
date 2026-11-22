@@ -487,9 +487,10 @@ export default function AssistantPanel({ returnFocus }: AssistantPanelProps) {
           </header>
 
           <Tabs value={task} onValueChange={(t) => setTask(ASSISTANT_TASKS.find((x) => x === t) ?? "explain")} className="flex min-h-0 flex-1 flex-col">
-            <TabsList aria-label="What the assistant helps with" className="shrink-0 border-b px-3">
+            {/* Four names do not fit one row of the 440 px panel (the last was cut off): two rows of two there, one row in the wide panel. */}
+            <TabsList aria-label="What the assistant helps with" className={cn("grid h-auto shrink-0 gap-1 overflow-visible border-b px-3 py-2", wide ? "grid-cols-4" : "grid-cols-2")}>
               {ASSISTANT_TASKS.map((t) => (
-                <TabsTrigger key={t} value={t}>
+                <TabsTrigger key={t} value={t} className="justify-center">
                   {TASK_LABEL[t]}
                 </TabsTrigger>
               ))}

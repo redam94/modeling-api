@@ -303,7 +303,13 @@ export function mockProposals(state: Pick<AssistantState, "seq">, things: MockTh
       operation_id: "create_spec",
       path_params: {},
       body: { yaml: things.spec.yaml },
-      summary: { action: fitAfter ? "Save the analysis and fit the model" : "Save the analysis", target: "A new Guided analysis", settings: [{ label: "Fit after saving", value: fitAfter ? "yes" : "no" }] },
+      summary: { action: fitAfter ? "Save the analysis and fit the model" : "Save the analysis", target: "A new Guided analysis", settings: [
+          { label: "Fit after saving", value: fitAfter ? "yes" : "no" },
+          // as the server writes them: the template's own question, up to 80 characters
+          { label: "Which column holds the number that you want to explain, such as sales?", value: "revenue_local" },
+          { label: "Which columns hold the money that you spent on each channel?", value: "spend_local" },
+        ],
+      },
       fit_after: fitAfter,
     }),
   };

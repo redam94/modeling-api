@@ -27,7 +27,7 @@ import { FORMAT_MIME } from "@/features/reports/types";
 import { saveBytes } from "@/lib/download";
 
 import { bodyFields, operationInfo, proposalPath, specText } from "./operations";
-import { CARD } from "./panel-copy";
+import { CARD, SETTING_LABEL, SETTING_LIST, SETTING_ROW, SETTING_VALUE } from "./panel-copy";
 import type { Proposal } from "./turns";
 import { phaseOf, setPhase, usePhase } from "./proposal-phases";
 import { useProposalRunner, type OutcomeLink } from "./use-confirm";
@@ -144,17 +144,17 @@ export function ProposalCard({ proposal, locked }: { proposal: Proposal; locked:
         </p>
       </div>
       {(summary.settings ?? []).length || fields.length ? (
-        <dl data-testid="proposal-settings" className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+        <dl data-testid="proposal-settings" className={SETTING_LIST}>
           {(summary.settings ?? []).map((s, i) => (
-            <div key={`s${i}`} className="contents">
-              <dt className="text-muted-foreground">{s.label}</dt>
-              <dd className="[overflow-wrap:anywhere]">{s.value}</dd>
+            <div key={`s${i}`} className={SETTING_ROW}>
+              <dt className={SETTING_LABEL}>{s.label}</dt>
+              <dd className={SETTING_VALUE}>{s.value}</dd>
             </div>
           ))}
           {fields.map((f) => (
-            <div key={f.key} className="contents">
-              <dt className="text-muted-foreground">{f.label}</dt>
-              <dd className="[overflow-wrap:anywhere]">{f.value}</dd>
+            <div key={f.key} className={SETTING_ROW}>
+              <dt className={SETTING_LABEL}>{f.label}</dt>
+              <dd className={SETTING_VALUE}>{f.value}</dd>
             </div>
           ))}
         </dl>

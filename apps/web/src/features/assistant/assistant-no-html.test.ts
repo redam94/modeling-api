@@ -91,9 +91,9 @@ describe("the panel", () => {
     expect(launcher).not.toMatch(/useQuery|@\/api\//);
   });
 
-  it("the store imports no part of the app, and keeps only whether the panel was open and its size", () => {
+  it("the store imports no part of the app, and keeps only the size of the panel", () => {
     expect(imports(store)).toEqual(["react", "zustand", "zustand/middleware"]);
-    expect(/partialize: \(s\) => \(\{ open: s\.open, size: s\.size \}\)/.test(store)).toBe(true);
+    expect(/partialize: \(s\) => \(\{ size: s\.size \}\)/.test(store)).toBe(true);
     expect([...store.matchAll(/localStorage|sessionStorage/g)]).toHaveLength(1);
   });
 

@@ -70,7 +70,7 @@ interface Entry {
 }
 
 export interface AssistantState {
-  /** The panel is open (kept per browser). */
+  /** The panel is open. In memory only: a page load starts with the panel closed. */
   open: boolean;
   /** The width of the panel (kept per browser). */
   size: PanelSize;
@@ -135,11 +135,13 @@ export const useAssistant = create<AssistantState>()(
       name: "mapi.assistant",
       version: 1,
       storage: createJSONStorage(() => localStorage),
-      // Only these two leave memory: no context, no request, no conversation.
-      partialize: (s) => ({ open: s.open, size: s.size }),
+      // Only the size leaves memory: no context, no request, no conversation. Not `open`
+      // either: the conversation is in memory only, so a panel that opened by itself after a
+      // page load was empty, and it covered the buttons at the right of the page's header.
+      partialize: (s) => ({ size: s.size }),
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<AssistantState>;
-        return { ...current, open: p.open === true, size: p.size === "wide" ? "wide" : "normal" };
+        return { ...current, open: false, size: p.size === "wide" ? "wide" : "normal" };
       },
     },
   ),

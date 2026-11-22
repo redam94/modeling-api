@@ -196,14 +196,14 @@ describe("the assistant's button in the shell", () => {
     expect(screen.getByRole("dialog", { name: "Assistant" })).toBeInTheDocument();
   });
 
-  it("remembers only that the panel was open and its size", async () => {
+  it("remembers only the size of the panel", async () => {
     const user = userEvent.setup();
     const view = renderApp("/datasets", "ana", GROWTH);
     await quiet(view);
     await user.click(screen.getByRole("button", { name: "Assistant" }));
     const panel = await screen.findByRole("dialog", { name: "Assistant" }, T);
     await user.click(within(panel).getByRole("button", { name: "Make the panel wider" }));
-    expect(JSON.parse(localStorage.getItem("mapi.assistant") ?? "{}")).toEqual({ state: { open: true, size: "wide" }, version: 1 });
+    expect(JSON.parse(localStorage.getItem("mapi.assistant") ?? "{}")).toEqual({ state: { size: "wide" }, version: 1 });
   });
 
   it("is there for a person in a project locked to Guided mode", async () => {

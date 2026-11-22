@@ -160,7 +160,7 @@ When the assistant cannot answer, the panel says why in one sentence:
 
 The app does not store conversations. A conversation stays in the memory of the open page, and
 each task has its own. When you load the page again, change the project or sign out, the
-conversation is gone. The browser remembers only that the panel was open, and its width.
+conversation is gone, and the panel starts closed. The browser remembers only the width of the panel.
 
 ## Home
 

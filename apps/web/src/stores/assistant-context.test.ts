@@ -90,12 +90,12 @@ describe("the page context", () => {
 });
 
 describe("what the browser keeps", () => {
-  it("is whether the panel was open and its size, and nothing else", () => {
+  it("is the size of the panel, and nothing else", () => {
     renderHook(() => useAssistantContext({ kind: "model", id: MODEL, version: 1 }));
     useAssistant.getState().ask("explain", "rhat");
     useAssistant.getState().setSize("wide");
     useAssistant.getState().bumpDraft();
-    expect(JSON.parse(localStorage.getItem("mapi.assistant") ?? "{}")).toEqual({ state: { open: true, size: "wide" }, version: 1 });
+    expect(JSON.parse(localStorage.getItem("mapi.assistant") ?? "{}")).toEqual({ state: { size: "wide" }, version: 1 });
     expect(localStorage.getItem("mapi.assistant")).not.toContain(MODEL);
     expect(sessionStorage.length).toBe(0);
   });
@@ -105,6 +105,15 @@ describe("what the browser keeps", () => {
     void useAssistant.persist.rehydrate();
     const s = useAssistant.getState();
     expect([s.open, s.size, s.entries, s.request]).toEqual([false, "normal", [], null]);
+  });
+
+  it("a page load starts with the panel closed, also when it was open before", () => {
+    // The conversation is in memory only, so a panel that opened by itself after a load was
+    // empty, and it covered the buttons at the right of the page's header.
+    localStorage.setItem("mapi.assistant", JSON.stringify({ state: { open: true, size: "wide" }, version: 1 }));
+    void useAssistant.persist.rehydrate();
+    const s = useAssistant.getState();
+    expect([s.open, s.size]).toEqual([false, "wide"]);
   });
 });
 

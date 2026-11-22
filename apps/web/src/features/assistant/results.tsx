@@ -25,6 +25,7 @@ import { useUi } from "@/stores/ui";
 
 import { nextTargets, type NextOptions, type NextTarget } from "./next-steps";
 import { ReportEntry, termEntry } from "./own-way";
+import { SETTING_LABEL, SETTING_LIST, SETTING_ROW, SETTING_VALUE } from "./panel-copy";
 import type { ChooserPlan, Explanation, SetupPlan } from "./turns";
 
 const LINK = "link text-sm";
@@ -274,21 +275,27 @@ export function SetupView({ result }: { result: SetupPlan }) {
     <div className="grid gap-3" data-testid="assistant-setup">
       <div className="grid gap-2 rounded-2xl border bg-card p-4 text-sm">
         <p className="text-xs font-medium text-muted-foreground">The assistant proposes this analysis</p>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1" data-testid="assistant-setup-answers">
-          <dt className="text-muted-foreground">Type of analysis</dt>
-          <dd className="[overflow-wrap:anywhere]">{template?.title ?? a.template_id}</dd>
-          <dt className="text-muted-foreground">Name</dt>
-          <dd className="[overflow-wrap:anywhere]">{a.name}</dd>
+        {/* The question above its answer: a question is a sentence, and beside its answer in a
+            panel of 440 px it left the answer no width at all (one letter per line). */}
+        <dl className={SETTING_LIST} data-testid="assistant-setup-answers">
+          <div className={SETTING_ROW}>
+            <dt className={SETTING_LABEL}>Type of analysis</dt>
+            <dd className={SETTING_VALUE}>{template?.title ?? a.template_id}</dd>
+          </div>
+          <div className={SETTING_ROW}>
+            <dt className={SETTING_LABEL}>Name</dt>
+            <dd className={SETTING_VALUE}>{a.name}</dd>
+          </div>
           {a.stored_dataset ? (
-            <>
-              <dt className="text-muted-foreground">Data</dt>
-              <dd className="[overflow-wrap:anywhere]">{a.stored_dataset}</dd>
-            </>
+            <div className={SETTING_ROW}>
+              <dt className={SETTING_LABEL}>Data</dt>
+              <dd className={SETTING_VALUE}>{a.stored_dataset}</dd>
+            </div>
           ) : null}
           {rows.map((r) => (
-            <div key={r.id} className="contents">
-              <dt className="text-muted-foreground">{r.label}</dt>
-              <dd className="[overflow-wrap:anywhere]">{r.value}</dd>
+            <div key={r.id} className={SETTING_ROW}>
+              <dt className={SETTING_LABEL}>{r.label}</dt>
+              <dd className={SETTING_VALUE}>{r.value}</dd>
             </div>
           ))}
         </dl>

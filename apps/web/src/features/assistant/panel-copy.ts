@@ -112,3 +112,13 @@ export const KIND_WORD: Readonly<Record<string, string>> = {
   workflow: "workflow",
   report: "report",
 };
+
+/**
+ * A list of settings in the panel (the plan of a setup, a confirmation card): each label above
+ * its value, each row the full width. A label can be a whole question; in two columns it took
+ * all of the width of the 440 px panel and its value was one letter per line.
+ */
+export const SETTING_LIST = "grid gap-2.5";
+export const SETTING_ROW = "grid min-w-0 gap-0.5";
+export const SETTING_LABEL = "text-xs text-muted-foreground [overflow-wrap:anywhere]";
+export const SETTING_VALUE = "font-medium [overflow-wrap:anywhere]";
