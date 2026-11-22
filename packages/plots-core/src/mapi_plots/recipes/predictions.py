@@ -403,9 +403,9 @@ def fit_quality_sentence(r2: float, mape: float) -> str:
     if not np.isfinite(r2):
         return f"The typical error is {pct(mape)} (MAPE)." if error else ""
     if r2 < 0:
-        return (
-            "The predictions are further from the actual values than their plain average is "
-            f"(R² = {r2:.2f})" + (f", with {error}." if error else ".")
+        # short, and whole without the error: a report clips a long chart title
+        return f"A plain average predicts better than the model (R² = {r2:.2f})." + (
+            f" The typical error is {pct(mape)} (MAPE)." if error else ""
         )
     return f"The model explains {pct(r2)} of the variation (R² = {r2:.2f})" + (
         f" with {error}." if error else "."

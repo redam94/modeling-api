@@ -21,12 +21,11 @@ def test_a_negative_r2_is_not_a_share_of_the_variation() -> None:
     text = fit_quality_sentence(-4.0, 0.31)
     assert "explains" not in text and "-400" not in text and "%" in text
     assert text == (
-        "The predictions are further from the actual values than their plain average is "
-        "(R² = -4.00), with a typical error of 31% (MAPE)."
+        "A plain average predicts better than the model (R² = -4.00). "
+        "The typical error is 31% (MAPE)."
     )
     assert fit_quality_sentence(-0.2, float("nan")) == (
-        "The predictions are further from the actual values than their plain average is "
-        "(R² = -0.20)."
+        "A plain average predicts better than the model (R² = -0.20)."
     )
 
 
