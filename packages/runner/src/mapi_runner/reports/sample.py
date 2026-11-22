@@ -1,7 +1,8 @@
 """The sample report a ``template_check`` run makes with a template it accepted, so the
 person who uploaded it sees every kind of page on it before any real export: a cover, a
-headline, key numbers, checks, a chart, method notes, caveats and a closing page. The words
-and the chart are fixed; nothing of a tenant's data is in it."""
+summary, a headline, key numbers, checks, a chart with its finding and its "so what", what to
+do next, method notes, caveats and a closing page. The words and the chart are fixed; nothing
+of a tenant's data is in it."""
 
 from __future__ import annotations
 
@@ -118,6 +119,30 @@ def sample_job(
                     "inference": "Fitted on the sample data",
                     "fitted_at": SAMPLE_DATE,
                     "notes": ["This page lists how the model was made."],
+                },
+                "narrative": {
+                    "summary": [
+                        "This sample shows each type of page of a report on your template. "
+                        "The model and its numbers are not real.",
+                        "The sample model passed most of its checks. One check has a warning.",
+                        "The largest caveat: on weeks the model did not see, its forecast was "
+                        "off by 14 percent on average.",
+                    ],
+                    "chart_notes": [
+                        {
+                            "chart_id": "sample.chart",
+                            "finding": "The title of a chart page says what the chart shows",
+                            "so_what": "This text says what the chart means for the reader. "
+                            "The chart is made as large as its area allows. It is never "
+                            "stretched or cut. The name of the chart is in the line below.",
+                        }
+                    ],
+                    "order": ["sample.chart"],
+                    "recommendations": [
+                        "Forecast error: Add more history, or use the forecast as a range and "
+                        "not as one number.",
+                    ],
+                    "source": "template",
                 },
             },
             "charts": [

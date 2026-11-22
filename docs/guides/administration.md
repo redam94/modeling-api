@@ -276,6 +276,7 @@ each change, and each change needs a reason:
 |---|---|
 | **Uploaded code** (`untrusted_execution_enabled`) | Off: the platform does not accept or lease runs of plugin code that a tenant uploaded. Built-in models continue to work. |
 | **Dashboard chat** (`chat_enabled`) | Off: no chat question reaches a model, on all dashboards ([Ask about your dashboard](ask-about-your-dashboard.md#for-operators)). MCP continues to work. |
+| **Assistant** (`assistant_enabled`) | Off: no turn of the assistant reaches a model, for all workspaces, and the app takes no new key. Each task shows its usual path ([Use the assistant](assistant.md#turn-the-assistant-off)). The dashboard chat is not changed. |
 | **Global spend cap** | When the spend of the platform in the current UTC day or month gets to the cap, no new compute starts. Only `internal` tenants can still start compute. |
 
 ```bash

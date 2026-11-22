@@ -15,10 +15,10 @@ import { trustTierOf, useWorkspace } from "@/features/auth/workspace";
 import { personaOf, useUi, type Persona } from "@/stores/ui";
 
 /**
- * The project's details (persona lock), from the tenant's project list. Kept out of the Guided
- * API module: the shell runs this on every page.
+ * The project's details (persona lock; v0.24: the assistant's data level), from the tenant's
+ * project list. Kept out of the Guided API module: the shell runs this on every page.
  */
-function useProjectInfo(tenantId: string | null | undefined, projectId: string | null | undefined, enabled: boolean) {
+export function useProjectInfo(tenantId: string | null | undefined, projectId: string | null | undefined, enabled: boolean) {
   return useQuery({
     queryKey: qk.tenantProjects(tenantId ?? ""),
     queryFn: ({ signal }) =>

@@ -19,6 +19,7 @@ import { PlotGallery } from "@/features/plots/plot-gallery";
 import { useRecordRecent } from "@/features/search/use-record-recent";
 import { ExportReportButton } from "@/features/reports/export-button";
 import { formatNumber, relativeTime, shortId } from "@/lib/format";
+import { useAssistantContext } from "@/stores/assistant-context";
 
 const modelColumns: ColumnDef<Model, unknown>[] = [
   {
@@ -152,6 +153,8 @@ export function ModelPage() {
   );
   const versions = useModelVersions(modelId);
   const navigate = useNavigate();
+  // v0.24: what the assistant may look at on this page (typed ids only)
+  useAssistantContext({ kind: "model", id: modelId });
   if (model.isError) return <ErrorNotice error={model.error} title="The app could not load this model" />;
   return (
     <>
@@ -185,6 +188,8 @@ export function ModelVersionPage() {
   const v = Number(version);
   const mv = useModelVersion(modelId, Number.isInteger(v) && v > 0 ? v : undefined);
   const modelName = useModel(modelId).data?.name;
+  // v0.24: what the assistant may look at on this page (typed ids only)
+  useAssistantContext(Number.isInteger(v) && v > 0 ? { kind: "model", id: modelId, version: v } : null);
   useRecordRecent(mv.data && modelName ? { group: "models", title: `${modelName} v${mv.data.version}`, secondary: `Model version · ${modelId}`, href: `/models/${modelId}/versions/${mv.data.version}` } : null);
   if (!Number.isInteger(v) || v < 1) return <ErrorNotice error={new Error("The version must be a positive integer.")} />;
   if (mv.isPending) return <LoadingRows rows={6} />;

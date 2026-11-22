@@ -275,6 +275,7 @@ nav:
           - "Compare runs and use experiments": guides/run-comparison.md
           - Explore a model: guides/model-explorer.md
           - Make a report template: guides/report-templates.md
+          - Use the assistant: guides/assistant.md
       - Workflows:
           - "Workflows: tests, decisions, models, automation": guides/workflows.md
           - Workflow cookbook: guides/workflow-cookbook.md

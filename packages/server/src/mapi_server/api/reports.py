@@ -23,6 +23,8 @@ from mapi_spec.api import (
     PREFERENCE_APPLIED_HEADER,
     ReportExport,
     ReportExportRequest,
+    ReportNarrativePlan,
+    ReportNarrativeRequest,
     ReportTemplate,
     ReportTemplateCreate,
     ReportTemplateUploadRequest,
@@ -194,7 +196,21 @@ async def create_model_report(
     """Export the report of a model version as a PowerPoint or PDF file. An identical
     request of this project returns the stored export (``reused``) and starts nothing.
     ``Prefer: wait=N`` (at most 60) waits up to N s: ``200`` when the export is ready or
-    failed, else ``202`` (poll ``GET /v1/reports/{report_id}``)."""
+    failed, else ``202`` (poll ``GET /v1/reports/{report_id}``).
+
+    Every report has a narrative (v0.24): a summary, a finding for each chart and
+    recommendations. Send the ``narrative`` that the report-narrative route planned, as the
+    person read and changed it. Without one, the platform writes the narrative of the
+    template (so a request without a narrative and a request that sends the template's
+    narrative unchanged are the same request). To get a report without the narrative
+    pages, send a narrative that has no summary, no chart notes and no recommendations.
+
+    What is checked here, and what is not: the shape of the narrative, its chart ids (each
+    must be one of the charts of the report, else ``422``), the lengths of its texts and
+    their characters (links, markup and control characters are removed). **Its numbers are
+    not checked here.** They are checked when the narrative is planned; after a person
+    changes the text, the text is theirs. ``source`` is what the request says: a narrative
+    with ``source: "assistant"`` gets the line that says an AI model wrote it."""
     raw = await request.json()
     reused = False
     async with ctx.data_session() as session:
@@ -219,6 +235,53 @@ async def create_model_report(
         view.model_dump(mode="json"),
         status_code=202 if view.state == "running" else 200,
         headers=headers,
+    )
+
+
+@models_router.post(
+    "/{model_id}/versions/{version}/report-narrative",
+    response_model=ReportNarrativePlan,
+    **_op("create_report_narrative"),
+)
+async def create_report_narrative(
+    ctx: Ctx,
+    auth: Auth,
+    request: Request,
+    model_id: ModelId,
+    version: VersionNo,
+    body: ReportNarrativeRequest,
+) -> ReportNarrativePlan:
+    """Plan the narrative of the report of a model version: a summary, a finding and a
+    "so what" for each chart, the order of the charts and recommendations. Read it, change
+    it, then send it with the export.
+
+    The narrative names only the charts of the report (the first 24 of the model version,
+    as the export picks them). ``use_assistant=false`` asks for the narrative of the
+    template. With ``use_assistant=true`` the assistant writes it when it is available to
+    the caller; when it is not, or when its answer does not pass the checks, the answer is
+    the template's narrative with a ``fallback`` that says why. A narrative of the
+    assistant is returned only whole: one chart id that is not in the report, one text
+    that is empty or too long after links and markup are removed, or one number that is
+    not in the stored metrics and scorecard of the model version rejects it.
+
+    With the assistant, the plan is one task of the signed-in person: their own model API
+    key, their daily allowance and their turns per minute (``429 RATE_LIMITED`` with
+    ``Retry-After`` when they asked too often; the turns of ``POST /v1/assistant/turns``
+    count together with these). The model gets one repair round with the reasons of a
+    plan that failed the checks, then the answer is the template's.
+
+    Web session only: an API token answers ``403``. Nothing is stored."""
+    async with ctx.data_session() as session:
+        model, mv = await _mv(ctx, session, model_id, version)
+        inputs = await svc.narrative_inputs(session, model, mv, body)
+    # the session is closed: no transaction waits while a model is asked
+    return await svc.plan_from_inputs(
+        ctx,
+        auth,
+        inputs,
+        body,
+        http=request,
+        models=getattr(request.app.state, "assistant_models", None),
     )
 
 

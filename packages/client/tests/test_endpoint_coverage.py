@@ -152,6 +152,13 @@ NOT_FOR_PROGRAMS = frozenset(
         "auth_session",
         # Pub/Sub push with a Google-signed service-account token
         "ingest_event",
+        # v0.24: a person's own model API key. Web session only: an API token answers 403
+        "get_assistant_key",
+        "put_assistant_key",
+        "delete_assistant_key",
+        "get_assistant",  # v0.24: the assistant in a project (web only)
+        "post_assistant_turn",
+        "create_report_narrative",  # v0.24: the plan of a report's narrative (web only)
     }
     # v0.18: library, catalog diagnostics/refresh, recipe previews, onboarding and samples are
     # web-only in 0.18 (client builders later)

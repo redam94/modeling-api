@@ -80,6 +80,7 @@ from mapi_server.auth.request import RequestAuth
 from mapi_server.context import ServerContext
 from mapi_server.db import models as m
 from mapi_server.errors import Conflict, NotFoundError, unauthenticated
+from mapi_server.services.assistant.keys import key_set_subject
 from mapi_server.services.audit import write_audit
 from mapi_server.services.gdpr_export import CANCELLED as EXPORT_CANCELLED
 from mapi_server.services.gdpr_export import export_lease
@@ -398,23 +399,34 @@ async def retry_deletion(
 # =================================================================================== purge
 
 
+ASSISTANT_COUNTER_PREFIXES: Final = ("asstok:", "asst:")
+"""Rate-counter subjects of the assistant (v0.24): ``asstok:<tenant>:<user>`` is a person's
+token budget of the UTC day, ``asst:<tenant>:<user>`` their turns of the minute."""
+
+
 def tenant_counter_subjects(
     tenant_id: str,
     *,
     token_ids: Sequence[str] = (),
     dashboard_ids: Sequence[str] = (),
     share_ids: Sequence[str] = (),
+    user_ids: Sequence[str] = (),
 ) -> tuple[list[str], list[str]]:
     """The ``rate_counters`` subjects a tenant's purge deletes: exact subjects and ``LIKE``
     prefixes (already escaped). Covers the tenant's request and egress counters, its tokens
     (requests, v0.20 MCP), and the v0.20 chat budgets and turn limits of its dashboards and
-    share links (``services.chat.budget``) and MCP limits of its share links."""
+    share links (``services.chat.budget``) and MCP limits of its share links. v0.24: the
+    assistant's budgets and turn limits of everyone in the tenant (``asstok:<tenant>:<user>``
+    and ``asst:<tenant>:<user>``) and the key-entry limit of the people deleted with it
+    (``user_ids``)."""
     exact = [f"tenant:{tenant_id}", egress_subject(tenant_id)]
     exact += [f"token:{t}" for t in token_ids] + [f"mcp:{t}" for t in token_ids]
     exact += [f"chattok:{d}" for d in dashboard_ids]
     for sid in share_ids:
         exact += [f"chattokshare:{sid}", f"chatshare:{sid}", f"mcpshare:{sid}"]
+    exact += [key_set_subject(u) for u in user_ids]
     prefixes = [f"chat:{_like_escape(d)}:" for d in dashboard_ids]
+    prefixes += [f"{p}{_like_escape(tenant_id)}:" for p in ASSISTANT_COUNTER_PREFIXES]
     return exact, prefixes
 
 
@@ -818,8 +830,9 @@ class TenantPurger:
             await self._update(deletion_id, "database", "running", at, total=total, done=done)
         async with self.ctx.db.session() as s:
             subjects, prefixes = tenant_counter_subjects(
-                tenant_id, token_ids=tokens, dashboard_ids=dashboards, share_ids=shares
-            )
+                tenant_id, token_ids=tokens, dashboard_ids=dashboards, share_ids=shares,
+                user_ids=sole,
+            )  # fmt: skip
             await s.execute(delete(m.RateCounter).where(m.RateCounter.subject.in_(subjects)))
             for prefix in prefixes:
                 await s.execute(
@@ -838,6 +851,10 @@ class TenantPurger:
                 .where(m.Signup.created_tenant_id == tenant_id)
                 .values(email="erased@" + m.Signup.email_domain, name="", organisation=None)
             )
+            # v0.24: nothing of the assistant outlives a deleted person, in any tenant (the
+            # tenant's own rows went with its tables above)
+            for model in (m.AssistantKey, m.AssistantUsage):
+                await s.execute(delete(model).where(model.user_id.in_(sole)))
             users = await s.execute(delete(m.User).where(m.User.id.in_(sole)))
             done += int(getattr(users, "rowcount", 0) or 0)
             tenant = await s.get(m.Tenant, tenant_id, with_for_update=True)

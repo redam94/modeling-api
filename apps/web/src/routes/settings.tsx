@@ -21,6 +21,12 @@ import { useUi, type Persona, type ThemePreference } from "@/stores/ui";
 
 /** v0.19 (D20): Settings › Workspace › Uploaded code, for tenant admins (lazy; signed-in only). */
 const PluginSettingsCard = lazy(() => import("@/features/plugins/plugin-settings-card"));
+/**
+ * v0.24: "Your assistant key" (every member, viewer and up) and what the assistant may send
+ * about the project (an admin chooses, the others read). Lazy; a client user never reaches
+ * this page (the portal has its own router), and the check below keeps it that way.
+ */
+const AssistantSettings = lazy(() => import("@/features/assistant/assistant-settings"));
 
 /** The project's persona lock (`Project.guided_locked`), for its admins. */
 function GuidedLockSwitch({ locked }: { locked: boolean }) {
@@ -217,6 +223,11 @@ export function SettingsPage() {
           </CardContent>
         </Card>
         {ws.mode === "session" ? <TipsCard /> : null}
+        {ws.mode === "session" && ws.current && ws.current.role !== "client" ? (
+          <Suspense fallback={null}>
+            <AssistantSettings />
+          </Suspense>
+        ) : null}
         <Card>
           <CardHeader>
             <div>

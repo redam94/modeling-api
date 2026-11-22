@@ -154,6 +154,11 @@ class ErrorCode(StrEnum):
     CHAT_BUDGET_EXHAUSTED = "CHAT_BUDGET_EXHAUSTED"
     CHAT_HISTORY_INVALID = "CHAT_HISTORY_INVALID"
     READ_TOKEN_LIMIT = "READ_TOKEN_LIMIT"
+    # --- v0.24: the assistant (each person brings their own model API key) ---------------
+    ASSISTANT_NO_KEY = "ASSISTANT_NO_KEY"
+    ASSISTANT_KEY_INVALID = "ASSISTANT_KEY_INVALID"
+    ASSISTANT_UNAVAILABLE = "ASSISTANT_UNAVAILABLE"
+    ASSISTANT_BUDGET_EXHAUSTED = "ASSISTANT_BUDGET_EXHAUSTED"
 
 
 Category = Literal["spec", "coords", "capability", "quota", "api", "run", "internal"]
@@ -362,6 +367,20 @@ ERROR_INFO: dict[ErrorCode, ErrorInfo] = {
     ),
     ErrorCode.READ_TOKEN_LIMIT: ErrorInfo(
         409, "You have the maximum number of active read tokens for this dashboard", "quota"
+    ),
+    # v0.24: the assistant. A task that cannot use the model takes its deterministic path
+    # (mapi_spec.assistant.AssistantFallback names one of these codes for its plain words);
+    # the key routes answer with them. ASSISTANT_UNAVAILABLE carries details.reason and never
+    # echoes the model provider's text; no problem ever carries a key or a part of one
+    ErrorCode.ASSISTANT_NO_KEY: ErrorInfo(409, "Add your own API key to use the assistant", "api"),
+    ErrorCode.ASSISTANT_KEY_INVALID: ErrorInfo(
+        422, "The model provider did not accept this API key", "api"
+    ),
+    ErrorCode.ASSISTANT_UNAVAILABLE: ErrorInfo(
+        503, "The assistant is not available now", "api", retryable=True
+    ),
+    ErrorCode.ASSISTANT_BUDGET_EXHAUSTED: ErrorInfo(
+        429, "Your assistant allowance is spent for today", "quota"
     ),
 }
 

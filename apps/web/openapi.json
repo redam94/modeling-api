@@ -1371,6 +1371,585 @@
         "title": "AssemblySource",
         "type": "object"
       },
+      "AssistantAvailability": {
+        "description": "``GET /v1/assistant``: may the caller use the assistant in this project, and if not,\nwhy. ``tasks``: the tasks the project's data level allows. ``model`` is the model the\nassistant uses (also when the caller has no key yet: the page that asks for a key names\nit); ``needs_paid_key`` says that this model works only with a paid-tier key.",
+        "examples": [
+          {
+            "available": true,
+            "data": "summaries",
+            "key_status": "ok",
+            "model": "gemini-3.1-flash-lite",
+            "tasks": [
+              "explain",
+              "choose_model",
+              "setup_analysis",
+              "report_plan"
+            ]
+          },
+          {
+            "available": false,
+            "data": "summaries",
+            "key_status": "none",
+            "reason": "no_key"
+          }
+        ],
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "data": {
+            "description": "The project's data level",
+            "enum": [
+              "off",
+              "summaries",
+              "details"
+            ],
+            "title": "Data",
+            "type": "string"
+          },
+          "key_status": {
+            "default": "none",
+            "enum": [
+              "none",
+              "ok",
+              "invalid",
+              "unchecked"
+            ],
+            "title": "Key Status",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "needs_paid_key": {
+            "default": false,
+            "description": "The model works only with a paid-tier API key of the provider",
+            "title": "Needs Paid Key",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_key",
+                  "key_invalid",
+                  "off",
+                  "project_data_off",
+                  "residency",
+                  "budget"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "tasks": {
+            "items": {
+              "enum": [
+                "explain",
+                "choose_model",
+                "setup_analysis",
+                "report_plan"
+              ],
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "available",
+          "data"
+        ],
+        "title": "AssistantAvailability",
+        "type": "object"
+      },
+      "AssistantFallback": {
+        "description": "The model path was not taken or did not finish: show the deterministic path of the\ntask. ``code`` is set by the server from ``kind``.",
+        "examples": [
+          {
+            "code": "ASSISTANT_NO_KEY",
+            "kind": "no_key"
+          }
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "kind": {
+            "enum": [
+              "no_key",
+              "key_invalid",
+              "off",
+              "project_data_off",
+              "residency",
+              "budget",
+              "timeout",
+              "model_error",
+              "invalid_output",
+              "blocked"
+            ],
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "code"
+        ],
+        "title": "AssistantFallback",
+        "type": "object"
+      },
+      "AssistantKeySet": {
+        "additionalProperties": false,
+        "description": "``PUT /v1/tenants/{tenant_id}/assistant/key``: your own Gemini API key for this\nworkspace. It replaces the key you stored before. It is stored sealed, it is never\nreturned, and it is used for your own requests only.\n\nThis model has no example and is in no exported schema file: a secret never round-trips\nthrough a dump (``model_dump`` and ``repr`` show ``**********``).",
+        "properties": {
+          "key": {
+            "description": "The API key (write-only)",
+            "format": "password",
+            "title": "Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "AssistantKeySet",
+        "type": "object"
+      },
+      "AssistantKeyView": {
+        "description": "``GET`` and ``PUT /v1/tenants/{tenant_id}/assistant/key``: what the app may know about\nyour key. Never the key.",
+        "examples": [
+          {
+            "checked_at": "2026-10-15T09:30:00Z",
+            "hint": "x7Qd",
+            "status": "ok"
+          },
+          {
+            "status": "none"
+          },
+          {
+            "hint": "x7Qd",
+            "status": "unchecked"
+          }
+        ],
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the provider last accepted or refused the key",
+            "title": "Checked At"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "pattern": "^[\\x21-\\x7e]{4}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last four characters of the key",
+            "title": "Hint"
+          },
+          "status": {
+            "enum": [
+              "none",
+              "ok",
+              "invalid",
+              "unchecked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "AssistantKeyView",
+        "type": "object"
+      },
+      "AssistantMessage": {
+        "additionalProperties": false,
+        "description": "One turn of a conversation: plain text. A ``user`` turn has no ``sig``. An\n``assistant`` turn carries the ``sig`` the server returned with it, unchanged (the server\nstores no conversation: the browser holds the history and the signature proves it).",
+        "examples": [
+          {
+            "role": "user",
+            "text": "Why did this run fail?"
+          },
+          {
+            "role": "assistant",
+            "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+            "text": "The data has no rows for March."
+          }
+        ],
+        "properties": {
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "sig": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{43}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sig"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "text"
+        ],
+        "title": "AssistantMessage",
+        "type": "object"
+      },
+      "AssistantTurnRequest": {
+        "additionalProperties": false,
+        "description": "``POST /v1/assistant/turns``: one turn of one task.\n\n``messages`` is the conversation so far plus the new message: it starts and ends with a\n``user`` turn and the roles alternate. ``conversation_id`` is ``None`` on the first\nmessage (the server makes one). ``context`` is what the person's page shows.",
+        "examples": [
+          {
+            "context": {
+              "id": "mdl_01jaf3q2x8m9v7k5h4g3f2e1d0",
+              "kind": "model",
+              "version": 3
+            },
+            "messages": [
+              {
+                "role": "user",
+                "text": "Can I trust this model?"
+              }
+            ],
+            "task": "explain"
+          },
+          {
+            "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+            "messages": [
+              {
+                "role": "user",
+                "text": "I want to know what my TV spend adds."
+              },
+              {
+                "role": "assistant",
+                "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+                "text": "A marketing mix model fits."
+              },
+              {
+                "role": "user",
+                "text": "I have weekly data for six markets."
+              }
+            ],
+            "task": "choose_model"
+          }
+        ],
+        "properties": {
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PageContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "pattern": "^acv_[0-9a-z]{26}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/AssistantMessage"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Messages",
+            "type": "array"
+          },
+          "task": {
+            "enum": [
+              "explain",
+              "choose_model",
+              "setup_analysis"
+            ],
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "messages"
+        ],
+        "title": "AssistantTurnRequest",
+        "type": "object"
+      },
+      "AssistantTurnResponse": {
+        "description": "The answer to an :class:`AssistantTurnRequest`: either the model's answer (``reply``,\nthe structured ``result`` of the task and any ``proposals``) or a ``fallback``.\n\nSend ``reply`` back unchanged in the next request's ``messages``. With a ``fallback``\nthere is no reply: show the deterministic path of the task.",
+        "examples": [
+          {
+            "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+            "proposals": [
+              {
+                "body": {
+                  "kind": "fit",
+                  "revision": 2,
+                  "spec_id": "spc_01jaf3q2x8m9v7k5h4g3f2e1d0"
+                },
+                "id": "prp_01jaf3t1v2w3x4y5z6a7b8c9d0",
+                "operation_id": "create_run",
+                "summary": {
+                  "action": "Fit the model",
+                  "settings": [
+                    {
+                      "label": "Kind",
+                      "value": "fit"
+                    }
+                  ],
+                  "target": "sales-forecast, revision 2"
+                }
+              }
+            ],
+            "reply": {
+              "role": "assistant",
+              "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+              "text": "The model did not settle on one answer."
+            },
+            "result": {
+              "kind": "explanation",
+              "next": [
+                "fit_again",
+                "open_scorecard"
+              ],
+              "terms": [
+                "r_hat"
+              ],
+              "text": "The model did not settle on one answer, so its numbers can change if you fit it again."
+            },
+            "task": "explain",
+            "usage": {
+              "input_tokens": 3120,
+              "model": "gemini-3.1-flash-lite",
+              "model_calls": 3,
+              "output_tokens": 212,
+              "thought_tokens": 0,
+              "tool_calls": 2,
+              "total_tokens": 3332
+            }
+          },
+          {
+            "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+            "fallback": {
+              "code": "ASSISTANT_NO_KEY",
+              "kind": "no_key"
+            },
+            "task": "choose_model",
+            "usage": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "thought_tokens": 0,
+              "total_tokens": 0
+            }
+          }
+        ],
+        "properties": {
+          "conversation_id": {
+            "pattern": "^acv_[0-9a-z]{26}$",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantFallback"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/Proposal"
+            },
+            "maxItems": 3,
+            "title": "Proposals",
+            "type": "array"
+          },
+          "reply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantMessage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "chooser": "#/components/schemas/ChooserPlan",
+                    "explanation": "#/components/schemas/Explanation",
+                    "setup": "#/components/schemas/SetupPlan"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Explanation"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChooserPlan"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SetupPlan"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "task": {
+            "enum": [
+              "explain",
+              "choose_model",
+              "setup_analysis"
+            ],
+            "title": "Task",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AssistantUsage"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "task",
+          "usage"
+        ],
+        "title": "AssistantTurnResponse",
+        "type": "object"
+      },
+      "AssistantUsage": {
+        "description": "What one turn spent: counts only (all model calls of the turn together).",
+        "examples": [
+          {
+            "input_tokens": 3120,
+            "model": "gemini-3.1-flash-lite",
+            "model_calls": 3,
+            "output_tokens": 212,
+            "thought_tokens": 0,
+            "tool_calls": 2,
+            "total_tokens": 3332
+          }
+        ],
+        "properties": {
+          "input_tokens": {
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_calls": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Model Calls",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "thought_tokens": {
+            "minimum": 0.0,
+            "title": "Thought Tokens",
+            "type": "integer"
+          },
+          "tool_calls": {
+            "default": 0,
+            "maximum": 12.0,
+            "minimum": 0.0,
+            "title": "Tool Calls",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "description": "What the daily allowance counts",
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "thought_tokens",
+          "total_tokens"
+        ],
+        "title": "AssistantUsage",
+        "type": "object"
+      },
       "AuditAction": {
         "description": "Audited actions (``<resource>.<verb>``). New actions are additive.",
         "enum": [
@@ -1500,7 +2079,10 @@
           "report_template.refuse",
           "report_template.delete",
           "report.export",
-          "report.download"
+          "report.download",
+          "assistant.key_set",
+          "assistant.key_delete",
+          "assistant.key_refused"
         ],
         "title": "AuditAction",
         "type": "string"
@@ -5508,6 +6090,32 @@
         "title": "CheckpointPayload",
         "type": "object"
       },
+      "ChooserAnswer": {
+        "additionalProperties": false,
+        "description": "One answered question (``values``: one choice, or several for ``multiple``).",
+        "properties": {
+          "question_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Question Id",
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "question_id",
+          "values"
+        ],
+        "title": "ChooserAnswer",
+        "type": "object"
+      },
       "ChooserChoice": {
         "properties": {
           "help_plain": {
@@ -5538,6 +6146,61 @@
           "label"
         ],
         "title": "ChooserChoice",
+        "type": "object"
+      },
+      "ChooserPlan": {
+        "description": "The result of ``choose_model``: answers to the questions of \"Help me choose\", with the\nreasons. The server then ranks the catalog with the same function as \"Help me choose\"\n(``recommendations``), so the model cannot invent a recommendation.",
+        "examples": [
+          {
+            "answers": [
+              {
+                "question_id": "goal",
+                "values": [
+                  "forecast"
+                ]
+              }
+            ],
+            "kind": "chooser",
+            "reasons": [
+              "You want to know next quarter's sales."
+            ]
+          }
+        ],
+        "properties": {
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/ChooserAnswer"
+            },
+            "maxItems": 16,
+            "title": "Answers",
+            "type": "array"
+          },
+          "kind": {
+            "const": "chooser",
+            "default": "chooser",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Reasons",
+            "type": "array"
+          },
+          "recommendations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChooserResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ChooserPlan",
         "type": "object"
       },
       "ChooserQuestion": {
@@ -13823,7 +14486,11 @@
           "CHAT_UNAVAILABLE",
           "CHAT_BUDGET_EXHAUSTED",
           "CHAT_HISTORY_INVALID",
-          "READ_TOKEN_LIMIT"
+          "READ_TOKEN_LIMIT",
+          "ASSISTANT_NO_KEY",
+          "ASSISTANT_KEY_INVALID",
+          "ASSISTANT_UNAVAILABLE",
+          "ASSISTANT_BUDGET_EXHAUSTED"
         ],
         "title": "ErrorCode",
         "type": "string"
@@ -15220,6 +15887,72 @@
           }
         },
         "title": "ExperimentRunsWrite",
+        "type": "object"
+      },
+      "Explanation": {
+        "description": "The result of ``explain``. ``terms`` are glossary keys the app can explain;\n``next`` are next steps, most useful first.",
+        "examples": [
+          {
+            "kind": "explanation",
+            "next": [
+              "fit_again",
+              "open_scorecard"
+            ],
+            "terms": [
+              "r_hat"
+            ],
+            "text": "The model did not settle on one answer, so its numbers can change if you fit it again."
+          }
+        ],
+        "properties": {
+          "kind": {
+            "const": "explanation",
+            "default": "explanation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "next": {
+            "items": {
+              "enum": [
+                "open_guided",
+                "help_me_choose",
+                "check_data",
+                "add_data",
+                "fix_spec",
+                "fit_again",
+                "open_scorecard",
+                "open_explorer",
+                "export_report",
+                "ask_admin",
+                "read_guide"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Next",
+            "type": "array"
+          },
+          "terms": {
+            "items": {
+              "maxLength": 64,
+              "pattern": "^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$",
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Terms",
+            "type": "array"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "Explanation",
         "type": "object"
       },
       "Exploration": {
@@ -19561,9 +20294,25 @@
           {
             "chat_enabled": false,
             "reason": "model provider incident"
+          },
+          {
+            "assistant_enabled": false,
+            "reason": "model provider incident"
           }
         ],
         "properties": {
+          "assistant_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "v0.24: turn the assistant off (or on again) for every tenant",
+            "title": "Assistant Enabled"
+          },
           "cancel_untrusted_runs": {
             "default": false,
             "description": "Also cancel every unfinished run of tenant-uploaded code, queued or already placed on an executor. Requires untrusted_execution_enabled=false in the same update. Without it, pausing only holds new work and in-flight runs continue",
@@ -19653,6 +20402,12 @@
           }
         ],
         "properties": {
+          "assistant_enabled": {
+            "default": true,
+            "description": "v0.24. Off: no assistant task reaches a model (each task takes its deterministic path)",
+            "title": "Assistant Enabled",
+            "type": "boolean"
+          },
           "chat_enabled": {
             "default": true,
             "description": "Off: no dashboard chat turn reaches a model",
@@ -26346,6 +27101,62 @@
         "title": "PackInfo",
         "type": "object"
       },
+      "PageContext": {
+        "additionalProperties": false,
+        "description": "The thing on the person's page: a kind, an id and, for a dataset, a spec or a model,\nits version (a spec's revision). No text.",
+        "examples": [
+          {
+            "id": "mdl_01jaf3q2x8m9v7k5h4g3f2e1d0",
+            "kind": "model",
+            "version": 3
+          },
+          {
+            "id": "run_01jaf3q2x8m9v7k5h4g3f2e1d0",
+            "kind": "run"
+          }
+        ],
+        "properties": {
+          "id": {
+            "examples": [
+              "run_01jaf3q2x8m9v7k5h4g3f2e1d0"
+            ],
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,127}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "dataset",
+              "spec",
+              "run",
+              "model",
+              "exploration",
+              "workflow",
+              "report"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "PageContext",
+        "type": "object"
+      },
       "Page_ApiToken_": {
         "examples": [
           {
@@ -32081,6 +32892,23 @@
           }
         ],
         "properties": {
+          "assistant_data": {
+            "anyOf": [
+              {
+                "enum": [
+                  "off",
+                  "summaries",
+                  "details"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "v0.24: what the assistant may send to the model provider about this project, as a project admin set it (mapi_spec.assistant.AssistantData; never raw rows). Left out while no admin has chosen: the server's default applies",
+            "title": "Assistant Data"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -32204,9 +33032,29 @@
           },
           {
             "guided_locked": true
+          },
+          {
+            "assistant_data": "summaries"
           }
         ],
         "properties": {
+          "assistant_data": {
+            "anyOf": [
+              {
+                "enum": [
+                  "off",
+                  "summaries",
+                  "details"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "v0.24: what the assistant may send to the model provider about this project: off (catalog text and the person's own words only), summaries (also names, schema, metrics, scorecard, problems and captions) or details (also column profiles, the end of a run log and spec text). Never raw rows",
+            "title": "Assistant Data"
+          },
           "description": {
             "anyOf": [
               {
@@ -32306,6 +33154,139 @@
           "outcome"
         ],
         "title": "PromotionGateDecision",
+        "type": "object"
+      },
+      "Proposal": {
+        "description": "An action the model proposed. Nothing ran. When the person confirms, the browser calls\n``operation_id`` with ``path_params`` and ``body`` and the header ``Idempotency-Key:\nasst-<id>`` (:func:`proposal_idempotency_key`), in the person's own session.\n\n``body`` passed the operation's own request DTO on the server. ``fit_after`` (only with\n``create_spec``): after the spec is saved, the same confirmation starts a fit of its\nfirst revision.",
+        "examples": [
+          {
+            "body": {
+              "kind": "fit",
+              "revision": 2,
+              "spec_id": "spc_01jaf3q2x8m9v7k5h4g3f2e1d0"
+            },
+            "id": "prp_01jaf3t1v2w3x4y5z6a7b8c9d0",
+            "operation_id": "create_run",
+            "summary": {
+              "action": "Fit the model",
+              "settings": [
+                {
+                  "label": "Kind",
+                  "value": "fit"
+                }
+              ],
+              "target": "sales-forecast, revision 2"
+            }
+          }
+        ],
+        "properties": {
+          "body": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Body",
+            "type": "object"
+          },
+          "fit_after": {
+            "default": false,
+            "title": "Fit After",
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^prp_[0-9a-z]{26}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "operation_id": {
+            "enum": [
+              "create_spec",
+              "create_run",
+              "explore_dataset_version",
+              "explore_model_version",
+              "create_model_report",
+              "start_workflow_run"
+            ],
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "path_params": {
+            "additionalProperties": {
+              "examples": [
+                "run_01jaf3q2x8m9v7k5h4g3f2e1d0"
+              ],
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,127}$",
+              "type": "string"
+            },
+            "maxProperties": 4,
+            "title": "Path Params",
+            "type": "object"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ProposalSummary"
+          }
+        },
+        "required": [
+          "id",
+          "operation_id",
+          "body",
+          "summary"
+        ],
+        "title": "Proposal",
+        "type": "object"
+      },
+      "ProposalField": {
+        "additionalProperties": false,
+        "description": "One setting of a proposal as the confirmation card lists it.",
+        "properties": {
+          "label": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 300,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "title": "ProposalField",
+        "type": "object"
+      },
+      "ProposalSummary": {
+        "additionalProperties": false,
+        "description": "What the confirmation card shows. The server writes it from the validated body, never\nfrom the model's prose.",
+        "properties": {
+          "action": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Action",
+            "type": "string"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalField"
+            },
+            "maxItems": 12,
+            "title": "Settings",
+            "type": "array"
+          },
+          "target": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "target"
+        ],
+        "title": "ProposalSummary",
         "type": "object"
       },
       "PurgedKFoldPlan": {
@@ -34222,9 +35203,45 @@
         "title": "ReportChartImage",
         "type": "object"
       },
+      "ReportChartNote": {
+        "additionalProperties": false,
+        "description": "What one chart shows, for a business reader: ``finding`` is the chart's title in the\nreport (a sentence that states the finding) and ``so_what`` is what it means for the\nreader.",
+        "properties": {
+          "chart_id": {
+            "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
+            "title": "Chart Id",
+            "type": "string"
+          },
+          "finding": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Finding",
+            "type": "string"
+          },
+          "so_what": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "So What"
+          }
+        },
+        "required": [
+          "chart_id",
+          "finding"
+        ],
+        "title": "ReportChartNote",
+        "type": "object"
+      },
       "ReportChartOutcome": {
         "additionalProperties": false,
-        "description": "What became of one chart of the job: a picture (``drawn``) or a visible note.",
+        "description": "What became of one chart of the job: a picture (``drawn``), a visible note, or (v0.24,\n``reason == \"left_out\"``) a line on the Caveats page because the narrative left it out.",
         "properties": {
           "drawn": {
             "title": "Drawn",
@@ -34257,7 +35274,8 @@
                   "renderer_missing",
                   "render_failed",
                   "image_invalid",
-                  "data_missing"
+                  "data_missing",
+                  "left_out"
                 ],
                 "type": "string"
               },
@@ -34506,6 +35524,17 @@
             "title": "Images",
             "type": "array"
           },
+          "narrative": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportNarrative"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "v0.24: the narrative to draw, as the person read and changed it (from the report-narrative route). A chart id that is not a chart of the report is refused with 422. Without one, the platform writes the narrative of the template, so every report has a summary. The numbers of a narrative are checked when it is planned, not here: after a person changes the text, only its shape, its chart ids, its lengths and its characters are checked"
+          },
           "template": {
             "discriminator": {
               "mapping": {
@@ -34529,6 +35558,225 @@
           "format"
         ],
         "title": "ReportExportRequest",
+        "type": "object"
+      },
+      "ReportNarrative": {
+        "additionalProperties": false,
+        "description": "The words of a report that tell its story: a summary, a finding and a \"so what\" for\neach chart, the order of the charts, the charts to leave out and recommendations.\n\nThe deterministic writer and a language model fill the same fields, and one renderer\ndraws both (``source`` says who wrote it). A chart id is the ``id`` of a chart of the\nreport. ``order`` lists charts in reading order (a chart it does not name keeps its place\nafter them); ``leave_out`` lists charts the file does not show. Each list names a chart\nat most once, and no chart is in both ``order`` and ``leave_out``. Every text is cut to\nits limit and cleaned of control characters; the run draws it as plain text.",
+        "examples": [
+          {
+            "audience": "business",
+            "chart_notes": [
+              {
+                "chart_id": "contribution_by_channel",
+                "finding": "TV adds the most sales",
+                "so_what": "Moving budget away from TV costs more sales than any other cut."
+              }
+            ],
+            "leave_out": [
+              "trace"
+            ],
+            "length": "executive",
+            "order": [
+              "contribution_by_channel",
+              "response_curves"
+            ],
+            "recommendations": [
+              "Keep the TV budget and test a higher search budget."
+            ],
+            "source": "template",
+            "summary": [
+              "Sales grew 4% in the last quarter, and TV explains most of the growth.",
+              "The model's checks passed, so you can plan with these numbers."
+            ]
+          }
+        ],
+        "properties": {
+          "audience": {
+            "default": "business",
+            "enum": [
+              "business",
+              "analyst"
+            ],
+            "title": "Audience",
+            "type": "string"
+          },
+          "chart_notes": {
+            "items": {
+              "$ref": "#/components/schemas/ReportChartNote"
+            },
+            "maxItems": 24,
+            "title": "Chart Notes",
+            "type": "array"
+          },
+          "leave_out": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Leave Out",
+            "type": "array"
+          },
+          "length": {
+            "default": "full",
+            "enum": [
+              "executive",
+              "full"
+            ],
+            "title": "Length",
+            "type": "string"
+          },
+          "order": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_.\\-]{1,128}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Order",
+            "type": "array"
+          },
+          "recommendations": {
+            "items": {
+              "maxLength": 400,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Recommendations",
+            "type": "array"
+          },
+          "source": {
+            "enum": [
+              "template",
+              "assistant"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "summary": {
+            "items": {
+              "maxLength": 400,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Summary",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "ReportNarrative",
+        "type": "object"
+      },
+      "ReportNarrativePlan": {
+        "description": "A narrative to read and change before the export. ``narrative.source`` says who wrote\nit. With a ``fallback`` the model path did not finish and the template wrote it.",
+        "examples": [
+          {
+            "narrative": {
+              "audience": "business",
+              "chart_notes": [
+                {
+                  "chart_id": "contribution_by_channel",
+                  "finding": "TV adds the most sales",
+                  "so_what": "Moving budget away from TV costs more sales than any other cut."
+                }
+              ],
+              "leave_out": [
+                "trace"
+              ],
+              "length": "executive",
+              "order": [
+                "contribution_by_channel",
+                "response_curves"
+              ],
+              "recommendations": [
+                "Keep the TV budget and test a higher search budget."
+              ],
+              "source": "template",
+              "summary": [
+                "Sales grew 4% in the last quarter, and TV explains most of the growth.",
+                "The model's checks passed, so you can plan with these numbers."
+              ]
+            },
+            "usage": {
+              "input_tokens": 3120,
+              "model": "gemini-3.1-flash-lite",
+              "model_calls": 3,
+              "output_tokens": 212,
+              "thought_tokens": 0,
+              "tool_calls": 2,
+              "total_tokens": 3332
+            }
+          }
+        ],
+        "properties": {
+          "fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantFallback"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "narrative": {
+            "$ref": "#/components/schemas/ReportNarrative"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AssistantUsage"
+          }
+        },
+        "required": [
+          "narrative",
+          "usage"
+        ],
+        "title": "ReportNarrativePlan",
+        "type": "object"
+      },
+      "ReportNarrativeRequest": {
+        "additionalProperties": false,
+        "description": "``POST /v1/models/{model_id}/versions/{version}/report-narrative``: plan the narrative\nof the report of a model version. ``use_assistant=false`` asks for the narrative the\ntemplate writes (no model call).",
+        "examples": [
+          {
+            "audience": "business",
+            "length": "executive"
+          },
+          {
+            "audience": "analyst",
+            "length": "full",
+            "use_assistant": false
+          }
+        ],
+        "properties": {
+          "audience": {
+            "default": "business",
+            "enum": [
+              "business",
+              "analyst"
+            ],
+            "title": "Audience",
+            "type": "string"
+          },
+          "length": {
+            "default": "full",
+            "enum": [
+              "executive",
+              "full"
+            ],
+            "title": "Length",
+            "type": "string"
+          },
+          "use_assistant": {
+            "default": true,
+            "title": "Use Assistant",
+            "type": "boolean"
+          }
+        },
+        "title": "ReportNarrativeRequest",
         "type": "object"
       },
       "ReportTemplate": {
@@ -39985,6 +41233,50 @@
           "authenticated"
         ],
         "title": "SessionInfo",
+        "type": "object"
+      },
+      "SetupPlan": {
+        "description": "The result of ``setup_analysis``: a Guided template and its answers, as the Guided\nwizard sends them. The server builds the draft with the wizard's own function.",
+        "examples": [
+          {
+            "answers": {
+              "answers": {
+                "date": "week",
+                "target": "sales"
+              },
+              "name": "sales-forecast",
+              "stored_dataset": "dataset://growth/sales_weekly",
+              "template_id": "weekly_forecast"
+            },
+            "kind": "setup",
+            "reasons": [
+              "Your data has one number for each week."
+            ]
+          }
+        ],
+        "properties": {
+          "answers": {
+            "$ref": "#/components/schemas/GuidedAnswers"
+          },
+          "kind": {
+            "const": "setup",
+            "default": "setup",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "SetupPlan",
         "type": "object"
       },
       "Severity": {
@@ -49395,6 +50687,290 @@
         "summary": "Admin Get Usage",
         "tags": [
           "admin"
+        ]
+      }
+    },
+    "/v1/assistant": {
+      "get": {
+        "description": "May you use the assistant in this project now: the reason if not, the model it uses,\nwhether that model needs a paid-tier key, the project's data level and the tasks that\nlevel allows.",
+        "operationId": "get_assistant",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantAvailability"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "UNAUTHENTICATED": {
+                    "summary": "Authentication required",
+                    "value": {
+                      "code": "UNAUTHENTICATED",
+                      "detail": "Authentication required",
+                      "errors": [],
+                      "status": 401,
+                      "title": "Authentication required",
+                      "type": "urn:mapi:error:UNAUTHENTICATED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: UNAUTHENTICATED"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "Not allowed",
+                    "value": {
+                      "code": "FORBIDDEN",
+                      "detail": "Not allowed",
+                      "errors": [],
+                      "status": 403,
+                      "title": "Not allowed",
+                      "type": "urn:mapi:error:FORBIDDEN"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "NOT_FOUND": {
+                    "summary": "Not found",
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "detail": "Not found",
+                      "errors": [],
+                      "status": 404,
+                      "title": "Not found",
+                      "type": "urn:mapi:error:NOT_FOUND"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: NOT_FOUND"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "RATE_LIMITED": {
+                    "summary": "Too many requests",
+                    "value": {
+                      "code": "RATE_LIMITED",
+                      "detail": "Too many requests",
+                      "errors": [],
+                      "status": 429,
+                      "title": "Too many requests",
+                      "type": "urn:mapi:error:RATE_LIMITED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: RATE_LIMITED"
+          }
+        },
+        "summary": "Get Assistant",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/v1/assistant/turns": {
+      "post": {
+        "description": "One turn of one task, with your own model API key. The answer is the model's (a\nreply, the structured result of the task and any proposals for you to confirm) or a\n``fallback``: the page then shows the task's own path without a model.",
+        "operationId": "post_assistant_turn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantTurnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantTurnResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "CHAT_HISTORY_INVALID": {
+                    "summary": "The conversation history was changed or is not from this chat",
+                    "value": {
+                      "code": "CHAT_HISTORY_INVALID",
+                      "detail": "The conversation history was changed or is not from this chat",
+                      "errors": [],
+                      "status": 400,
+                      "title": "The conversation history was changed or is not from this chat",
+                      "type": "urn:mapi:error:CHAT_HISTORY_INVALID"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: CHAT_HISTORY_INVALID"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "UNAUTHENTICATED": {
+                    "summary": "Authentication required",
+                    "value": {
+                      "code": "UNAUTHENTICATED",
+                      "detail": "Authentication required",
+                      "errors": [],
+                      "status": 401,
+                      "title": "Authentication required",
+                      "type": "urn:mapi:error:UNAUTHENTICATED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: UNAUTHENTICATED"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "Not allowed",
+                    "value": {
+                      "code": "FORBIDDEN",
+                      "detail": "Not allowed",
+                      "errors": [],
+                      "status": 403,
+                      "title": "Not allowed",
+                      "type": "urn:mapi:error:FORBIDDEN"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "NOT_FOUND": {
+                    "summary": "Not found",
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "detail": "Not found",
+                      "errors": [],
+                      "status": 404,
+                      "title": "Not found",
+                      "type": "urn:mapi:error:NOT_FOUND"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: NOT_FOUND"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "SCHEMA_INVALID": {
+                    "summary": "The document does not match its schema",
+                    "value": {
+                      "code": "SCHEMA_INVALID",
+                      "detail": "The document does not match its schema",
+                      "errors": [],
+                      "status": 422,
+                      "title": "The document does not match its schema",
+                      "type": "urn:mapi:error:SCHEMA_INVALID"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: SCHEMA_INVALID"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "RATE_LIMITED": {
+                    "summary": "Too many requests",
+                    "value": {
+                      "code": "RATE_LIMITED",
+                      "detail": "Too many requests",
+                      "errors": [],
+                      "status": 429,
+                      "title": "Too many requests",
+                      "type": "urn:mapi:error:RATE_LIMITED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: RATE_LIMITED"
+          }
+        },
+        "summary": "Post Assistant Turn",
+        "tags": [
+          "assistant"
         ]
       }
     },
@@ -68030,9 +69606,178 @@
         ]
       }
     },
+    "/v1/models/{model_id}/versions/{version}/report-narrative": {
+      "post": {
+        "description": "Plan the narrative of the report of a model version: a summary, a finding and a\n\"so what\" for each chart, the order of the charts and recommendations. Read it, change\nit, then send it with the export.\n\nThe narrative names only the charts of the report (the first 24 of the model version,\nas the export picks them). ``use_assistant=false`` asks for the narrative of the\ntemplate. With ``use_assistant=true`` the assistant writes it when it is available to\nthe caller; when it is not, or when its answer does not pass the checks, the answer is\nthe template's narrative with a ``fallback`` that says why. A narrative of the\nassistant is returned only whole: one chart id that is not in the report, one text\nthat is empty or too long after links and markup are removed, or one number that is\nnot in the stored metrics and scorecard of the model version rejects it.\n\nWith the assistant, the plan is one task of the signed-in person: their own model API\nkey, their daily allowance and their turns per minute (``429 RATE_LIMITED`` with\n``Retry-After`` when they asked too often; the turns of ``POST /v1/assistant/turns``\ncount together with these). The model gets one repair round with the reasons of a\nplan that failed the checks, then the answer is the template's.\n\nWeb session only: an API token answers ``403``. Nothing is stored.",
+        "operationId": "create_report_narrative",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,127}$",
+              "title": "Model Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportNarrativeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportNarrativePlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "UNAUTHENTICATED": {
+                    "summary": "Authentication required",
+                    "value": {
+                      "code": "UNAUTHENTICATED",
+                      "detail": "Authentication required",
+                      "errors": [],
+                      "status": 401,
+                      "title": "Authentication required",
+                      "type": "urn:mapi:error:UNAUTHENTICATED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: UNAUTHENTICATED"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "Not allowed",
+                    "value": {
+                      "code": "FORBIDDEN",
+                      "detail": "Not allowed",
+                      "errors": [],
+                      "status": 403,
+                      "title": "Not allowed",
+                      "type": "urn:mapi:error:FORBIDDEN"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "NOT_FOUND": {
+                    "summary": "Not found",
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "detail": "Not found",
+                      "errors": [],
+                      "status": 404,
+                      "title": "Not found",
+                      "type": "urn:mapi:error:NOT_FOUND"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: NOT_FOUND"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "SCHEMA_INVALID": {
+                    "summary": "The document does not match its schema",
+                    "value": {
+                      "code": "SCHEMA_INVALID",
+                      "detail": "The document does not match its schema",
+                      "errors": [],
+                      "status": 422,
+                      "title": "The document does not match its schema",
+                      "type": "urn:mapi:error:SCHEMA_INVALID"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: SCHEMA_INVALID"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "RATE_LIMITED": {
+                    "summary": "Too many requests",
+                    "value": {
+                      "code": "RATE_LIMITED",
+                      "detail": "Too many requests",
+                      "errors": [],
+                      "status": 429,
+                      "title": "Too many requests",
+                      "type": "urn:mapi:error:RATE_LIMITED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: RATE_LIMITED"
+          }
+        },
+        "summary": "Create Report Narrative",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
     "/v1/models/{model_id}/versions/{version}/reports": {
       "post": {
-        "description": "Export the report of a model version as a PowerPoint or PDF file. An identical\nrequest of this project returns the stored export (``reused``) and starts nothing.\n``Prefer: wait=N`` (at most 60) waits up to N s: ``200`` when the export is ready or\nfailed, else ``202`` (poll ``GET /v1/reports/{report_id}``).",
+        "description": "Export the report of a model version as a PowerPoint or PDF file. An identical\nrequest of this project returns the stored export (``reused``) and starts nothing.\n``Prefer: wait=N`` (at most 60) waits up to N s: ``200`` when the export is ready or\nfailed, else ``202`` (poll ``GET /v1/reports/{report_id}``).\n\nEvery report has a narrative (v0.24): a summary, a finding for each chart and\nrecommendations. Send the ``narrative`` that the report-narrative route planned, as the\nperson read and changed it. Without one, the platform writes the narrative of the\ntemplate (so a request without a narrative and a request that sends the template's\nnarrative unchanged are the same request). To get a report without the narrative\npages, send a narrative that has no summary, no chart notes and no recommendations.\n\nWhat is checked here, and what is not: the shape of the narrative, its chart ids (each\nmust be one of the charts of the report, else ``422``), the lengths of its texts and\ntheir characters (links, markup and control characters are removed). **Its numbers are\nnot checked here.** They are checked when the narrative is planned; after a person\nchanges the text, the text is theirs. ``source`` is what the request says: a narrative\nwith ``source: \"assistant\"`` gets the line that says an AI model wrote it.",
         "operationId": "create_model_report",
         "parameters": [
           {
@@ -80438,6 +82183,460 @@
         "summary": "Update Tenant",
         "tags": [
           "tenants"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/assistant/key": {
+      "delete": {
+        "description": "Delete your stored model API key (``204`` also when none is stored).",
+        "operationId": "delete_assistant_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "UNAUTHENTICATED": {
+                    "summary": "Authentication required",
+                    "value": {
+                      "code": "UNAUTHENTICATED",
+                      "detail": "Authentication required",
+                      "errors": [],
+                      "status": 401,
+                      "title": "Authentication required",
+                      "type": "urn:mapi:error:UNAUTHENTICATED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: UNAUTHENTICATED"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "Not allowed",
+                    "value": {
+                      "code": "FORBIDDEN",
+                      "detail": "Not allowed",
+                      "errors": [],
+                      "status": 403,
+                      "title": "Not allowed",
+                      "type": "urn:mapi:error:FORBIDDEN"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "NOT_FOUND": {
+                    "summary": "Not found",
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "detail": "Not found",
+                      "errors": [],
+                      "status": 404,
+                      "title": "Not found",
+                      "type": "urn:mapi:error:NOT_FOUND"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: NOT_FOUND"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "RATE_LIMITED": {
+                    "summary": "Too many requests",
+                    "value": {
+                      "code": "RATE_LIMITED",
+                      "detail": "Too many requests",
+                      "errors": [],
+                      "status": 429,
+                      "title": "Too many requests",
+                      "type": "urn:mapi:error:RATE_LIMITED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: RATE_LIMITED"
+          }
+        },
+        "summary": "Delete Assistant Key",
+        "tags": [
+          "assistant"
+        ]
+      },
+      "get": {
+        "description": "Whether you stored a model API key in this workspace: its last four characters, its\nstatus and when it was checked. Never the key.",
+        "operationId": "get_assistant_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantKeyView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "UNAUTHENTICATED": {
+                    "summary": "Authentication required",
+                    "value": {
+                      "code": "UNAUTHENTICATED",
+                      "detail": "Authentication required",
+                      "errors": [],
+                      "status": 401,
+                      "title": "Authentication required",
+                      "type": "urn:mapi:error:UNAUTHENTICATED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: UNAUTHENTICATED"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "Not allowed",
+                    "value": {
+                      "code": "FORBIDDEN",
+                      "detail": "Not allowed",
+                      "errors": [],
+                      "status": 403,
+                      "title": "Not allowed",
+                      "type": "urn:mapi:error:FORBIDDEN"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "NOT_FOUND": {
+                    "summary": "Not found",
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "detail": "Not found",
+                      "errors": [],
+                      "status": 404,
+                      "title": "Not found",
+                      "type": "urn:mapi:error:NOT_FOUND"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: NOT_FOUND"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "RATE_LIMITED": {
+                    "summary": "Too many requests",
+                    "value": {
+                      "code": "RATE_LIMITED",
+                      "detail": "Too many requests",
+                      "errors": [],
+                      "status": 429,
+                      "title": "Too many requests",
+                      "type": "urn:mapi:error:RATE_LIMITED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: RATE_LIMITED"
+          }
+        },
+        "summary": "Get Assistant Key",
+        "tags": [
+          "assistant"
+        ]
+      },
+      "put": {
+        "description": "Store your own model API key for this workspace, sealed, in place of the one before.\nThe model provider checks it first: a refused key is not stored, and a key the check\ncould not judge is stored as ``unchecked``.",
+        "operationId": "put_assistant_key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantKeySet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantKeyView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "UNAUTHENTICATED": {
+                    "summary": "Authentication required",
+                    "value": {
+                      "code": "UNAUTHENTICATED",
+                      "detail": "Authentication required",
+                      "errors": [],
+                      "status": 401,
+                      "title": "Authentication required",
+                      "type": "urn:mapi:error:UNAUTHENTICATED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: UNAUTHENTICATED"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "Not allowed",
+                    "value": {
+                      "code": "FORBIDDEN",
+                      "detail": "Not allowed",
+                      "errors": [],
+                      "status": 403,
+                      "title": "Not allowed",
+                      "type": "urn:mapi:error:FORBIDDEN"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "NOT_FOUND": {
+                    "summary": "Not found",
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "detail": "Not found",
+                      "errors": [],
+                      "status": 404,
+                      "title": "Not found",
+                      "type": "urn:mapi:error:NOT_FOUND"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: NOT_FOUND"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "ASSISTANT_KEY_INVALID": {
+                    "summary": "The model provider did not accept this API key",
+                    "value": {
+                      "code": "ASSISTANT_KEY_INVALID",
+                      "detail": "The model provider did not accept this API key",
+                      "errors": [],
+                      "status": 422,
+                      "title": "The model provider did not accept this API key",
+                      "type": "urn:mapi:error:ASSISTANT_KEY_INVALID"
+                    }
+                  },
+                  "SCHEMA_INVALID": {
+                    "summary": "The document does not match its schema",
+                    "value": {
+                      "code": "SCHEMA_INVALID",
+                      "detail": "The document does not match its schema",
+                      "errors": [],
+                      "status": 422,
+                      "title": "The document does not match its schema",
+                      "type": "urn:mapi:error:SCHEMA_INVALID"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: SCHEMA_INVALID, ASSISTANT_KEY_INVALID"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "RATE_LIMITED": {
+                    "summary": "Too many requests",
+                    "value": {
+                      "code": "RATE_LIMITED",
+                      "detail": "Too many requests",
+                      "errors": [],
+                      "status": 429,
+                      "title": "Too many requests",
+                      "type": "urn:mapi:error:RATE_LIMITED"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: RATE_LIMITED"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "ASSISTANT_UNAVAILABLE": {
+                    "summary": "The assistant is not available now",
+                    "value": {
+                      "code": "ASSISTANT_UNAVAILABLE",
+                      "detail": "The assistant is not available now",
+                      "errors": [],
+                      "status": 503,
+                      "title": "The assistant is not available now",
+                      "type": "urn:mapi:error:ASSISTANT_UNAVAILABLE"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem: ASSISTANT_UNAVAILABLE"
+          }
+        },
+        "summary": "Put Assistant Key",
+        "tags": [
+          "assistant"
         ]
       }
     },

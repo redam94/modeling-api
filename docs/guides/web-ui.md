@@ -27,6 +27,7 @@ This page shows each page in the sequence of the navigation. The screenshots com
 | **Search** (++cmd+k++, ++ctrl+k++ on Windows and Linux, or ++slash++) | The search of the app <span class="mapi-badge">v0.21</span>. Find a page, an action, one of your items by name or a page of the docs, or paste an id to open it. See [Search](#search). |
 | List toolbar | On a list page, a search field and the filters of the page <span class="mapi-badge">v0.21</span>. The text of the search is in the address (`?q=`), so you can copy the address and the Back button keeps your search. A line counts the results while you search. **Clear the search** shows the full list again. The search looks in the items that the page loaded. The filters of Catalog (`?kind=`, `?difficulty=`) and **Show archived** on Make your own (`?archived=true`) are in the address too. |
 | Breadcrumbs | On a detail page, the path above the title, for example Models, then the model, then the version <span class="mapi-badge">v0.21</span>. Select a part to go up. |
+| **Assistant** | The button with the sparkle icon opens the assistant's panel beside the page <span class="mapi-badge">v0.24</span>. See [The assistant](#assistant). The client portal and the share page have no assistant. |
 | Finish notice | When a fit or a different long run that you started in this browser ends, a notice shows at the top right of the page that you are on <span class="mapi-badge">v0.23</span>. It tells you if the run is finished, did not finish or was stopped, and it has a link to the result. See [Finish notices](#finish-notices). |
 | **API connected** | Polls `GET /readyz`. It is green when PostgreSQL, the object store and the catalog are ready. Otherwise, it is amber (*API degraded*) or red (*API unreachable*). It links to **Settings**, which shows each check. |
 | **Guided / Expert** | The persona switch. This browser remembers it for each user. Until you make a selection, a self-service (`public` tier) workspace starts in Guided mode. All other workspaces (and platform operators) start in Expert mode. In Guided mode, `/` opens the Guided start page. If a project is locked to Guided mode, members below admin do not see the switch. |
@@ -106,6 +107,60 @@ browser notifications**. Then your browser asks for permission. The app never as
 loads. If you click **No, thank you**, the notices in the app continue to work. A browser
 notification has the same sentence as the notice. It has no data values. To change your
 answer later, use the site settings of your browser.
+
+### The assistant <span class="mapi-badge">v0.24</span> { #assistant }
+
+Select **Assistant** in the top bar. A panel opens beside the page (on a phone, from the
+bottom). You can continue to work on the page while the panel is open. ++esc++ closes the
+panel. Each signed-in member of a project has the button, also in a project that is locked to
+Guided mode.
+
+What the assistant looks at: The line **About** at the top of the panel names the thing
+on your page, for example *the model weekly-sales, version 3*. The app sends only the kind of
+the thing, its id and its version. It sends no text of the page. The server then reads the
+thing again with your own permissions. **Do not use this page** stops this for the page that
+you are on. The pages of a model, a run, a dataset and a spec, the two Explorers and the
+steps of a saved Guided analysis give the panel something to look at.
+
+The panel has four tasks. Each task also works with no key: the panel then shows the app's
+own way, in the same place.
+
+| Task | With your key | With no key |
+|---|---|---|
+| **Explain** | An answer about a result, a number, a failed run or a problem on the page. Below the answer: the words of the answer that the app can define, and what you can do next, as links of the app. | The app's own explanation: the plain words for the problem of a run, the checks of a model that did not pass with what to do, or the definition of a name. |
+| **Choose a model** | You say what you want to know. The assistant answers the questions of Help me choose for you. The app ranks the models, and the assistant's reason shows below each one. | A link to **Help me choose**. |
+| **Set up an analysis** | The assistant looks at a dataset and proposes a type of analysis and its answers. **Open in Guided to check it** opens Guided with these answers. The app saves nothing until you continue there. | A link to **Guided**. |
+| **Write a report** | **Write the words of the report** opens the [export of the report](#report-words) of the model version on your page, where you read and change the words. | The same dialog, with the words that the template writes. |
+
+More ways into the panel: **Explain this** below the definition of a metric or a check,
+**Set up an analysis** on the page of a dataset, **Say it in your own words** on Help me
+choose, and **Ask the assistant** on a Guided step.
+
+The assistant never starts work by itself. When an answer proposes an action (to save an
+analysis, to fit a model, to compute Explorer sections, to export a report or to run a
+workflow), the panel shows a card. The card names the action, its target and its settings as
+the server checked them. **Start** does the action one time, with your own permissions, and
+then shows a link to the run or to the saved item. **Not now** does nothing. A run that you
+start from a card gets a [finish notice](#finish-notices) like every other run.
+
+When the assistant cannot answer, the panel says why in one sentence:
+
+| The panel says | What to do |
+|---|---|
+| You have not added a Gemini API key yet | Select **Add your key in Settings**, or use the app's own way below the sentence. |
+| Your Gemini API key does not work any more | Enter a key in [Settings](#assistant-key). |
+| This project sends nothing about its data to Google | The assistant can still help you choose a model. A project admin can change [the level](#assistant-data). |
+| The assistant is turned off for this workspace | Use the app's own way. An operator controls this switch. |
+| The assistant is not available in the region where this workspace keeps its data | Use the app's own way. |
+| You used all of your assistant allowance for today | Try again tomorrow. |
+| You asked many questions in a short time | Wait as long as the sentence says, then ask again. |
+| The AI model did not answer in time, could not answer, or its answer did not pass the app's checks | Select **Ask again**, or use the app's own way. |
+| You do not have access to the assistant in this project any more | Select a different project, or ask a project admin. |
+| The app cannot continue this conversation | Select **New conversation**. |
+
+The app does not store conversations. A conversation stays in the memory of the open page, and
+each task has its own. When you load the page again, change the project or sign out, the
+conversation is gone, and the panel starts closed. The browser remembers only the width of the panel.
 
 ## Home
 
@@ -661,6 +716,62 @@ Organisation admins also see **Data** <span class="mapi-badge">v0.4</span>. Here
 a GDPR export of all the data that the organisation stored. They can also delete the
 organisation. The deletion has a 7-day grace period, and they can cancel it in that period.
 See [Settings > Data](integrations-hub.md#settings-data).
+
+### Your assistant key <span class="mapi-badge">v0.24</span> { #assistant-key }
+
+Every member of a workspace, from viewer up, has the card **Your assistant key**. The
+assistant uses your own Gemini API key. Without a key, the app works the same: each task of
+the assistant uses its template.
+
+- Requests go to Google under your own account, and Google bills you for them.
+- The assistant's model works only with a paid-tier Gemini API key. The card names the model.
+- Paste the key and select **Save key**. The app sends the key one time, stores it sealed and
+  clears the field. After that you see only its last four characters, its status and the time
+  of the check. The app cannot show a stored key again.
+- **Replace key** stores a new key in place of the old one. **Remove key** deletes the stored
+  key after a confirmation.
+
+The card shows one of these states:
+
+| State | Meaning |
+|---|---|
+| **No key** | You have not added a key. |
+| **Accepted** | Google accepted the key at the last check. |
+| **Not checked yet** | The key is stored, but the model provider could not check it now. The assistant will try it when you next use it. |
+| **Does not work** | Google refused the key, or the app can no longer open it. Enter a key again. |
+
+When the assistant is turned off for the workspace, the card says so and takes no key. You can
+still remove a stored key.
+
+### What the assistant can send about a project <span class="mapi-badge">v0.24</span> { #assistant-data }
+
+A project admin chooses how much about the project goes to Google when a member uses the
+assistant. Other members see the level, and cannot change it. The app never sends rows of
+data, at any level.
+
+| Level | What goes to Google |
+|---|---|
+| **Nothing about the data** | Only catalog text and the person's own words. |
+| **Summaries** | Also names, the data's schema, metrics, the scorecard, problems and chart captions. |
+| **Details** | Also column profiles, the end of a run log and spec text. |
+
+While no admin has chosen a level, the default of the server applies, and the card names it.
+
+### The words of a report <span class="mapi-badge">v0.24</span> { #report-words }
+
+The **Export report** dialog of a model version shows the words of the report: a summary, a
+title and a meaning for each chart, and recommendations. The template writes them, and you
+need no key for that.
+
+1. Select **Read and change the words** to change a text, to move a chart up or down, or to
+   leave a chart out.
+2. Select **Write it for a business reader** to ask the assistant for new words. This needs
+   your key and a project level of **Summaries** or **Details**. The dialog marks these words
+   with *Written with an AI model. Check the numbers.*
+3. Select **Start again from the template** to get the template's words back.
+
+If the assistant cannot write the words, the dialog says why in one sentence and keeps the
+template's words. The export always works.
 
 ## Integrations <span class="mapi-badge">v0.4</span>
 

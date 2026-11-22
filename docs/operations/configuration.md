@@ -222,6 +222,17 @@ Refer to [Client dashboards](../guides/client-dashboards.md) and
 | `MAPI_MCP_RATE_PER_MINUTE` | `120` | The MCP requests of one read token or share link in each minute |
 | `MAPI_DASHBOARD_READ_TOKEN_MAX_DAYS` | `90` | The longest life of a dashboard read token |
 | `MAPI_DASHBOARD_READ_TOKENS_PER_USER` | `5` | The active read tokens of one person on one dashboard. More get `409 READ_TOKEN_LIMIT` |
+| `MAPI_ASSISTANT_PROVIDER` | `gemini` | The model of the assistant (v0.24): `gemini`, `off` or `fake`. The assistant is on by default. It costs the platform nothing: a person with no key of their own gets the template path of each task. With `gemini`, each person enters their own Gemini API key in their settings; the server stores it sealed and uses it only for that person. The assistant never uses `MAPI_GEMINI_API_KEY`, and the dashboard chat never uses a person's key. `fake` is a fixed local model that makes no network call, for development and tests. The server does not start with `fake` in the `multi-tenant` profile, with `cloudrun-jobs`, with the `gcs` object store or on Cloud Run. The assistant sends its requests to `MAPI_GEMINI_ENDPOINT`, and a tenant can use it only when its data residency is in `MAPI_CHAT_ALLOWED_RESIDENCIES` |
+| `MAPI_ASSISTANT_MODEL` | `gemini-4-neon` | The pinned model of the assistant. It is a different setting from `MAPI_CHAT_MODEL`. Gemini 4 Neon works only with a paid-tier Gemini API key: a free-tier key does not work |
+| `MAPI_ASSISTANT_THINKING_LEVEL` | `medium` | The thinking level that the assistant sends to the model: `low`, `medium`, `high` or `xhigh`. Gemini 4 models do not accept `minimal`, and you cannot turn their thinking off |
+| `MAPI_ASSISTANT_REQUEST_TIMEOUT_S` | `60.0` | The time limit of one model call of the assistant. It cannot be more than `MAPI_ASSISTANT_TURN_DEADLINE_S` |
+| `MAPI_ASSISTANT_TURN_DEADLINE_S` | `150.0` | The time limit of one turn of the assistant, with all its model and tool calls |
+| `MAPI_ASSISTANT_MAX_OUTPUT_TOKENS` | `4096` | The most answer tokens of one model call of the assistant |
+| `MAPI_ASSISTANT_MAX_TOOL_CALLS` | `12` | The most tool calls in one turn of the assistant (at most 12) |
+| `MAPI_ASSISTANT_TOKENS_PER_DAY` | `200000` | The model tokens that one person can use in one tenant in each day (UTC) |
+| `MAPI_ASSISTANT_TURNS_PER_MINUTE` | `10` | The turns that one person can start in one tenant in each minute |
+| `MAPI_ASSISTANT_KEY_SETS_PER_MINUTE` | `5` | The API keys that one person can send for a check in each minute, in all tenants together. More get `429 RATE_LIMITED` |
+| `MAPI_ASSISTANT_DATA_DEFAULT` | unset | What the assistant can send to the model provider about a project when no project admin made a choice: `off` (only catalog text and the person's own words), `summaries` (also names, the data schema, metrics, the scorecard, problems and chart captions) or `details` (also column profiles, the end of a run log and spec text). The assistant never sends raw rows. Unset: `off` in the `multi-tenant` profile and `summaries` in the other profiles |
 
 **Object storage**
 
@@ -569,7 +580,10 @@ variables that Terraform sets on the Cloud Run services (the deployment contract
 | `MAPI_E2E_KEEP` | `1` keeps the project that the M3.5 journeys make (`tests/e2e/test_m35_stack.py`, `apps/web/e2e/m35-live.e2e.spec.ts`). It also keeps the project of the forecasts-with-actuals journey (`tests/e2e/test_forecast_actuals_stack.py`). Thus you can look at the project in the app ([M3.5 verification](m35-verification.md)) |
 | `MAPI_V023_OUT` | The directory where the v0.23 live journeys (`apps/web/e2e/v023-live.e2e.spec.ts`) put the reports that they download, their screenshots and their evidence file. The default is a new directory in the temporary directory of the system |
 | `MAPI_V023_SEED` | The path of a JSON file with the seed of an earlier run of the v0.23 live journeys. With it, the journeys use the project and the models of that run again and do not fit them again |
-| `MAPI_V023_ALLOW_DEFAULT_STACK` | `1` lets the v0.23 live journeys run against a stack on port 8000. Without it they refuse that port, because that is where your own development stack runs |
+| `MAPI_V023_ALLOW_DEFAULT_STACK` | `1` lets the v0.23 and the v0.24 live journeys run against a stack on port 8000. Without it they refuse that port, because that is where your own development stack runs |
+| `MAPI_V024_OUT` | The directory where the v0.24 live journeys of the assistant (`apps/web/e2e/v024-live.e2e.spec.ts`) put the reports that they download, their screenshots and their evidence file. The default is a new directory in the temporary directory of the system |
+| `MAPI_V024_SEED` | The path of a JSON file with the seed of an earlier run of the v0.24 live journeys. With it, the journeys use the project and the models of that run again and do not fit them again |
+| `MAPI_V024_REAL_KEY_ENV` | Opt-in: the name of an environment variable that holds a Gemini API key. This variable holds the name, never the key. With it, one more test of the v0.24 live journeys runs one turn of each task of the assistant with that key, on a stack that you started with `MAPI_ASSISTANT_PROVIDER=gemini`. The test stores the key through the API, records status codes and counts only, and removes the key at its end. Without it the test is skipped |
 | `MAPI_E2E_WEBHOOK_TLS_DIR` | The location where the webhook receiver of the M3 journey finds `cert.pem` and `key.pem` (default `$MAPI_DATA_DIR/dev/webhook-tls`) |
 | `MAPI_BUDGET_REPORT` | `1` makes `vite build` print each bundle budget of the web app: the chunk, the bytes that it adds and its budget |
 | `MAPI_UPDATE_SNAPSHOTS` | `1` makes the contract snapshot of `mapi_spec` and the Guided catalog fixture of the server tests again (`make snapshots`) |

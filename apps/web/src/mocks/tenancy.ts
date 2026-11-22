@@ -170,7 +170,7 @@ const DASHBOARD_RUN = /^\/v1\/dashboards\/[^/:]+\/(?:whatif:evaluate|scenarios|a
 /** v0.18 library reads that are POSTs (`:use`, `charts:preview`): open to viewers. */
 const LIBRARY_READ_POST = /^\/v1\/library(?:\/[^/:]+:use|\/charts:preview)$/;
 /** v0.23: any project member may export a report of a model version they can read. */
-const REPORT_EXPORT_POST = /^\/v1\/models\/[^/:]+\/versions\/\d+\/reports$/;
+const REPORT_EXPORT_POST = /^\/v1\/models\/[^/:]+\/versions\/\d+\/(?:reports|report-narrative)$/;
 /** v0.20 chat turns and read tokens are (dashboard, read): open to viewers. */
 const DASHBOARD_READ_POST = /^\/v1\/dashboards\/[^/:]+\/(?:chat|read-tokens(?:\/[^/:]+)?)$/;
 
@@ -198,7 +198,8 @@ function projectRole(p: Persona, key: string): ProjectRole | null {
 
 interface TenancyState {
   tenants: Tenant[];
-  projects: Map<string, { id: string; tenant_id: string; name: string; description: string | null; created_at: string }>;
+  /** `assistant_data` (v0.24): what an admin chose for the project; left out while nobody chose. */
+  projects: Map<string, { id: string; tenant_id: string; name: string; description: string | null; created_at: string; assistant_data?: "off" | "summaries" | "details" }>;
   members: Membership[];
   tokens: ApiToken[];
   quotas: QuotaPolicy[];
@@ -676,8 +677,8 @@ export function createTenancyHandlers(state: TenancyState = createTenancyState()
       const row = state.projects.get(key);
       if (!row) return problem(404, "NOT_FOUND", "Not found", "no such project");
       if (rank(projectRole(p, key)) < rank("admin")) return problem(403, "FORBIDDEN", "Not allowed", "only project admins change a project");
-      const body = (await request.json()) as { name?: string | null; description?: string | null; guided_locked?: boolean | null };
-      const next = { ...row, ...(body.name ? { name: body.name } : {}), ...("description" in body ? { description: body.description ?? null } : {}) };
+      const body = (await request.json()) as { name?: string | null; description?: string | null; guided_locked?: boolean | null; assistant_data?: "off" | "summaries" | "details" | null };
+      const next = { ...row, ...(body.name ? { name: body.name } : {}), ...("description" in body ? { description: body.description ?? null } : {}), ...(body.assistant_data ? { assistant_data: body.assistant_data } : {}) };
       state.projects.set(key, next);
       if (typeof body.guided_locked === "boolean") {
         const locked = mockGuidedLocked();

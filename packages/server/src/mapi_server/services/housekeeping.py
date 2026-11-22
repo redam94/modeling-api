@@ -79,9 +79,12 @@ TRACKING_PRUNE_BATCH = 10_000
 TRANSCRIPT_PURGE_EVERY: Final = timedelta(hours=1)
 """How often expired chat transcript turns are deleted (the first pass always purges)."""
 
-DAILY_COUNTER_PREFIXES: Final = ("chattok:", "chattokshare:")
-"""Rate-counter subjects that accumulate over a UTC day (v0.20 chat token budgets,
-:func:`~mapi_server.services.quotas.charge_daily`)."""
+DAILY_COUNTER_PREFIXES: Final = ("chattok:", "chattokshare:", "asstok:")
+"""Rate-counter subjects that accumulate over a UTC day (v0.20 chat token budgets and the
+v0.24 assistant's ``asstok:<tenant>:<user>``,
+:func:`~mapi_server.services.quotas.charge_daily`). The assistant's per-minute subjects
+(``asst:<tenant>:<user>`` turns, ``asstkey:<user>`` key entries) are ordinary one-minute
+windows."""
 
 MONTHLY_COUNTER_PREFIXES: Final = ("egress:",)
 """Rate-counter subjects that accumulate over a UTC month (download egress,
@@ -145,6 +148,7 @@ class Housekeeper:
         plugins = await self.plugin_sweeps(now=at)
         transcripts = await self.purge_transcripts(now=at)
         reports = await self.expire_reports(now=at)
+        keys = await self.drop_departed_keys()
         async with self.ctx.db.session() as s:
             logins = await sweep_expired_logins(s, at=at)
             # windows that are over are dead weight (failure counters of random token
@@ -157,8 +161,22 @@ class Housekeeper:
             + plugins
             + transcripts
             + reports
+            + keys
             + int(getattr(stale, "rowcount", 0) or 0)
         )
+
+    async def drop_departed_keys(self) -> int:
+        """v0.24: delete the stored model API keys of people who no longer have a role of
+        viewer or above in the key's tenant. The membership routes delete such a key at
+        once; this is the backstop for a membership that ended another way. Logs a count
+        only."""
+        from mapi_server.services.assistant.keys import drop_departed
+
+        async with self.ctx.db.session() as s:
+            removed = len(await drop_departed(s, None))
+        if removed:
+            log.info("deleted %d model API key(s) of people who left their workspace", removed)
+        return removed
 
     async def purge_transcripts(self, *, now: datetime, force: bool = False) -> int:
         """Delete kept chat turns past their ``expires_at`` (all tenants), at most once per

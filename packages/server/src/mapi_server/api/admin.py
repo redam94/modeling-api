@@ -395,6 +395,7 @@ async def admin_put_kill_switches(
                     "global_spend_cap_micros": updated.global_spend_cap_micros,
                     "spend_cap_period": updated.spend_cap_period,
                     "chat_enabled": updated.chat_enabled,
+                    "assistant_enabled": updated.assistant_enabled,
                     "reason": body.reason,
                     **({} if cancelled is None else {"cancelled_runs": len(cancelled)}),
                 },

@@ -39,6 +39,7 @@ from mapi_runner.reports.template import (
     drop_slides,
     resolve_layouts,
     save_presentation,
+    summary_layout,
 )
 
 __all__ = ["budget_for", "render_pptx"]
@@ -53,6 +54,10 @@ _BODY_LINE_HEIGHT: Final = 1.45
 """Body lines carry the space between paragraphs too."""
 _DEFAULT_PT: Final = {"cover_title": 40.0, "title": 28.0, "second": 18.0, "body": 16.0}
 _CAPTION_PT: Final = 12.0
+_TAKEAWAY_PT: Final = 14.0
+"""The "so what" under a chart: larger than the caption line, smaller than body text."""
+_UNDER_SHARE: Final = 0.45
+"""The most of a chart's area that the texts under the picture take together."""
 _TABLE_PT: Final = 14.0
 _TABLE_ROW_PT: Final = _TABLE_PT * 3.2
 """The height of a table row: two lines of text and the cell margins."""
@@ -122,6 +127,37 @@ def _room(rect: _Rect, pt: float, line_height: float = _LINE_HEIGHT) -> tuple[in
     return max(chars, 12), max(lines, 1)
 
 
+def _lines(text: str, rect: _Rect, pt: float) -> int:
+    """How many lines ``text`` takes at ``pt`` points in the width of ``rect``."""
+    chars, _n = _room(rect, pt)
+    return len(char_wrap(chars)(text, "body")) if text else 0
+
+
+def _height(lines: int, pt: float) -> int:
+    """The height of a text box of ``lines`` lines at ``pt`` points, with its inner margins."""
+    return round((lines * pt * _LINE_HEIGHT + pt) * _EMU_PER_PT) if lines else 0
+
+
+def _caption_strip(area: _Rect) -> int:
+    """The height of the caption line under a picture in ``area``."""
+    strip = max(round(area.height * _CAPTION_SHARE), round(_CAPTION_PT * 3 * _EMU_PER_PT))
+    return min(strip, area.height // 3)
+
+
+def _takeaway_room(area: _Rect) -> int:
+    """The height a "so what" can take under a picture in ``area``, over the caption line:
+    the texts take at most :data:`_UNDER_SHARE` of the area together."""
+    return max(round(area.height * _UNDER_SHARE) - _caption_strip(area), 0)
+
+
+def _takeaway_chars(area: _Rect) -> int:
+    """The characters of a "so what" that fit under a picture in ``area``."""
+    chars, _n = _room(area, _TAKEAWAY_PT)
+    room = _takeaway_room(area) / _EMU_PER_PT
+    lines = int((room - _TAKEAWAY_PT) / (_TAKEAWAY_PT * _LINE_HEIGHT))
+    return max(chars * max(lines, 1), 60)
+
+
 def budget_for(layout: ResolvedLayout, size: tuple[int, int]) -> Budget:
     """The room of one role's slides: characters and lines counted from the size and the
     font size of the layout's placeholders (the standard boxes where there is none)."""
@@ -151,6 +187,11 @@ def budget_for(layout: ResolvedLayout, size: tuple[int, int]) -> Budget:
     picture = _layout_placeholder(layout, "picture")
     caption_rect = body_rect if picture is not None else _default_rect(role, "body", size)
     caption_chars, _n = _room(caption_rect, _CAPTION_PT)
+    if picture is not None:
+        # the body placeholder holds the "so what" and the caption, at its own font size
+        takeaway_chars = max(body_chars * max(body_lines - 2, 1), 60)
+    else:
+        takeaway_chars = _takeaway_chars(caption_rect)
     cell = int(body_rect.width / _EMU_PER_PT / (_TABLE_PT * _CHAR_WIDTH))
     rows = max(int(body_rect.height / (_TABLE_ROW_PT * _EMU_PER_PT)), 2)
     return Budget(
@@ -165,6 +206,7 @@ def budget_for(layout: ResolvedLayout, size: tuple[int, int]) -> Budget:
             max(int(cell * 0.50) * 2, 24),
         ),
         table_rows=lambda _rows: rows,
+        takeaway_chars=takeaway_chars,
     )
 
 
@@ -240,24 +282,35 @@ class _Slide:
         _write(box.text_frame, paras, pt=pt, bullets=True)
 
     def picture(self, page: Page) -> None:
-        """The chart picture fitted inside its area, and its caption."""
+        """The chart picture fitted inside its area, and under it the "so what" of the
+        chart (when the narrative gives one) and the caption line."""
         from pptx.util import Emu
 
         assert page.picture is not None
         has_picture_slot = self.placeholder("picture") is not None
         area = self.rect("picture" if has_picture_slot else "body", "body")
+        takeaway = [Para(page.takeaway)] if page.takeaway else []
         caption = [Para(page.caption, "muted")] if page.caption else []
-        if caption and has_picture_slot and self.placeholder("body") is not None:
-            self.text(("body",), "body", caption, _CAPTION_PT)
-        elif caption:
-            strip = max(round(area.height * _CAPTION_SHARE), round(_CAPTION_PT * 3 * _EMU_PER_PT))
-            strip = min(strip, area.height // 3)
-            self.text_box(
-                _Rect(area.left, area.top + area.height - strip, area.width, strip),
-                caption,
-                _CAPTION_PT,
-            )
-            area = _Rect(area.left, area.top, area.width, area.height - strip)
+        under = takeaway + caption
+        if under and has_picture_slot and self.placeholder("body") is not None:
+            self.text(("body",), "body", under, _CAPTION_PT)
+        elif under:
+            strip = _caption_strip(area) if caption else 0
+            lines = _lines(page.takeaway, area, _TAKEAWAY_PT)
+            # the "so what" has the room its lines need (the budget cut it to what fits)
+            above = min(_height(lines, _TAKEAWAY_PT), _takeaway_room(area)) if takeaway else 0
+            bottom = area.top + area.height
+            if takeaway:
+                self.text_box(
+                    _Rect(area.left, bottom - strip - above, area.width, above),
+                    takeaway,
+                    _TAKEAWAY_PT,
+                )
+            if caption:
+                self.text_box(
+                    _Rect(area.left, bottom - strip, area.width, strip), caption, _CAPTION_PT
+                )
+            area = _Rect(area.left, area.top, area.width, area.height - strip - above)
         width, height = fit_inside(page.picture.width, page.picture.height, area.width, area.height)
         self.slide.shapes.add_picture(
             io.BytesIO(page.picture.png),
@@ -356,10 +409,16 @@ def render_pptx(template: bytes, plan: ReportPlan) -> tuple[bytes, int]:
     size = (int(prs.slide_width or 0), int(prs.slide_height or 0))
     resolved = resolve_layouts(prs)
     budgets = {role: budget_for(resolved[role], size) for role in ROLES}
+    # the optional layout of the summary page, with the room of its own placeholders
+    summary = summary_layout(prs)
+    summary_budget = budget_for(summary, size) if summary is not None else None
     count = 0
     for logical in plan.pages:
-        for page in paginate(logical, budgets[logical.role]):
-            _add_slide(prs, resolved[page.role], page, plan, size)
+        own = summary is not None and logical.section == "summary"
+        layout = summary if own and summary is not None else resolved[logical.role]
+        budget = summary_budget if own and summary_budget is not None else budgets[logical.role]
+        for page in paginate(logical, budget):
+            _add_slide(prs, layout, page, plan, size)
             count += 1
     when = datetime.strptime(plan.date, "%Y-%m-%d")
     core = prs.core_properties

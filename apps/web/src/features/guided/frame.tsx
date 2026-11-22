@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/overlays";
 import { Badge, Progress } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
+import { useAssistant, useAssistantPresent } from "@/stores/assistant-context";
 
 import { useEnterGuided, useGuidedLock, useSetPersona } from "./persona";
 import type { GuidedStepId, StepDef } from "./session";
@@ -153,6 +154,8 @@ export function GuidedFrame({
 }) {
   const def = steps.find((s) => s.def.id === current)?.def;
   useEnterGuided();
+  // v0.24: the assistant's way in from a step. A new analysis: it proposes the setup. A saved one: it explains.
+  const assistant = useAssistantPresent();
   return (
     <div className="mx-auto grid w-full max-w-6xl gap-6">
       <div className="grid gap-4">
@@ -165,6 +168,11 @@ export function GuidedFrame({
                   Advanced settings applied
                 </Badge>
               </Tooltip>
+            ) : null}
+            {assistant ? (
+              <Button variant="outline" size="sm" onClick={() => useAssistant.getState().ask(specId ? "explain" : "setup_analysis")}>
+                {specId ? "Ask the assistant" : "Set up with the assistant"}
+              </Button>
             ) : null}
             <YamlDrawer yaml={yaml} specId={specId} path={`guided/${specId ?? "draft"}.mapi.yaml`} />
           </div>

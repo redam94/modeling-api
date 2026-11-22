@@ -14,6 +14,7 @@ import { Badge, Progress } from "@/components/ui/primitives";
 import { useGuidedTemplates } from "@/features/guided/api";
 import { useEffectivePersona, useGuidedLock, useSetPersona } from "@/features/guided/persona";
 import { cn } from "@/lib/utils";
+import { useAssistant, useAssistantPresent } from "@/stores/assistant-context";
 
 import { AboutDialog, DifficultyBadge, RuntimeBadge } from "./about-card";
 import { normaliseAnswers, useChooser, useRecommendations } from "./api";
@@ -167,7 +168,20 @@ function MatchMeter({ score }: { score: number }) {
   );
 }
 
-export function RecommendationCard({ rec, rank, compact = false }: { rec: Recommendation; rank: number; compact?: boolean }) {
+export function RecommendationCard({
+  rec,
+  rank,
+  compact = false,
+  startLabel = "Start with this",
+  note,
+}: {
+  rec: Recommendation;
+  rank: number;
+  compact?: boolean;
+  startLabel?: string;
+  /** v0.24: more words under the app's own reasons (the assistant's reason for this item, as text). */
+  note?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <li className="grid gap-2.5 rounded-xl border bg-card p-4" data-recommendation={rec.id} aria-label={`${rank}. ${rec.title}`}>
@@ -198,6 +212,7 @@ export function RecommendationCard({ rec, rank, compact = false }: { rec: Recomm
           ))}
         </ul>
       ) : null}
+      {note}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <span className="flex flex-wrap gap-1.5">
           <DifficultyBadge difficulty={rec.difficulty} />
@@ -210,7 +225,7 @@ export function RecommendationCard({ rec, rank, compact = false }: { rec: Recomm
             </Button>
           ) : null}
           <StartButton kind={rec.kind} id={rec.id}>
-            Start with this
+            {startLabel}
           </StartButton>
         </span>
       </div>
@@ -268,6 +283,8 @@ export interface HelpMeChooseProps {
 export function HelpMeChoose({ answers, onAnswersChange, kind = null, limit = 5, layout = "page", only }: HelpMeChooseProps) {
   const chooser = useChooser();
   const [step, setStep] = useState(0);
+  // v0.24: the assistant answers these questions from the person's own words (a full page only)
+  const assistant = useAssistantPresent() && layout === "page";
   if (chooser.isPending) return <LoadingRows rows={4} />;
   if (chooser.isError) return <ErrorNotice error={chooser.error} title="The app cannot load the questions" onRetry={() => void chooser.refetch()} />;
   const questions = chooser.data.questions.filter((q) => !only || only.includes(q.id));
@@ -286,11 +303,18 @@ export function HelpMeChoose({ answers, onAnswersChange, kind = null, limit = 5,
       <div className="grid gap-2">
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span aria-live="polite">{done ? "All questions answered or skipped" : `Question ${at + 1} of ${questions.length}`}</span>
-          {answeredCount ? (
-            <Button variant="ghost" size="sm" onClick={reset}>
-              <RotateCcw /> Start over
-            </Button>
-          ) : null}
+          <span className="flex flex-wrap items-center gap-1">
+            {assistant ? (
+              <Button variant="ghost" size="sm" onClick={() => useAssistant.getState().ask("choose_model")}>
+                Say it in your own words
+              </Button>
+            ) : null}
+            {answeredCount ? (
+              <Button variant="ghost" size="sm" onClick={reset}>
+                <RotateCcw /> Start over
+              </Button>
+            ) : null}
+          </span>
         </div>
         <Progress value={questions.length ? Math.min(at, questions.length) / questions.length : 0} label="Questions answered" />
       </div>

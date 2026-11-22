@@ -52,17 +52,43 @@ A report has the same pages for each template. Each page uses one of four layout
 | Page | Layout | What the platform puts on the page |
 |---|---|---|
 | Cover | `MAPI Cover` | The title, the model, the data and the date |
+| Summary <span class="mapi-badge">v0.24</span> | `MAPI Summary` if the template has it, else `MAPI Content` | A maximum of five points, as a list. Each point has a maximum of 400 characters |
 | Headline | `MAPI Section` | The result of the scorecard as one plain sentence |
 | Key numbers | `MAPI Content` | A maximum of six metrics |
 | Checks | `MAPI Content` | The checks of the scorecard, by category |
-| Charts | `MAPI Content` | One chart on each page, with its title and its caption |
+| Charts | `MAPI Content` | One chart on each page. See [A chart page](#chart-page) |
+| What to do next <span class="mapi-badge">v0.24</span> | `MAPI Content` | A maximum of five recommendations, as a list |
 | Method notes | `MAPI Content` | How the platform made the model |
-| Caveats | `MAPI Content` | The checks that need attention, and each chart that is a note |
+| Caveats | `MAPI Content` | The checks that need attention, each chart that is a note, and each chart that the narrative left out |
 | Closing | `MAPI Closing` | A closing line |
+
+The Summary page, the text of a chart page and the "What to do next" page come from the
+narrative of the report. [The narrative of a report](model-explorer.md#report-narrative)
+tells what the narrative is. A report with no summary has no Summary page, and a report
+with no recommendation has no "What to do next" page.
 
 Text that is too long for a page continues on the next page. The title then shows the
 count, for example "Checks (2 of 3)". A chart keeps its proportions. The platform makes the
 chart as large as its area permits, and it does not cut the chart.
+
+### A chart page { #chart-page }
+
+A chart page has a maximum of four items. Make sure that your content layout has room for
+them.
+
+| Item | Where it goes | Length |
+|---|---|---|
+| The finding of the chart | The title | A maximum of 200 characters. A title that is too long for its placeholder ends with "…" |
+| The chart | The picture placeholder, or the text placeholder if there is none | The chart keeps its proportions |
+| The text that tells what the finding means | Below the chart | A maximum of 400 characters. On a small page, text that does not fit ends with "…" |
+| The name of the chart | Below that text, in small letters | One or two lines |
+
+The texts below the chart use a maximum of 45% of the height of the chart area. The chart
+uses the remaining height. If the layout has a picture placeholder and a text placeholder,
+the two texts go into the text placeholder, in the font of the template.
+
+A chart that the narrative has no finding for keeps its own title, and its caption is
+below it. A chart that the platform cannot draw becomes a note page with the reason.
 
 ## PowerPoint templates { #powerpoint }
 
@@ -91,6 +117,24 @@ slides. Give these names to four layouts:
   the report.
 - The report uses the fonts of the template. The computer that opens the report must have
   these fonts.
+
+### The optional summary layout <span class="mapi-badge">v0.24</span> { #summary-layout }
+
+You can add a fifth layout with the name `MAPI Summary`. The Summary page then uses this
+layout, and you can give that page its own look. A template does not need this layout.
+
+| Layout name | Used for | Placeholders that it needs | Placeholders that it can have |
+|---|---|---|---|
+| `MAPI Summary` | The Summary page | A title and a text placeholder | Date, footer, slide number |
+
+- The platform finds this layout by its name only. It does not look for it by placeholders.
+- If the template has no layout with this name, the Summary page uses `MAPI Content`. This
+  is not a warning.
+- The summary is a list of a maximum of five points. If the text placeholder is small, the
+  summary continues on a second Summary page.
+- The check result shows the four layouts of the table above. It does not show the summary
+  layout. Look at the sample report of your template to see the Summary page.
+- The sample files and the built-in templates do not have this layout.
 
 ### When a layout or a placeholder is missing { #missing }
 

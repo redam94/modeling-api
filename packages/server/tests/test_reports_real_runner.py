@@ -214,7 +214,7 @@ async def test_templates_and_reports_with_the_real_runner(
         assert deck["has_sample"]
         preview = await client.get(f"{TEMPLATES}/{deck['id']}/preview")
         assert preview.status_code == 200, preview.text
-        assert len(Presentation(io.BytesIO(preview.content)).slides) == 8
+        assert len(Presentation(io.BytesIO(preview.content)).slides) == 10
 
         pages = await _template(
             client, "Sample pages", "pdf", (DOCS / "sample-backgrounds.pdf").read_bytes(),
@@ -222,7 +222,7 @@ async def test_templates_and_reports_with_the_real_runner(
         )  # fmt: skip
         assert pages["state"] == "ready" and pages["inspection"]["pages"] == 3, pages
         sample = await client.get(f"{TEMPLATES}/{pages['id']}/preview")
-        assert len(PdfReader(io.BytesIO(sample.content)).pages) == 8
+        assert len(PdfReader(io.BytesIO(sample.content)).pages) == 10
 
         # ------------------------------------ a macro-enabled file: refused, with its reason
         refused = await _template(client, "With macros", "pptx", _macro_enabled_package())
@@ -275,6 +275,73 @@ async def test_templates_and_reports_with_the_real_runner(
         )
         assert again.status_code == 200 and again.json()["id"] == export["id"]
         assert again.json()["reused"] and again.json()["state"] == "ready"
+
+        # ------------------------------------ v0.24: every export has a narrative
+        # the request above sent none, so the template wrote it: a summary after the cover
+        titles = [s.shapes.title.text if s.shapes.title is not None else "" for s in slides]
+        assert titles[1] == "Summary", titles
+        assert "This report shows the results of the model store-demand v1." in text
+        assert "Written with an AI model" not in text
+        planned = await client.post(
+            f"/v1/models/{model_id}/versions/1/report-narrative", json={"use_assistant": False}
+        )
+        assert planned.status_code == 200, planned.text
+        narrative = planned.json()["narrative"]
+        assert narrative["source"] == "template" and planned.json().get("fallback") is None
+        assert narrative["order"] == [c["id"] for c in export["charts"]]
+        # the template's narrative, sent back unchanged, is the same request
+        same = await client.post(
+            f"/v1/models/{model_id}/versions/1/reports",
+            json={"format": "pptx", "narrative": narrative},
+        )
+        assert same.status_code == 200 and same.json()["id"] == export["id"], same.text
+
+        # a narrative that a person changed: another export, drawn by the real runner
+        gone, first = drawable[0]["id"], drawable[-1]["id"]
+        assert gone != first, "the fit must register two charts that the platform draws"
+        narrative |= {
+            "summary": ["Demand follows the weather: plan stock for the warm weeks."],
+            "chart_notes": [
+                {"chart_id": first, "finding": "Demand follows the weather",
+                 "so_what": "Order more before a warm week."},
+            ],
+            "order": [first],
+            "leave_out": [gone],
+            "recommendations": ["Fit the model again after the summer."],
+            "source": "assistant",
+        }  # fmt: skip
+        told = await _export(client, model_id, format="pptx", narrative=narrative)
+        assert told["id"] != export["id"] and not told["reused"]
+        by_id = {c["id"]: c for c in told["charts"]}
+        assert len(by_id) == len(plots)  # every chart: drawn, a note, or left out by choice
+        assert (by_id[gone]["drawn"], by_id[gone]["reason"]) == (False, "left_out")
+        assert sum(c["drawn"] for c in told["charts"]) == len(drawable) - 1
+        file = await client.get(f"/v1/reports/{told['id']}/download")
+        deck_told = list(Presentation(io.BytesIO(file.content)).slides)
+        assert len(deck_told) == told["pages"]
+        told_titles = [s.shapes.title.text if s.shapes.title is not None else "" for s in deck_told]
+        assert told_titles[1] == "Summary" and "What to do next" in told_titles
+        charts_at = told_titles.index("Demand follows the weather")
+        assert told_titles.index("Summary") < charts_at < told_titles.index("What to do next")
+        told_text = "\n".join(
+            shape.text_frame.text for s in deck_told for shape in s.shapes if shape.has_text_frame
+        )
+        assert "Demand follows the weather: plan stock for the warm weeks." in told_text
+        assert "Order more before a warm week." in told_text
+        assert "Written with an AI model. Check the numbers against the pages that follow." in (
+            told_text
+        )
+        assert "Charts left out of this report by choice" in told_text
+        assert (
+            sum(1 for s in deck_told for sh in s.shapes if sh.shape_type == MSO_SHAPE_TYPE.PICTURE)
+            == len(drawable) - 1
+        )
+        # a chart that the report does not have is refused, and nothing runs
+        bad = await client.post(
+            f"/v1/models/{model_id}/versions/1/reports",
+            json={"format": "pptx", "narrative": {**narrative, "leave_out": ["no.such.chart"]}},
+        )
+        assert bad.status_code == 422, bad.text
 
         # ------------------------------------------- PowerPoint on the uploaded template
         mine = await _export(

@@ -38,7 +38,7 @@ from mapi_spec.tenancy import (
     TrustTier,
 )
 from mapi_spec.tenancy import Project as ProjectDTO
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, JsonValue
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +56,7 @@ from mapi_server.auth.identity import local_principal, membership_dto
 from mapi_server.auth.request import Credential, RequestAuth, client_only
 from mapi_server.db import models as m
 from mapi_server.errors import Conflict, NotFoundError
+from mapi_server.services.assistant import keys as assistant_keys
 from mapi_server.services.audit import audit_dto, audit_query, write_audit
 from mapi_server.services.quotas import kill_switches
 from mapi_server.services.runs import now
@@ -86,6 +87,7 @@ def project_dto(p: m.Project) -> ProjectDTO:
     return ProjectDTO(
         id=p.id, tenant_id=p.tenant_id, name=p.name, description=p.description,
         created_at=p.created_at, guided_locked=bool(p.guided_locked),
+        assistant_data=p.assistant_data,  # one of the three levels (a column check)
     )  # fmt: skip
 
 
@@ -332,9 +334,15 @@ async def update_project(
         row.name = body.name
     if "description" in body.model_fields_set:
         row.description = body.description
+    details: dict[str, JsonValue] = {"fields": ", ".join(sorted(body.model_fields_set))}
+    if "assistant_data" in body.model_fields_set:
+        # v0.24 D2: what the assistant may send to the model provider about this project
+        # (project admins only, as every change here; an explicit null is the server's default)
+        row.assistant_data = body.assistant_data
+        details["assistant_data"] = body.assistant_data or "default"
     events = [
         auth.audit(ctx, AuditAction.PROJECT_UPDATE, ResourceKind.PROJECT, resource_id=project_id,
-                   details={"fields": ", ".join(sorted(body.model_fields_set))})
+                   details=details)
     ]  # fmt: skip
     if body.guided_locked is not None and body.guided_locked != row.guided_locked:
         # the persona lock (M3): members below admin then write Guided specs only
@@ -374,13 +382,29 @@ async def delete_project(
             raise Conflict(f"project {tenant_id}/{project_id} still holds {model.__tablename__}")
     await session.delete(row)
     await session.flush()
-    await write_audit(
-        ctx.db,
-        [auth.audit(ctx, AuditAction.PROJECT_DELETE, ResourceKind.PROJECT, resource_id=project_id,
-                    project_id=project_id)],
-        session=session,
-    )  # fmt: skip
+    events = [
+        auth.audit(ctx, AuditAction.PROJECT_DELETE, ResourceKind.PROJECT, resource_id=project_id,
+                   project_id=project_id)
+    ]  # fmt: skip
+    # v0.24: the project's memberships went with it; a person left with no role of viewer or
+    # above in the tenant loses their stored model API key
+    session.expire_all()
+    for user_id, had in await assistant_keys.drop_departed(session, tenant_id):
+        events.append(_key_dropped(ctx, auth, user_id, had))
+    await write_audit(ctx.db, events, session=session)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _key_dropped(ctx: Ctx, auth: RequestAuth, user_id: str, had: str) -> AuditEvent:
+    """``assistant.key_delete`` for a key that went with its person's access (the status it
+    had only: never the key or its hint)."""
+    return auth.audit(
+        ctx,
+        AuditAction.ASSISTANT_KEY_DELETE,
+        ResourceKind.TENANT_MEMBER,
+        resource_id=user_id,
+        details={"status": had},
+    )
 
 
 # ================================================================================ members
@@ -464,7 +488,7 @@ async def update_tenant_member(
     principal_id: PrincipalId,
     body: MembershipUpdate,
 ) -> Membership:
-    row, dropped = await change_role(
+    row, dropped, key = await change_role(
         session,
         tenant_id=tenant_id,
         project_id=None,
@@ -473,7 +497,7 @@ async def update_tenant_member(
         capabilities=body.capabilities,
     )
     await _audit_member(
-        ctx, auth, session, AuditAction.MEMBER_UPDATE, row, ResourceKind.TENANT_MEMBER, dropped
+        ctx, auth, session, AuditAction.MEMBER_UPDATE, row, ResourceKind.TENANT_MEMBER, dropped, key
     )
     return membership_dto(row)
 
@@ -486,11 +510,11 @@ async def update_tenant_member(
 async def remove_tenant_member(
     ctx: Ctx, auth: Auth, session: Session, tenant_id: Slug, principal_id: PrincipalId
 ) -> Response:
-    row, dropped = await remove_member(
+    row, dropped, key = await remove_member(
         session, tenant_id=tenant_id, project_id=None, principal_id=principal_id
     )
     await _audit_member(
-        ctx, auth, session, AuditAction.MEMBER_REMOVE, row, ResourceKind.TENANT_MEMBER, dropped
+        ctx, auth, session, AuditAction.MEMBER_REMOVE, row, ResourceKind.TENANT_MEMBER, dropped, key
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -550,7 +574,7 @@ async def update_project_member(
     principal_id: PrincipalId,
     body: MembershipUpdate,
 ) -> Membership:
-    row, dropped = await change_role(
+    row, dropped, key = await change_role(
         session,
         tenant_id=tenant_id,
         project_id=project_id,
@@ -559,7 +583,7 @@ async def update_project_member(
         capabilities=body.capabilities,
     )
     await _audit_member(
-        ctx, auth, session, AuditAction.MEMBER_UPDATE, row, ResourceKind.MEMBER, dropped
+        ctx, auth, session, AuditAction.MEMBER_UPDATE, row, ResourceKind.MEMBER, dropped, key
     )
     return membership_dto(row)
 
@@ -577,11 +601,11 @@ async def remove_project_member(
     project_id: Slug,
     principal_id: PrincipalId,
 ) -> Response:
-    row, dropped = await remove_member(
+    row, dropped, key = await remove_member(
         session, tenant_id=tenant_id, project_id=project_id, principal_id=principal_id
     )
     await _audit_member(
-        ctx, auth, session, AuditAction.MEMBER_REMOVE, row, ResourceKind.MEMBER, dropped
+        ctx, auth, session, AuditAction.MEMBER_REMOVE, row, ResourceKind.MEMBER, dropped, key
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -594,9 +618,11 @@ async def _audit_member(
     row: m.Membership,
     kind: ResourceKind,
     dropped_grants: list[str] | None = None,
+    dropped_key: str | None = None,
 ) -> None:
     """The member change, then one ``dashboard.ungrant`` row per dashboard grant the change
-    removed (a client's grants end with their client membership)."""
+    removed (a client's grants end with their client membership), then (v0.24)
+    ``assistant.key_delete`` when the person's model API key went with their last role."""
     events = [
         auth.audit(
             ctx,
@@ -621,6 +647,8 @@ async def _audit_member(
                 details={"user_id": row.principal_id, "reason": reason},
             )
         )
+    if dropped_key is not None:
+        events.append(_key_dropped(ctx, auth, row.principal_id, dropped_key))
     await write_audit(ctx.db, events, session=session)
 
 

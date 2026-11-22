@@ -598,7 +598,7 @@ def test_downgrade_below_0025_refuses_while_report_rows_exist(scratch_db: str) -
     template or a report export exists (their files would be left with nothing that names
     them); once the rows are gone it drops both tables, and upgrading restores them."""
     script = ScriptDirectory.from_config(alembic_config(scratch_db))
-    assert script.get_heads() == ["0025_reports"]
+    assert script.get_heads() == ["0026_assistant"]  # v0.24 follows 0025
     before = script.get_revision("0025_reports").down_revision
     assert before == "0024_dashboard_chat"
     upgrade(scratch_db)

@@ -12,11 +12,19 @@
  * 4. The Download button gets the file from the API and saves it under the export's file name.
  *    Below it, the dialog says how many charts are notes in the file and why.
  *
+ * v0.24 (S2, S4): the dialog also shows the words of the report (`use-narrative.ts`). The
+ * template writes them, and that is the default: the first screen shows the summary, and
+ * "Export report" works as before. "Read and change the words" opens the plan step
+ * (`narrative-editor.tsx`), where the person changes the words and can ask the assistant to
+ * write them. The request carries a `narrative` only when the words are not the untouched
+ * template's (`narrativeToSend`). When the words cannot be read at all, the export is the
+ * request of v0.23.
+ *
  * This module is a lazy chunk: `export-button.tsx` loads it when the dialog opens.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Download, FileDown } from "lucide-react";
+import { Download, FileDown, Pencil } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { newIdempotencyKey } from "@/api/client";
@@ -29,6 +37,7 @@ import { formatBytes } from "@/lib/format";
 
 import { blobBytes, fetchReportFile, fetchVersionPlots, REPORT_POLL_MS, rk, startReport, useReport, useReportTemplates } from "./api";
 import { prepareChartImages } from "./chart-images";
+import { NarrativeStep, WrittenBy } from "./narrative-editor";
 import {
   countOf,
   FORMAT_LABEL,
@@ -40,8 +49,10 @@ import {
   type ReportChartOutcome,
   type ReportExport,
   type ReportFormat,
+  type ReportNarrative,
   type ReportTemplate,
 } from "./types";
+import { useReportWords, type ReportWords } from "./use-narrative";
 
 export interface ExportReportDialogProps {
   modelId: string;
@@ -65,12 +76,28 @@ function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
+/**
+ * v0.24: the narrative left the chart out by choice (`reason: "left_out"`). It has no page in
+ * the file, so it is not one of the charts of the report, and it is not a note with a problem.
+ */
+function leftOutByChoice(c: ReportChartOutcome): boolean {
+  return (c.reason as string | null | undefined) === "left_out";
+}
+
 function ChartNotes({ report }: { report: ReportExport }) {
-  const charts: ReportChartOutcome[] = report.charts ?? [];
+  const all: ReportChartOutcome[] = report.charts ?? [];
+  const chosenOut = all.filter(leftOutByChoice);
+  const charts = all.filter((c) => !leftOutByChoice(c));
   const notes = charts.filter((c) => !c.drawn);
   const leftOut = report.charts_left_out ?? 0;
   return (
     <div className="grid gap-2 text-sm">
+      {chosenOut.length ? (
+        <p data-testid="report-left-out" className="text-muted-foreground">
+          {chosenOut.length === 1 ? "You left 1 chart out of the report: " : `You left ${chosenOut.length} charts out of the report: `}
+          <span className="[overflow-wrap:anywhere]">{chosenOut.map((c) => c.title).join("; ")}</span>.
+        </p>
+      ) : null}
       {charts.length && !notes.length ? (
         <p className="text-muted-foreground">{charts.length === 1 ? "The 1 chart of the report is a picture in the file." : `The ${charts.length} charts of the report are pictures in the file.`}</p>
       ) : null}
@@ -118,6 +145,42 @@ function FailedNotice({ report }: { report: ReportExport }) {
   );
 }
 
+/** The first screen's part about the words: who wrote them, the summary, and the way to the plan step. */
+function WordsOfTheReport({ words, onOpenPlan }: { words: ReportWords; onOpenPlan: () => void }) {
+  const narrative = words.current;
+  const summary = narrative?.summary ?? [];
+  return (
+    <section data-testid="report-words" aria-label="The words of the report" className="grid gap-2">
+      <h3 className="text-sm font-semibold">The words of the report</h3>
+      {words.state === "loading" ? <p className="text-xs text-muted-foreground">The app loads the words of the report.</p> : null}
+      {words.state === "unavailable" ? (
+        <p className="text-xs text-muted-foreground">The app could not load the words of the report, so you cannot change them now. You can still export the report.</p>
+      ) : null}
+      {narrative ? (
+        <div className="grid gap-2 rounded-xl border bg-card p-3">
+          <WrittenBy narrative={narrative} edited={words.edited} />
+          {summary.length ? (
+            <ul aria-label="Summary of the report" className="grid list-disc gap-1 pl-5 text-sm">
+              {summary.map((line, i) => (
+                <li key={i} className="[overflow-wrap:anywhere]">
+                  {line}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">The report has no summary.</p>
+          )}
+          <div>
+            <Button variant="outline" size="sm" onClick={onOpenPlan}>
+              <Pencil /> Read and change the words
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export function ExportReportDialog({ modelId, version, open, onOpenChange, pollMs = REPORT_POLL_MS }: ExportReportDialogProps) {
   const s = useProjectScope();
   const qc = useQueryClient();
@@ -127,6 +190,8 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
   const [picked, setPicked] = useState("light");
   const [reportId, setReportId] = useState<string | null>(null);
   const [drawing, setDrawing] = useState<{ done: number; total: number } | null>(null);
+  const [step, setStep] = useState<"choices" | "words">("choices");
+  const words = useReportWords(modelId, version, open);
   const abortRef = useRef<AbortController | null>(null);
   // Closing the dialog stops the pictures and the request (the report run itself goes on).
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -143,7 +208,7 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
   };
 
   const start = useMutation({
-    mutationFn: async (template: ReportTemplate): Promise<ReportExport> => {
+    mutationFn: async ({ template, narrative }: { template: ReportTemplate; narrative: ReportNarrative | null }): Promise<ReportExport> => {
       abortRef.current?.abort();
       const abort = new AbortController();
       abortRef.current = abort;
@@ -159,7 +224,13 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
       });
       if (abort.signal.aborted) throw new DOMException("The export stopped.", "AbortError");
       setDrawing(null);
-      return startReport(s, modelId, version, { format, template: templateChoice(template), ...(images.length ? { images } : {}) }, { key: newIdempotencyKey(), signal: abort.signal });
+      return startReport(
+        s,
+        modelId,
+        version,
+        { format, template: templateChoice(template), ...(images.length ? { images } : {}), ...(narrative ? { narrative } : {}) },
+        { key: newIdempotencyKey(), signal: abort.signal },
+      );
     },
     onSuccess: (r) => {
       qc.setQueryData(rk.report(s.key, r.id), r);
@@ -177,6 +248,7 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
   });
 
   const reset = () => {
+    setStep("choices");
     setReportId(null);
     setDrawing(null);
     start.reset();
@@ -184,6 +256,17 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
   };
 
   const working = start.isPending || r?.state === "running";
+  // A text over its limit (the plan step marks it) stops the export: the server would refuse it.
+  const wordProblems = words.problems?.count ?? 0;
+  const canExport = Boolean(chosen) && wordProblems === 0;
+  const exportNow = () => {
+    if (chosen && canExport) start.mutate({ template: chosen, narrative: words.toSend });
+  };
+  const openPlan = () => {
+    words.openPlan();
+    setStep("words");
+  };
+  const choosing = !working && r?.state !== "ready" && r?.state !== "failed" && r?.state !== "expired";
   const picturesLeft = drawing && drawing.done < drawing.total ? drawing : null;
 
   let body: React.ReactNode;
@@ -262,6 +345,28 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
         Close
       </Button>
     );
+  } else if (step === "words" && words.current) {
+    body = (
+      <div className="grid gap-4">
+        <NarrativeStep words={words} onLeave={() => onOpenChange(false)} />
+        {wordProblems > 0 ? (
+          <p role="status" className="text-sm text-destructive">
+            {wordProblems === 1 ? "1 text above needs a correction." : `${wordProblems} texts above need a correction.`} Correct {wordProblems === 1 ? "it" : "them"}, then export the report.
+          </p>
+        ) : null}
+        {start.isError && !isAbort(start.error) ? <ErrorNotice error={start.error} title="The export did not start" /> : null}
+      </div>
+    );
+    footer = (
+      <>
+        <Button variant="ghost" onClick={() => setStep("choices")}>
+          Back to the choices
+        </Button>
+        <Button disabled={!canExport} onClick={exportNow}>
+          <FileDown /> Export report
+        </Button>
+      </>
+    );
   } else {
     body = (
       <div className="grid gap-5">
@@ -298,6 +403,12 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
             </Link>
           </p>
         </fieldset>
+        <WordsOfTheReport words={words} onOpenPlan={openPlan} />
+        {wordProblems > 0 ? (
+          <p role="status" className="text-sm text-destructive">
+            Some of the words of the report need a correction. Select "Read and change the words" and correct them. Then export the report.
+          </p>
+        ) : null}
         {start.isError && !isAbort(start.error) ? <ErrorNotice error={start.error} title="The export did not start" /> : null}
       </div>
     );
@@ -306,7 +417,7 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
         <Button variant="ghost" onClick={() => onOpenChange(false)}>
           Cancel
         </Button>
-        <Button disabled={!chosen} onClick={() => chosen && start.mutate(chosen)}>
+        <Button disabled={!canExport} onClick={exportNow}>
           <FileDown /> Export report
         </Button>
       </>
@@ -315,9 +426,13 @@ export function ExportReportDialog({ modelId, version, open, onOpenChange, pollM
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="export-report-dialog">
+      <DialogContent data-testid="export-report-dialog" wide={choosing && step === "words" && Boolean(words.current)}>
         <DialogTitle>Export report</DialogTitle>
-        <DialogDescription>Make a file with the results of this model version: the key numbers, the checks and the charts.</DialogDescription>
+        <DialogDescription>
+          {choosing && step === "words" && words.current
+            ? "Read the words of the report and change what you want. Then export the report."
+            : "Make a file with the results of this model version: the key numbers, the checks and the charts."}
+        </DialogDescription>
         {body}
         <DialogFooter>{footer}</DialogFooter>
       </DialogContent>

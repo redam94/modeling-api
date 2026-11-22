@@ -11,7 +11,11 @@ independent, purpose-bound keys:
   (:func:`mapi_spec.audit.client_fingerprint`);
 * the **webhook sealing key**: webhook signing secrets are stored AES-GCM sealed
   (:mod:`mapi_server.services.webhooks.crypto`), so a database dump alone cannot forge
-  deliveries; rotating the server secret makes every webhook secret unusable (rotate them).
+  deliveries; rotating the server secret makes every webhook secret unusable (rotate them);
+* the **assistant key sealing key** (v0.24): each person's own model API key is stored
+  AES-GCM sealed with ``"<tenant>:<user>"`` as associated data
+  (:mod:`mapi_server.services.assistant.keys`, the only reader). Rotating the server secret
+  makes every stored key unusable: each person enters their key again.
 
 Every process that authenticates tokens (API instances) must share the secret.
 """
@@ -45,6 +49,7 @@ class ServerSecrets:
     token_pepper: bytes
     audit_key: bytes
     webhook_key: bytes
+    assistant_key: bytes
 
     @classmethod
     def from_root(cls, root: bytes) -> ServerSecrets:
@@ -54,6 +59,7 @@ class ServerSecrets:
             token_pepper=_derive(root, "token-pepper"),
             audit_key=_derive(root, "audit"),
             webhook_key=_derive(root, "webhook-secrets"),
+            assistant_key=_derive(root, "assistant-keys"),
         )
 
     @classmethod

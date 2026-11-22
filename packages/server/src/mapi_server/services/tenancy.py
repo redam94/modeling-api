@@ -5,7 +5,9 @@
 * :func:`seed_dev_accounts` invites the development IdP's accounts (``dev`` profile);
 * :func:`invite_admins` invites ``MAPI_DEFAULT_TENANT_ADMINS`` as tenant admins;
 * :func:`add_member` / :func:`change_role` / :func:`remove_member` implement the membership
-  endpoints, including "the last admin cannot be removed or demoted".
+  endpoints, including "the last admin cannot be removed or demoted". v0.24: a person's own
+  model API key goes with their last role of viewer or above in the tenant
+  (:func:`mapi_server.services.assistant.keys.drop_departed`).
 """
 
 from __future__ import annotations
@@ -247,10 +249,12 @@ async def change_role(
     principal_id: str,
     role: ProjectRole | None,
     capabilities: list[Capability] | None = None,
-) -> tuple[m.Membership, list[str]]:
+) -> tuple[m.Membership, list[str], str | None]:
     """Change a member's role and/or (M3.5) capabilities (``reviewer``). A tenant-wide grant
     cannot become ``client`` (``INVALID_ROLE_SCOPE``, v0.16). A client who gets another role
-    loses their dashboard grants: returns the membership and those dashboard ids."""
+    loses their dashboard grants: returns the membership and those dashboard ids. v0.24: a
+    member who becomes a client and has no other role of viewer or above in the tenant
+    loses their stored model API key: the third value is the status it had (else ``None``)."""
     if role is not None:
         check_role_scope(role, project_id)
     row = await _find(session, tenant_id, project_id, principal_id)
@@ -260,7 +264,7 @@ async def change_role(
         row.capabilities = sorted({c.value for c in capabilities})
     if role is None:
         await session.flush()
-        return row, []
+        return row, [], None
     if (
         row.role == ProjectRole.ADMIN.value
         and role is not ProjectRole.ADMIN
@@ -273,7 +277,16 @@ async def change_role(
     dropped: list[str] = []
     if was_client and role is not ProjectRole.CLIENT and project_id is not None:
         dropped = await drop_dashboard_grants(session, tenant_id, project_id, principal_id)
-    return row, dropped
+    return row, dropped, await _drop_departed_key(session, tenant_id, principal_id)
+
+
+async def _drop_departed_key(session: AsyncSession, tenant_id: str, user_id: str) -> str | None:
+    """Delete the person's model API key in the tenant when no role of viewer or above is
+    left to them there (v0.24). Returns the status the key had, ``None`` when none went."""
+    from mapi_server.services.assistant.keys import drop_departed
+
+    gone = await drop_departed(session, tenant_id, user_id)
+    return gone[0][1] if gone else None
 
 
 async def drop_dashboard_grants(
@@ -298,9 +311,11 @@ async def drop_dashboard_grants(
 
 async def remove_member(
     session: AsyncSession, *, tenant_id: str, project_id: str | None, principal_id: str
-) -> tuple[m.Membership, list[str]]:
+) -> tuple[m.Membership, list[str], str | None]:
     """Remove a membership; a project membership's dashboard grants go with it (returns the
-    membership and those dashboard ids)."""
+    membership and those dashboard ids). v0.24: when it was the person's last role of viewer
+    or above in the tenant, their stored model API key goes too: the third value is the
+    status it had (else ``None``)."""
     row = await _find(session, tenant_id, project_id, principal_id)
     if row is None:
         raise NotFoundError("member", principal_id)
@@ -314,4 +329,4 @@ async def remove_member(
     dropped: list[str] = []
     if project_id is not None:
         dropped = await drop_dashboard_grants(session, tenant_id, project_id, principal_id)
-    return row, dropped
+    return row, dropped, await _drop_departed_key(session, tenant_id, principal_id)

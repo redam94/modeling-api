@@ -1469,7 +1469,11 @@
             "CHAT_UNAVAILABLE",
             "CHAT_BUDGET_EXHAUSTED",
             "CHAT_HISTORY_INVALID",
-            "READ_TOKEN_LIMIT"
+            "READ_TOKEN_LIMIT",
+            "ASSISTANT_NO_KEY",
+            "ASSISTANT_KEY_INVALID",
+            "ASSISTANT_UNAVAILABLE",
+            "ASSISTANT_BUDGET_EXHAUSTED"
           ],
           "title": "ErrorCode",
           "type": "string"
@@ -5871,7 +5875,11 @@
             "CHAT_UNAVAILABLE",
             "CHAT_BUDGET_EXHAUSTED",
             "CHAT_HISTORY_INVALID",
-            "READ_TOKEN_LIMIT"
+            "READ_TOKEN_LIMIT",
+            "ASSISTANT_NO_KEY",
+            "ASSISTANT_KEY_INVALID",
+            "ASSISTANT_UNAVAILABLE",
+            "ASSISTANT_BUDGET_EXHAUSTED"
           ],
           "title": "ErrorCode",
           "type": "string"
@@ -9667,7 +9675,11 @@
             "CHAT_UNAVAILABLE",
             "CHAT_BUDGET_EXHAUSTED",
             "CHAT_HISTORY_INVALID",
-            "READ_TOKEN_LIMIT"
+            "READ_TOKEN_LIMIT",
+            "ASSISTANT_NO_KEY",
+            "ASSISTANT_KEY_INVALID",
+            "ASSISTANT_UNAVAILABLE",
+            "ASSISTANT_BUDGET_EXHAUSTED"
           ],
           "title": "ErrorCode",
           "type": "string"
