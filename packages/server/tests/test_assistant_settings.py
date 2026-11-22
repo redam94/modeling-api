@@ -37,8 +37,8 @@ def test_defaults() -> None:
     assert s.assistant_model == "gemini-4-neon"
     assert s.chat_model == Settings.model_fields["chat_model"].default == "gemini-3.1-flash-lite"
     assert s.assistant_thinking_level == "medium"
-    assert s.assistant_request_timeout_s == spec.ASSISTANT_REQUEST_TIMEOUT_S == 30.0
-    assert s.assistant_turn_deadline_s == spec.ASSISTANT_TURN_DEADLINE_S == 90.0
+    assert s.assistant_request_timeout_s == spec.ASSISTANT_REQUEST_TIMEOUT_S == 60.0
+    assert s.assistant_turn_deadline_s == spec.ASSISTANT_TURN_DEADLINE_S == 150.0
     assert s.assistant_max_output_tokens == spec.ASSISTANT_MAX_OUTPUT_TOKENS == 4096
     assert s.assistant_max_tool_calls == spec.ASSISTANT_MAX_TOOL_CALLS == 12
     assert s.assistant_tokens_per_day == spec.ASSISTANT_DEFAULT_TOKENS_PER_DAY == 200_000

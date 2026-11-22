@@ -84,6 +84,9 @@ HOST: Final = "generativelanguage.googleapis.com"
 ENDPOINT: Final = f"https://{HOST}"
 """The only host a key is ever sent to. There is no option to change it."""
 DEFAULT_MODEL: Final = "gemini-4-neon"
+DEFAULT_TIMEOUT_S: Final = 60.0
+"""Seconds to wait for one call: the server's default limit of one model call
+(``mapi_spec.assistant.ASSISTANT_REQUEST_TIMEOUT_S``; a test keeps the two equal)."""
 """The assistant's pinned model (paid tier only; it has no free tier)."""
 MODEL_ID_RE: Final = r"^[a-z0-9][a-z0-9.\-]{1,62}$"
 BAD_KEY: Final = "this-key-is-wrong-on-purpose-0000000000"
@@ -872,7 +875,7 @@ async def run_checks(
     key: str,
     *,
     model: str = DEFAULT_MODEL,
-    timeout_s: float = 30.0,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
     transport: httpx.AsyncBaseTransport | None = None,
     emit: Callable[[str], None] = print,
 ) -> list[StepResult]:
@@ -1009,7 +1012,10 @@ def _parser() -> argparse.ArgumentParser:
         "--model", default=DEFAULT_MODEL, help=f"the Gemini model id (default: {DEFAULT_MODEL})"
     )
     parser.add_argument(
-        "--timeout", type=float, default=30.0, help="seconds to wait for each call (default: 30)"
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_S,
+        help="seconds to wait for each call (default: the server's limit of one model call)",
     )
     return parser
 

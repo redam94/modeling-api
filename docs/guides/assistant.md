@@ -91,7 +91,7 @@ your role. If your role does not permit the action, the app refuses it as usual.
 | Tokens for each person in a day | 200,000 | The assistant stops for the day. Each task shows its usual path |
 | Turns for each person in a minute | 10 | The app tells you when to try again |
 | Tool calls in one turn | 12 | The platform tells the model to give its answer. If it does not, the task shows its usual path |
-| Time for one turn | 90 seconds | The task shows its usual path |
+| Time for one turn | 150 seconds | The task shows its usual path. An answer usually takes 20 to 50 seconds |
 
 An operator can change these limits. See
 [Configuration](../operations/configuration.md).

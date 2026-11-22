@@ -186,8 +186,10 @@ def test_the_data_levels_are_ordered() -> None:
 
 def test_the_limits_are_the_design() -> None:
     assert ASSISTANT_MAX_TOOL_CALLS == 12
-    assert a.ASSISTANT_REQUEST_TIMEOUT_S == 30.0
-    assert a.ASSISTANT_TURN_DEADLINE_S == 90.0
+    # measured on gemini-4-neon (2026-11-21): one call of a task took 3 to 29 seconds, so a
+    # limit of 30 seconds ended two turns of four; a turn is two or three calls
+    assert a.ASSISTANT_REQUEST_TIMEOUT_S == 60.0
+    assert a.ASSISTANT_TURN_DEADLINE_S == 150.0
     assert a.ASSISTANT_MAX_OUTPUT_TOKENS == 4096
     assert a.ASSISTANT_REQUEST_TIMEOUT_S < a.ASSISTANT_TURN_DEADLINE_S
     assert a.ASSISTANT_MAX_USER_CHARS <= a.ASSISTANT_MAX_REPLY_CHARS

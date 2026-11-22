@@ -115,9 +115,11 @@ __all__ = [
 
 ASSISTANT_MAX_TOOL_CALLS: Final = 12
 """Most tool calls of one turn (read tools and proposals together)."""
-ASSISTANT_REQUEST_TIMEOUT_S: Final = 30.0
-"""Default time limit of one model call."""
-ASSISTANT_TURN_DEADLINE_S: Final = 90.0
+ASSISTANT_REQUEST_TIMEOUT_S: Final = 60.0
+"""Default time limit of one model call. Measured on ``gemini-4-neon`` with thinking level
+``medium`` (2026-11-21): one call of a task took 3 to 29 seconds, so a limit of 30 seconds
+ended about two turns of four with "did not answer in time"."""
+ASSISTANT_TURN_DEADLINE_S: Final = 150.0
 """Default time limit of one turn, all model and tool calls included."""
 ASSISTANT_MAX_OUTPUT_TOKENS: Final = 4096
 """Default answer tokens of one model call (a report plan needs more than the chat's 1024)."""

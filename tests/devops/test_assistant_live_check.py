@@ -619,3 +619,10 @@ def test_a_variable_that_is_not_set_stops_the_script_and_says_nothing_secret(
     assert check.main(["--key-env", KEY]) == 2
     out = capsys.readouterr()
     _no_key_in(out.err + out.out)
+
+
+def test_the_script_waits_as_long_as_the_server_does_for_one_call(check: ModuleType) -> None:
+    from mapi_spec.assistant import ASSISTANT_REQUEST_TIMEOUT_S
+
+    assert check.DEFAULT_TIMEOUT_S == ASSISTANT_REQUEST_TIMEOUT_S
+    assert check._parser().parse_args([]).timeout == ASSISTANT_REQUEST_TIMEOUT_S
