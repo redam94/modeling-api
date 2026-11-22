@@ -13,6 +13,13 @@ letters only). Lines are broken by the real widths of the letters, so the text b
 PDF page is exact. pypdf then puts each content page over its background page; a background
 that is used on many pages is stored once.
 
+The tiles of the key numbers and the cards of the summary and of the recommendations are
+drawn where :mod:`.layout` puts them, the same places as on a slide. Nothing is known of
+the colours of a template's background pages but the tone of the text that reads on them,
+so a surface is that text colour, almost see-through: a light tint on a light page and on
+a dark one. Only the signal of a tile has a fixed colour, and it always comes with a shape
+and a word.
+
 The same pages, template and options give the same bytes: no clock and no random id is
 written.
 """
@@ -27,7 +34,16 @@ from typing import Any, Final
 from mapi_spec.reports import PdfOptions
 
 from mapi_runner.reports import assets
-from mapi_runner.reports.content import Budget, Page, Para, ParaStyle, ReportPlan, paginate
+from mapi_runner.reports import layout as grid
+from mapi_runner.reports.content import (
+    Budget,
+    Card,
+    Page,
+    Para,
+    ParaStyle,
+    ReportPlan,
+    paginate,
+)
 from mapi_runner.reports.geometry import fit_inside
 
 __all__ = ["render_pdf"]
@@ -53,6 +69,17 @@ _UNDER_SHARE: Final = 0.45
 """The most of the body of a chart page that the texts under the picture take together."""
 _TABLE_SHARES: Final = {2: (0.60, 0.40), 3: (0.30, 0.20, 0.50)}
 """The share of the width each column of a table takes, by the number of columns."""
+_SURFACE_ALPHA: Final = {"dark": (0.05, 0.13, 0.12), "light": (0.09, 0.18, 0.2)}
+"""How much of the text colour the fill and the outline of a tile or card, and the circle
+of a card's number, have, by the tone of the text."""
+_SIGNAL_RGB: Final = {
+    "pass": (12 / 255, 163 / 255, 12 / 255),
+    "warn": (250 / 255, 178 / 255, 25 / 255),
+    "fail": (208 / 255, 59 / 255, 59 / 255),
+}
+"""The colours of a signal: fixed, the same on every template, never the only sign."""
+_CAP_MIDDLE: Final = 0.36
+"""From the baseline to the middle of a capital letter, in units of the type size."""
 _registered = False
 
 
@@ -97,6 +124,11 @@ def _split(text: str, font: str, size: float, width: float) -> list[str]:
                 current = word
         lines.append(current)
     return lines or [""]
+
+
+def _measure(text: str, size: float, bold: bool, width: float) -> list[str]:
+    """The lines of ``text`` at ``size`` points in ``width`` points, by its real widths."""
+    return _split(text, assets.FONT_BOLD if bold else assets.FONT_REGULAR, size, width)
 
 
 def _ellipsis(lines: list[str], limit: int) -> list[str]:
@@ -154,6 +186,16 @@ class _Sheet:
     def body_lines(self) -> int:
         return max(int((self.body_top - self.body_bottom) / (self.body * _LEADING)), 3)
 
+    @property
+    def area(self) -> grid.Area:
+        """The body of a content page, for its tiles and cards (from the top left)."""
+        return grid.Area(
+            self.left, self.height - self.body_top, self.inner_w, self.body_top - self.body_bottom
+        )
+
+    def card_pages(self, cards: Sequence[Card], notes: Sequence[Para]) -> list[list[Card]]:
+        return grid.card_pages(cards, notes, self.area, self.body, _measure)
+
     def wrap(self, text: str, style: ParaStyle) -> list[str]:
         font = assets.FONT_BOLD if style == "heading" else assets.FONT_REGULAR
         width = self.inner_w - (self.body * _INDENT if style == "item" else 0)
@@ -170,6 +212,8 @@ class _Sheet:
             cell_chars=(per_line // 2, per_line // 4, per_line),
             table_rows=self.table_rows,
             takeaway_chars=per_line * _TAKEAWAY_LINES,
+            tiles_per_page=grid.tiles_per_page(self.area, self.body),
+            card_pages=self.card_pages,
         )
 
     def takeaway_lines(self, text: str, strip: float) -> list[str]:
@@ -248,6 +292,10 @@ class _Drawer:
         self._lines(title, assets.FONT_BOLD, s.title, s.left, s.top - s.title, self.ink)
         if page.picture is not None:
             self._picture(page)
+        elif page.tiles:
+            self._shapes(grid.lay_tiles(page.tiles, s.area, s.body, _measure))
+        elif page.cards:
+            self._shapes(grid.lay_cards(page.cards, page.paras, s.area, s.body, _measure))
         elif page.table:
             self._table(page)
         else:
@@ -261,6 +309,68 @@ class _Drawer:
         shown = _ellipsis(_split(footer, assets.FONT_REGULAR, s.small, room), 1)[0]
         self.pdf.drawString(s.left, s.bottom, shown)
         self.pdf.drawRightString(s.left + s.inner_w, s.bottom, mark)
+
+    def _shapes(self, drawn: Sequence[grid.Block | grid.Text]) -> None:
+        """Tiles or cards, as :mod:`.layout` placed them (its ``y`` runs down the page)."""
+        for item in drawn:
+            if isinstance(item, grid.Block):
+                self._block(item)
+            else:
+                self._words(item)
+
+    def _block(self, block: grid.Block) -> None:
+        pdf = self.pdf
+        x, y = block.x, self.sheet.height - block.y - block.h  # the bottom left corner
+        pdf.saveState()
+        if block.kind == "surface":
+            fill, edge, _badge = _SURFACE_ALPHA[self.sheet.tone]
+            pdf.setFillColorRGB(*self.ink)
+            pdf.setStrokeColorRGB(*self.ink)
+            pdf.setFillAlpha(fill)
+            pdf.setStrokeAlpha(edge)
+            pdf.setLineWidth(0.6)
+            pdf.roundRect(x, y, block.w, block.h, block.radius, stroke=1, fill=1)
+        elif block.kind in ("badge", "pass"):
+            pdf.setFillColorRGB(*(self.ink if block.kind == "badge" else _SIGNAL_RGB["pass"]))
+            if block.kind == "badge":
+                pdf.setFillAlpha(_SURFACE_ALPHA[self.sheet.tone][2])
+            pdf.circle(x + block.w / 2, y + block.h / 2, min(block.w, block.h) / 2,
+                       stroke=0, fill=1)  # fmt: skip
+        else:
+            pdf.setFillColorRGB(*_SIGNAL_RGB[block.kind])
+            path = pdf.beginPath()
+            if block.kind == "warn":  # a triangle on its base
+                corners = [(x, y), (x + block.w, y), (x + block.w / 2, y + block.h)]
+            else:  # a diamond
+                corners = [(x + block.w / 2, y), (x + block.w, y + block.h / 2),
+                           (x + block.w / 2, y + block.h), (x, y + block.h / 2)]  # fmt: skip
+            path.moveTo(*corners[0])
+            for corner in corners[1:]:
+                path.lineTo(*corner)
+            path.close()
+            pdf.drawPath(path, stroke=0, fill=1)
+        pdf.restoreState()
+        if block.text:
+            pdf.setFont(assets.FONT_BOLD, block.size)
+            pdf.setFillColorRGB(*self.ink)
+            pdf.drawCentredString(
+                x + block.w / 2, y + block.h / 2 - block.size * _CAP_MIDDLE, block.text
+            )
+
+    def _words(self, text: grid.Text) -> None:
+        """The lines of ``text`` in its box: each line in the middle of its own height."""
+        top = self.sheet.height - text.y
+        spare = text.h - len(text.lines) * text.leading
+        if text.anchor == "bottom":
+            top -= spare
+        elif text.anchor == "middle":
+            top -= spare / 2
+        colour = self.quiet if text.tone == "quiet" else self.ink
+        self.pdf.setFont(assets.FONT_BOLD if text.bold else assets.FONT_REGULAR, text.size)
+        self.pdf.setFillColorRGB(*colour)
+        for i, line in enumerate(text.lines):
+            y = top - text.leading * (i + 0.5) - text.size * _CAP_MIDDLE
+            self.pdf.drawString(text.x, y, line)
 
     def _paras(self, paras: tuple[Para, ...]) -> None:
         s = self.sheet

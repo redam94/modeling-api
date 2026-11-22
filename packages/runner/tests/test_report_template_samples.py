@@ -48,10 +48,10 @@ def test_a_docs_sample_passes_both_stages_with_no_problem(name: str) -> None:
         ]
         wide = name == "sample.pptx"
         assert (doc.width_pt, doc.height_pt) == ((960.0, 540.0) if wide else (720.0, 540.0))
-        assert len(Presentation(io.BytesIO(checked.sample)).slides) == 10
+        assert len(Presentation(io.BytesIO(checked.sample)).slides) == 11
     else:
         assert doc.pages == 3 and (doc.width_pt, doc.height_pt) == (960.0, 540.0)
-        assert len(PdfReader(io.BytesIO(checked.sample)).pages) == 10
+        assert len(PdfReader(io.BytesIO(checked.sample)).pages) == 11
 
 
 def _content(data: bytes, fmt: str) -> object:

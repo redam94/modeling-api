@@ -44,5 +44,14 @@ def test_a_fraction_keeps_its_percent_format() -> None:
 
 
 def test_a_metric_no_check_knows_has_no_text_of_its_own() -> None:
-    got = _numbers({"rmse": 12.5})
-    assert got["rmse"] == {"name": "rmse", "value": 12.5}
+    # no "text": the runner formats the value. The name and the meaning are the glossary's.
+    got = _numbers({"rmse": 12.5, "my_own_metric": 3.0})
+    assert "text" not in got["rmse"]
+    assert (got["rmse"]["name"], got["rmse"]["value"], got["rmse"]["label"]) == (
+        "rmse",
+        12.5,
+        "RMSE",
+    )
+    assert got["rmse"]["description"].startswith("A typical size of the difference")
+    # a metric the glossary does not know: nothing is made up for it
+    assert got["my_own_metric"] == {"name": "my_own_metric", "value": 3.0}

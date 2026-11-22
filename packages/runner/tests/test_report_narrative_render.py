@@ -152,27 +152,28 @@ def _pages(data: bytes, fmt: str) -> tuple[list[str], list[int]]:
 # ------------------------------------------------------------------------------- the plan
 
 
-def test_a_narrative_adds_a_summary_after_the_cover_and_what_to_do_next() -> None:
+def test_a_narrative_adds_a_summary_after_the_headline_and_what_to_do_next() -> None:
     job = _job(narrative=_narrative())
     plan = build_plan(job, _results(job))
     assert [p.section for p in plan.pages] == [
-        "cover", "summary", "headline", "numbers", "checks",
+        "cover", "headline", "summary", "numbers",
         "chart", "chart", "chart", "chart", "chart",
-        "recommendations", "method", "caveats", "closing",
+        "recommendations", "appendix", "checks", "method", "caveats", "closing",
     ]  # fmt: skip
-    summary = plan.pages[1]
+    summary = plan.pages[2]
     assert (summary.role, summary.title) == ("content", "Summary")
-    assert [(p.text, p.style) for p in summary.paras] == [(text, "item") for text in SUMMARY]
+    assert [c.text for c in summary.cards] == SUMMARY and summary.paras == ()
     todo = next(p for p in plan.pages if p.section == "recommendations")
     assert todo.title == "What to do next"
-    assert [p.text for p in todo.paras] == RECOMMENDATIONS
+    assert [c.text for c in todo.cards] == RECOMMENDATIONS
 
 
-def test_a_job_without_a_narrative_has_the_pages_it_had_before() -> None:
+def test_a_job_without_a_narrative_has_no_page_of_a_narrative() -> None:
     job = _job()
     plan = build_plan(job, _results(job))
     assert [p.section for p in plan.pages] == [
-        "cover", "headline", "numbers", "checks", *["chart"] * 7, "method", "caveats", "closing",
+        "cover", "headline", "numbers", *["chart"] * 7,
+        "appendix", "checks", "method", "caveats", "closing",
     ]  # fmt: skip
     charts = [p for p in plan.pages if p.section == "chart"]
     assert [p.chart_id for p in charts] == [c.id for c in job.charts]
@@ -194,22 +195,26 @@ def test_only_a_narrative_of_a_model_says_that_a_model_wrote_it(source: str, sai
     assert NARRATIVE_AI_NOTICE == (
         "Written with an AI model. Check the numbers against the pages that follow."
     )
-    if said:  # on the summary page, after the points, as a quiet line
-        last = plan.pages[1].paras[-1]
+    if said:  # on the summary page, under the cards, as a quiet line
+        last = plan.pages[2].paras[-1]
         assert (last.text, last.style) == (NARRATIVE_AI_NOTICE, "muted")
     for fmt in ("pptx", "pdf"):
         data, _r = render_report(job.model_copy(update={"format": fmt}), _results(job))
         texts, _pictures = _pages(data, fmt)
         assert [NARRATIVE_AI_NOTICE in t for t in texts].count(True) == (1 if said else 0)
         if said:
-            assert NARRATIVE_AI_NOTICE in texts[1] and "Summary" in texts[1]
+            assert NARRATIVE_AI_NOTICE in texts[2] and "Summary" in texts[2]
 
 
 def test_a_model_narrative_with_no_summary_still_says_who_wrote_it() -> None:
     job = _job(narrative=_narrative(source="assistant", summary=[]))
     plan = build_plan(job, _results(job))
-    assert plan.pages[1].section == "summary"
-    assert [p.text for p in plan.pages[1].paras] == [NARRATIVE_AI_NOTICE]
+    assert plan.pages[2].section == "summary" and plan.pages[2].cards == ()
+    assert [p.text for p in plan.pages[2].paras] == [NARRATIVE_AI_NOTICE]
+    for fmt in ("pptx", "pdf"):  # a page with that line alone is still drawn
+        data, _r = render_report(job.model_copy(update={"format": fmt}), _results(job))
+        texts, _pictures = _pages(data, fmt)
+        assert texts[2].startswith("Summary") and NARRATIVE_AI_NOTICE in texts[2]
     quiet = _job(narrative=_narrative(summary=[]))  # the template's: no page with nothing on it
     assert "summary" not in [p.section for p in build_plan(quiet, _results(quiet)).pages]
 
@@ -346,22 +351,25 @@ def test_a_pptx_report_with_a_narrative_opens_again() -> None:
     data, result = render_report(job, _results(job))
     slides = list(Presentation(io.BytesIO(data)).slides)
     titles = [_title(s) for s in slides]
-    assert len(slides) == result.pages == 14
-    assert titles[:5] == ["Weekly sales model", "Summary", titles[2], "Key numbers", "Checks"]
-    assert titles[5:10] == [
+    assert len(slides) == result.pages == 15
+    assert titles[:4] == ["Weekly sales model", titles[1], "Summary", "Key numbers"]
+    assert titles[4:9] == [
         "Search has room to grow", "Missing chart 1", "TV adds the most sales",
         "Drawn chart 1", "Missing chart 0",
     ]  # fmt: skip
-    assert titles[10:] == ["What to do next", "Method notes", "Caveats", "End of report"]
+    assert titles[9:] == [
+        "What to do next", "Appendix", "Can you trust this?", "Method notes", "Caveats",
+        "End of report",
+    ]  # fmt: skip
     # the summary and the recommendations are on the content layout of the template
-    assert slides[1].slide_layout.name == slides[10].slide_layout.name == "MAPI Content"
+    assert slides[2].slide_layout.name == slides[9].slide_layout.name == "MAPI Content"
     for point in SUMMARY:
-        assert point in _slide_text(slides[1])
-    page = _slide_text(slides[7])
+        assert point in _slide_text(slides[2])
+    page = _slide_text(slides[6])
     assert "A cut of the TV budget costs more sales than any other cut." in page
     assert "Drawn chart 0" in page
     for text in RECOMMENDATIONS:
-        assert text in _slide_text(slides[10])
+        assert text in _slide_text(slides[9])
     # nothing is drawn outside the slide
     prs = Presentation(io.BytesIO(data))
     for slide in prs.slides:
@@ -374,14 +382,14 @@ def test_a_pdf_report_with_a_narrative_opens_again() -> None:
     job = _job("pdf", narrative=_narrative())
     data, result = render_report(job, _results(job))
     texts, pictures = _pages(data, "pdf")
-    assert len(texts) == result.pages == 14
-    assert texts[1].startswith("Summary") and all(point in texts[1] for point in SUMMARY)
-    assert texts[7].startswith("TV adds the most sales")
-    assert "A cut of the TV budget costs more sales than any other cut." in texts[7]
-    assert "Drawn chart 0" in texts[7] and pictures[7] == 2  # the background and the chart
-    assert texts[10].startswith("What to do next")
-    assert all(text in texts[10] for text in RECOMMENDATIONS)
-    assert "2 / 14" in texts[1]
+    assert len(texts) == result.pages == 15
+    assert texts[2].startswith("Summary") and all(point in texts[2] for point in SUMMARY)
+    assert texts[6].startswith("TV adds the most sales")
+    assert "A cut of the TV budget costs more sales than any other cut." in texts[6]
+    assert "Drawn chart 0" in texts[6] and pictures[6] == 2  # the background and the chart
+    assert texts[9].startswith("What to do next")
+    assert all(text in texts[9] for text in RECOMMENDATIONS)
+    assert "3 / 15" in texts[2]
 
 
 @pytest.mark.parametrize("fmt", ["pptx", "pdf"])
@@ -427,7 +435,7 @@ def test_the_text_of_a_narrative_is_drawn_as_plain_text(kind: str) -> None:
     kept = stored.summary[0]  # what the contract keeps of the text (no control characters)
     assert not any((ord(ch) < 0x20 and ch != "\n") or ch in "‮‬" for ch in kept)
     plan = build_plan(job, _results(job))
-    assert plan.pages[1].paras[0].text == kept
+    assert plan.pages[2].cards[0].text == kept
     for fmt in ("pptx", "pdf"):
         data, result = render_report(job.model_copy(update={"format": fmt}), _results(job))
         texts, pictures = _pages(data, fmt)
@@ -437,7 +445,7 @@ def test_the_text_of_a_narrative_is_drawn_as_plain_text(kind: str) -> None:
         slides = list(Presentation(io.BytesIO(data)).slides)
         # the words are in the file as they are: nothing was read as markup or as a field
         if kind != "long word":  # a long word continues on the next line or slide
-            assert " ".join(kept.split()) in " ".join(_slide_text(slides[1]).split())
+            assert " ".join(kept.split()) in " ".join(_slide_text(slides[2]).split())
         assert len(slides) == result.pages
         xml = "".join(s._element.xml for s in slides)
         assert "hlinkClick" not in xml  # no text became a link
@@ -568,24 +576,44 @@ def test_the_summary_page_uses_the_summary_layout_when_the_template_has_one() ->
     slides = list(Presentation(io.BytesIO(data)).slides)
     names = {_title(s).split(" (")[0]: s.slide_layout.name for s in slides}
     assert names["Summary"] == SUMMARY_LAYOUT_NAME
-    assert names["What to do next"] == names["Checks"] == "MAPI Content"
+    # (the large title type of this template cuts the title of a continuation page)
+    checks = {v for k, v in names.items() if k.startswith("Can you trust")}
+    assert {names["What to do next"]} == checks == {"MAPI Content"}
     # the room of the summary page is the room of its own layout: this one has two narrow
-    # columns, so the summary continues, and no word of it is lost
+    # columns, and the cards stand in one of them, each point whole
     summary = [s for s in slides if s.slide_layout.name == SUMMARY_LAYOUT_NAME]
-    assert [_title(s) for s in summary] == [
-        f"Summary ({i} of {len(summary)})" for i in range(1, len(summary) + 1)
-    ]
+    assert [_title(s) for s in summary] == ["Summary"]
+    column = next(p for p in summary[0].slide_layout.placeholders
+                  if "OBJECT" in str(p.placeholder_format.type))  # fmt: skip
+    cards = [s for s in summary[0].shapes if s.name in ("Card 1", "Card 2")]
+    assert len(cards) == 2
+    for card in cards:
+        assert card.left >= column.left - 1 and card.width <= column.width + 1
+        assert card.top + card.height <= column.top + column.height + 1
     words = " ".join(" ".join(_slide_text(s).split()) for s in summary)
-    assert all(word in words for point in SUMMARY for word in point.split())
+    assert all(point in words for point in SUMMARY)
+    # a summary that is longer than the column continues on the next slide, on that layout
+    long = _job(narrative=_narrative(summary=[f"{i}. " + "Many words here. " * 20
+                                              for i in range(5)]),
+                template=_stored("pptx", checked.normalized))  # fmt: skip
+    more, _r = render_report(long, _results(long), checked.normalized)
+    continued = [s for s in Presentation(io.BytesIO(more)).slides
+                 if s.slide_layout.name == SUMMARY_LAYOUT_NAME]  # fmt: skip
+    assert len(continued) > 1 and [_title(s) for s in continued] == [
+        f"Summary ({i} of {len(continued)})" for i in range(1, len(continued) + 1)
+    ]
+    shown = " ".join(_slide_text(s) for s in continued).split()
+    # no word is lost (a card that is taller than the column is cut at a line)
+    assert [shown.count(word) for word in ("Many", "words", "here.")] == [100, 100, 100]
     assert "Click to add" not in "".join(_slide_text(s) for s in slides)
     # the sample report of the check shows the summary on that layout too
     sample = list(Presentation(io.BytesIO(checked.sample)).slides)
-    assert sample[1].slide_layout.name == SUMMARY_LAYOUT_NAME
+    assert sample[2].slide_layout.name == SUMMARY_LAYOUT_NAME
 
 
 SAMPLE_SECTIONS = [
-    "cover", "summary", "headline", "numbers", "checks", "chart", "recommendations", "method",
-    "caveats", "closing",
+    "cover", "headline", "summary", "numbers", "chart", "recommendations", "appendix", "checks",
+    "method", "caveats", "closing",
 ]  # fmt: skip
 
 
@@ -598,6 +626,9 @@ def test_the_sample_report_shows_every_kind_of_page() -> None:
     assert chart.title == "The title of a chart page says what the chart shows"
     assert chart.caption == "A chart takes one page" and chart.takeaway
     assert not any(NARRATIVE_AI_NOTICE in para.text for p in plan.pages for para in p.paras)
+    # the tile of the number that a check names has that check's signal; the others none
+    tiles = next(p for p in plan.pages if p.section == "numbers").tiles
+    assert [(t.value, t.signal) for t in tiles] == [("14%", "warn"), ("91%", None), ("156", None)]
 
 
 @pytest.mark.parametrize("name", ["sample-4x3.pptx", "sample-backgrounds.pdf", "sample.pptx"])
@@ -609,12 +640,13 @@ def test_a_docs_sample_passes_both_stages_and_renders_with_a_narrative(name: str
     assert checked.normalized is not None and checked.sample is not None
     texts, pictures = _pages(checked.sample, fmt)
     assert len(texts) == len(SAMPLE_SECTIONS)
-    assert texts[1].startswith("Summary") and "What to do next" in texts[6]
+    assert texts[2].startswith("Summary") and "What to do next" in texts[5]
+    assert texts[6].startswith("Appendix") and texts[7].startswith("Can you trust this?")
     job = _job(fmt, narrative=_narrative(), template=_stored(fmt, checked.normalized))
     data, result = render_report(job, _results(job), checked.normalized)
     texts, pictures = _pages(data, fmt)
     assert (result.drawn, result.omitted, result.left_out) == (3, 2, 2)
-    assert all(point in texts[1] for point in SUMMARY) and sum(pictures) == 3
+    assert all(point in texts[2] for point in SUMMARY) and sum(pictures) == 3
 
 
 @pytest.mark.parametrize("name", ["light", "midnight"])
@@ -630,8 +662,8 @@ def test_a_builtin_template_passes_both_stages_and_renders_with_a_narrative(
                template={"kind": "builtin", "name": name})  # fmt: skip
     data, result = render_report(job, _results(job))
     texts, _pictures = _pages(data, fmt)
-    assert result.pages == len(texts) == 14
-    assert NARRATIVE_AI_NOTICE in texts[1]
+    assert result.pages == len(texts) == 15
+    assert NARRATIVE_AI_NOTICE in texts[2]
 
 
 # ------------------------------------------------------------------ no model, no network

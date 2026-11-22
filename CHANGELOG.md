@@ -41,6 +41,13 @@ without one. Every report now has a summary, a finding for each chart and recomm
   **What to do next** lists the actions that the checks recommend. The template writes
   these words from the results that the platform stores. With a key, the assistant can
   write them, and the report then says "Written with an AI model".
+- Reports: a new look, made of cards and metric tiles. The summary and **What to do next**
+  are numbered cards. **Key numbers** are tiles: a large value, its plain name and one line
+  of meaning from the glossary. A tile shows a signal (a shape, a word and a colour:
+  passed, warning or failed) only when a check of the model names that number. The checks
+  (**Can you trust this?**), the method notes and the caveats are an **Appendix** at the
+  end. The page after the cover says how the checks went and points to the appendix. The
+  look works with Light, Midnight and each template that you uploaded, with no change.
 - Reports: the export dialog shows the words of the report. You can change them, change
   the order of the charts and leave charts out. A chart that you leave out is in the
   caveats.
@@ -53,14 +60,19 @@ without one. Every report now has a summary, a finding for each chart and recomm
 - The assistant is on by default (`MAPI_ASSISTANT_PROVIDER=gemini`). It costs the platform
   nothing. Set `MAPI_ASSISTANT_PROVIDER=off` to turn it off.
 - Reports: a report that you export through the API without a narrative gets the narrative
-  of the template. The sample report of a template has 10 pages (it had 8).
-- `GET /v1/specs` gives the latest revision of each spec in `latest`. Before, the field was
-  always empty on a real server, and the Guided home did not list saved analyses.
+  of the template. The sample report of a template has 11 pages (it had 8).
+- `GET /v1/specs` gives the latest revision of each spec in `latest` when the text of the
+  spec has at most 32,768 characters. Before, the field was always empty on a real server,
+  and the Guided home did not list saved analyses. A larger spec lists with `latest: null`;
+  get it with `GET /v1/specs/{spec_id}`.
 - The Gemini client can leave out the sampling value and send the thinking levels `medium`,
   `high` and `xhigh`, which Gemini 4 models need. The requests of the dashboard chat are
   not changed.
 
 #### Fixed
+- Charts: the caption of **Predicted vs actual** said "The model explains -400% of the
+  variation" for a negative R². It now says "A plain average predicts better than the model
+  (R² = -4.00)".
 - Mock API: the dashboard chat's tokens and kept conversations were made on a fixed date
   and expired after 30 days, so 7 unit tests and 4 browser tests failed on each branch
   since 2026-11-19.
@@ -71,9 +83,14 @@ without one. Every report now has a summary, a finding for each chart and recomm
   used again.
 - Apply migration `0026_assistant`.
 - Add the 11 new `MAPI_ASSISTANT_*` settings to your environment file if you keep one. The
-  defaults are in the configuration reference.
+  defaults are in the configuration reference. One model call can take 60 seconds and one
+  turn 150 seconds (`MAPI_ASSISTANT_REQUEST_TIMEOUT_S`, `MAPI_ASSISTANT_TURN_DEADLINE_S`):
+  a call to `gemini-4-neon` took 3 to 29 seconds when we measured it. Set the request time
+  limit of your proxy above 150 seconds.
 
 #### Known limits
+- Reports: nobody opened a report with the new look in PowerPoint or Keynote. The pictures
+  that we checked were made from the PDF files and from Quick Look.
 - The assistant does not write a spec for a model with no Guided template, and it does not
   build a workflow from a goal.
 - A free-tier Gemini key does not work with `gemini-4-neon`.

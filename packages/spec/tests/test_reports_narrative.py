@@ -206,7 +206,7 @@ def test_an_export_request_carries_the_narrative_the_person_read() -> None:
 
 
 def test_the_renderer_version_changed_with_the_narrative() -> None:
-    assert REPORT_RENDERER_VERSION == "0.24.0"
+    assert REPORT_RENDERER_VERSION == "0.24.1"  # .1: the look of cards and tiles
 
 
 def test_a_job_without_a_narrative_hashes_as_before_but_for_the_version() -> None:

@@ -131,9 +131,9 @@ def test_the_default_sections_are_in_the_order_of_the_design() -> None:
     job = _job()
     plan = build_plan(job, _results(job))
     assert [p.section for p in plan.pages] == [
-        "cover", "headline", "numbers", "checks",
+        "cover", "headline", "numbers",
         "chart", "chart", "chart", "chart", "chart",
-        "method", "caveats", "closing",
+        "appendix", "checks", "method", "caveats", "closing",
     ]  # fmt: skip
     assert [p.role for p in plan.pages][:2] == ["cover", "section"]
     assert plan.pages[-1].role == "closing"
@@ -150,7 +150,9 @@ def test_the_default_sections_are_in_the_order_of_the_design() -> None:
 def test_sections_with_nothing_to_say_are_left_out_but_caveats_never() -> None:
     job = _job(drawn=0, notes=0, content={"scorecard": None, "metrics": []})
     plan = build_plan(job, [])
-    assert [p.section for p in plan.pages] == ["cover", "headline", "method", "caveats", "closing"]
+    assert [p.section for p in plan.pages] == [
+        "cover", "headline", "appendix", "method", "caveats", "closing",
+    ]  # fmt: skip
     assert plan.pages[-2].paras == (Para("All charts of this report are in this file."),)
     assert plan.pages[1].title == "These are the results of sales-mmm v3."
 
@@ -322,11 +324,13 @@ def test_a_pptx_report_opens_again_with_its_slides_and_titles() -> None:
     assert result.size_bytes == len(data)
     assert result.sha256 == "sha256:" + hashlib.sha256(data).hexdigest()
     prs = Presentation(io.BytesIO(data))
-    assert len(prs.slides) == result.pages == 12
+    assert len(prs.slides) == result.pages == 13
     titles = [_title(s) for s in prs.slides]
     assert titles[0] == "Weekly sales model"
-    assert titles[2:4] == ["Key numbers", "Checks"]
-    assert titles[-3:] == ["Method notes", "Caveats", "End of report"]
+    assert titles[2] == "Key numbers"
+    assert titles[-5:] == [
+        "Appendix", "Can you trust this?", "Method notes", "Caveats", "End of report",
+    ]  # fmt: skip
     assert [s.slide_layout.name for s in prs.slides][:3] == ["MAPI Cover", "MAPI Section",
                                                              "MAPI Content"]  # fmt: skip
     assert prs.slides[-1].slide_layout.name == "MAPI Closing"
@@ -443,11 +447,12 @@ def test_long_checks_continue_on_more_slides() -> None:
     job = _job(drawn=0, notes=0, content={"scorecard": {"overall": "warn", "items": items}})
     data, result = render_report(job, [])
     titles = [_title(s) for s in Presentation(io.BytesIO(data)).slides]
-    checks = [t for t in titles if t.startswith("Checks")]
-    assert len(checks) > 3 and checks[0] == f"Checks (1 of {len(checks)})"
+    checks = [t for t in titles if t.startswith("Can you trust this?")]
+    assert len(checks) > 3 and checks[0] == f"Can you trust this? (1 of {len(checks)})"
+    assert titles.index("Appendix") + 1 == titles.index(checks[0])  # all after the divider
     text = "\n".join(_slide_text(s) for s in Presentation(io.BytesIO(data)).slides)
     for i in range(40):
-        assert text.count(f"Warning: Check {i}.") == 2  # on Checks and on Caveats
+        assert text.count(f"Warning: Check {i}.") == 2  # with the checks and on Caveats
     assert result.pages == len(titles)
 
 
@@ -463,9 +468,9 @@ def test_a_template_with_no_fitting_layout_still_makes_a_report() -> None:
     job = _job(template=_stored("pptx", checked.normalized))
     data, result = render_report(job, _results(job), checked.normalized)
     slides = list(Presentation(io.BytesIO(data)).slides)
-    assert len(slides) == result.pages == 12 and result.drawn == 2
+    assert len(slides) == result.pages == 13 and result.drawn == 2
     assert "Weekly sales model" in _slide_text(slides[0])
-    assert "• Passed: Chains agree." in _slide_text(slides[3])
+    assert "• Passed: Chains agree." in _slide_text(slides[9])
     assert {s.slide_layout.name for s in slides} == {"Blank"}
 
 
@@ -498,15 +503,16 @@ def test_a_pdf_report_opens_again_with_its_pages_and_titles() -> None:
     job = _job("pdf")
     data, result = render_report(job, _results(job))
     reader = PdfReader(io.BytesIO(data))
-    assert len(reader.pages) == result.pages == 12
+    assert len(reader.pages) == result.pages == 13
     assert [float(v) for v in reader.pages[0].mediabox] == [0, 0, 960, 540]  # the template's
     texts = [p.extract_text() for p in reader.pages]
     assert "Weekly sales model" in texts[0] and "sales-mmm v3" in texts[0]
     assert texts[2].startswith("Key numbers") and "14%" in texts[2]
-    assert "Passed: Chains agree. All runs gave one answer." in texts[3]
+    assert texts[8].startswith("Appendix") and texts[9].startswith("Can you trust this?")
+    assert "Passed: Chains agree. All runs gave one answer." in texts[9]
     assert "Model: sales-mmm v3" in texts[-3] and "Type of model: Marketing mix" in texts[-3]
     assert texts[-1].startswith("End of report")
-    assert "3 / 12" in texts[2] and "Weekly sales model" in texts[2]  # the footer
+    assert "3 / 13" in texts[2] and "Weekly sales model" in texts[2]  # the footer
     assert reader.metadata is not None and reader.metadata.title == "Weekly sales model"
     # each page lies over its background: the cover, the content and the closing picture
     assert [len(p.images) for p in reader.pages][:2] == [1, 1]
