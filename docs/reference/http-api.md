@@ -244,7 +244,7 @@ Data goes into the platform in three steps:
 |---|---|---|---|---|---|
 | `POST /v1/specs:validate` | Synchronous static validation. It returns all issues at one time with JSON pointers. It also returns the schema at each pipeline stage. | `ValidateRequest` | `ValidateResponse` | 200 | `SPEC_PARSE_ERROR`, `PAYLOAD_TOO_LARGE`, `SCHEMA_INVALID` |
 | `POST /v1/specs` | Create a spec and its revision 1 | `SpecCreate` | `SpecDoc` | 201 | `SPEC_PARSE_ERROR`, `PAYLOAD_TOO_LARGE`, `SCHEMA_INVALID`, `CONFLICT` |
-| `GET /v1/specs` | List the specs | — | `Page[SpecDoc]` | 200 | — |
+| `GET /v1/specs` | List the specs. Each item has its latest revision in `latest` when the text of the spec has at most 32,768 characters (v0.24). A larger spec has `latest: null`; get it with `GET /v1/specs/{spec_id}` | — | `Page[SpecDoc]` | 200 | — |
 | `GET /v1/specs/{spec_id}` | Get a spec with its latest revision | — | `SpecDoc` | 200 | `NOT_FOUND` |
 | `POST /v1/specs/{spec_id}/revisions` | Add an immutable revision | `SpecRevisionCreate` | `SpecRevision` | 201 | `NOT_FOUND`, `SPEC_PARSE_ERROR`, `PAYLOAD_TOO_LARGE`, `SCHEMA_INVALID`, `CONFLICT` (the `parent_revision` is not the latest) |
 | `GET /v1/specs/{spec_id}/revisions` | List the revisions | — | `Page[SpecRevision]` | 200 | `NOT_FOUND` |
@@ -848,6 +848,7 @@ check.
 | Endpoint | Purpose | Request | Response | Success | Errors |
 |---|---|---|---|---|---|
 | `POST /v1/models/{model_id}/versions/{version}/explore` | Calculate Model Explorer sections (an explore run) | `ModelExploreRequest` | `Exploration` | 202 | `SCHEMA_INVALID`, `NOT_FOUND`, `EXPLORE_INVALID`, `CAPABILITY_UNSUPPORTED`, `QUOTA_EXCEEDED` |
+| `GET /v1/models/{model_id}/versions/{version}/explorations` | The finished explore runs of a model version, newest first, with their indexes | — | `Page[Exploration]` | 200 | `NOT_FOUND` |
 | `POST /v1/models:compare` | Compare two or more model versions side by side (an explore run: metrics, ranking, Diebold-Mariano tests) | `ModelCompareRequest` | `Exploration` | 202 | `SCHEMA_INVALID`, `NOT_FOUND`, `EXPLORE_INVALID`, `QUOTA_EXCEEDED` |
 | `POST /v1/models/{model_id}/versions/{version}:optimize` | Optimise a budget across channels (Prefer: wait=N -> 200 if done, else 202) | `OptimizeRequest` | `Optimization` | 200 | `SCHEMA_INVALID`, `NOT_FOUND`, `OPTIMIZE_INFEASIBLE`, `CAPABILITY_UNSUPPORTED`, `QUOTA_EXCEEDED` |
 | `GET /v1/optimizations/{run_id}` | An optimize run. When it is done, also its plan | — | `Optimization` | 200 | `NOT_FOUND` |
@@ -1527,6 +1528,191 @@ curl -s "$MAPI/v1/dashboards:presets?model_id=$MODEL&version=3" \
   -H "Authorization: Bearer $MAPI_TOKEN" -H "X-Mapi-Project: growth"
 ```
 
+## Report templates and report export <span class="mapi-badge">v0.23</span> { #v023 }
+
+v0.23 adds the export of the results of a model version as a report: a PowerPoint file
+(`.pptx`) or a PDF file. A report uses a built-in template (`light`, `midnight`) or a
+template that a project member uploaded. [Make a report template](../guides/report-templates.md)
+tells how to make a template and what the check refuses.
+[Export a report](../guides/model-explorer.md#export-a-report) tells what a report holds.
+
+The contracts are in `mapi_spec.reports`. `mapi_spec.api.V023_ENDPOINTS` lists the routes
+below.
+
+### Endpoints { #v023-endpoints }
+
+The routes need the `X-Mapi-Project` header. These access rules apply:
+
+| Routes | Access | Lowest project role |
+|---|---|---|
+| List the templates, read one template, get the sample report | `library` `read` | viewer |
+| Get an upload ticket, start the check | `library` `create` | editor |
+| Delete a template | `library` `delete` | editor |
+| Export a report, read an export, download the file | `model` `read` | viewer |
+
+`CLIENT_OPERATIONS` has none of these routes. A client user, a share link and a dashboard
+read token cannot use them.
+
+| Endpoint | Purpose | Request | Response | Success | Errors |
+|---|---|---|---|---|---|
+| `POST /v1/report-templates/uploads` | Get a signed PUT for one template file (.pptx or .pdf, at most 20 MiB; at most 20 templates in a project) | `ReportTemplateUploadRequest` | `ReportTemplateUploadTicket` | 201 | `SCHEMA_INVALID`, `PAYLOAD_TOO_LARGE`, `QUOTA_EXCEEDED` |
+| `POST /v1/report-templates` | The file is uploaded: start its check in the sandbox (202, state checking) | `ReportTemplateCreate` | `ReportTemplate` | 202 | `SCHEMA_INVALID`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `QUOTA_EXCEEDED` |
+| `GET /v1/report-templates` | The built-in templates and the templates of the project, newest first | — | list of `ReportTemplate` | 200 | — |
+| `GET /v1/report-templates/{template_id}` | One template with the result of its check (the problems of a refused file, in plain words) | — | `ReportTemplate` | 200 | `NOT_FOUND` |
+| `DELETE /v1/report-templates/{template_id}` | Delete an uploaded template and its files (reports made with it stay) | — | — | 204 | `NOT_FOUND`, `CONFLICT` |
+| `GET /v1/report-templates/{template_id}/preview` | The sample report made with a ready template, as a file (the layouts found are in the template's inspection) | — | the file (`.pptx` or `.pdf`) | 200 | `NOT_FOUND`, `CONFLICT` |
+| `POST /v1/models/{model_id}/versions/{version}/reports` | Export the report of a model version as a PowerPoint or PDF file (Prefer: wait=N -> 200 if ready, else 202; an identical request returns the stored export) | `ReportExportRequest` | `ReportExport` | 200 | `SCHEMA_INVALID`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `QUOTA_EXCEEDED` |
+| `GET /v1/reports/{report_id}` | An export and, once it is ready, what is in the file | — | `ReportExport` | 200 | `NOT_FOUND` |
+| `GET /v1/reports/{report_id}/download` | The exported file (until it expires, 30 days after the export) | — | the file (`.pptx` or `.pdf`) | 200 | `NOT_FOUND`, `CONFLICT` |
+
+These rules apply to the routes:
+
+- **Upload.** `create_report_template_upload` answers with a signed `PUT` address
+  (`upload.url`). Send the file to that address with each header of `upload.headers`. The
+  file does not go through the API. Then `create_report_template` starts the check.
+- **Check.** The `template_check` run opens the file in the sandbox. Read the template
+  until `state` is `ready`, `refused` or `failed`. A refused template has its problems in
+  `inspection.problems`. Each problem has a `code` and a plain `message`.
+- **Template ids.** A built-in template has its name as its id (`light`, `midnight`). An
+  uploaded template has an `rtp_...` id. A built-in template has no sample report, and you
+  cannot delete it (`409 CONFLICT`).
+- **Export.** `create_model_report` accepts `Idempotency-Key` and `Prefer: wait=N` (a
+  maximum of 60). It answers `200` when the export is ready or failed, and `202` while the
+  export runs. Then poll `GET /v1/reports/{report_id}` until `state` is not `running`.
+- **Pictures.** `images` holds PNG pictures of interactive (Plotly) charts, one picture for
+  each chart. The platform draws the other charts. A report holds the first 24 charts of
+  the model version: the charts for business readers first, then the charts by id. The API
+  refuses a request with `422 SCHEMA_INVALID`, and the message names the chart, when a
+  picture is for one of these:
+    - an id that is not a chart of the model version
+    - a chart that the platform draws (a Vega-Lite chart)
+    - a chart that is not in the first 24 charts
+- **Reuse.** An identical request of the project returns the stored export (`reused` is
+  `true`) and starts no run.
+- **Files.** `preview_report_template` and `download_report` answer with the bytes of the
+  file and a `Content-Disposition` header. They do not answer with a link to storage.
+- **Limits.** A template file has a maximum of 20 MiB (`413 PAYLOAD_TOO_LARGE`). A project
+  has a maximum of 20 templates, and a user can start 30 exports in 24 hours
+  (`429 QUOTA_EXCEEDED`). The platform keeps an exported file for 30 days. After that time,
+  `download_report` answers `409 CONFLICT`.
+
+### The DTOs { #v023-dtos }
+
+All of these are in `mapi_spec.reports`.
+
+- `ReportTemplateUploadRequest` (`name`, `format`: `pptx` or `pdf`, `size_bytes`, `pdf`:
+  `PdfOptions` with `margins` in percent and `text_tone`) and `ReportTemplateUploadTicket`
+  (`template_id`, `upload`, `expires_at`).
+- `ReportTemplateCreate` (`template_id`).
+- `ReportTemplate` (`id`, `name`, `builtin`, `formats`, `state`: `uploading`, `checking`,
+  `ready`, `refused` or `failed`, `pdf`, `size_bytes`, `check_run_id`, `inspection`,
+  `has_sample`, `created_by`, `created_at`).
+- `TemplateInspection` (`ok`, `layouts`: `TemplateLayout` with `role`, `layout`, `found_by`
+  and `placeholders`; `warnings`: `TemplateWarning`; `problems`: `TemplateProblem` with
+  `code`, `message`, `path` and `detail`).
+- `ReportExportRequest` (`format`, `template`: `{"kind": "builtin", "name": ...}` or
+  `{"kind": "uploaded", "template_id": ...}`, `images`: `ReportChartImage` with `plot_id`
+  and `png_base64`).
+- `ReportExport` (`id`, `state`: `running`, `ready`, `failed` or `expired`, `format`,
+  `template`, `model_id`, `model_name`, `version`, `run_id`, `reused`, `filename`, `pages`,
+  `size_bytes`, `charts`: `ReportChartOutcome` with `drawn`, `reason` and `message`;
+  `charts_left_out`, `problem`, `created_at`, `expires_at`).
+
+```bash
+curl -s -X POST "$MAPI/v1/models/$MODEL/versions/3/reports" \
+  -H "Authorization: Bearer $MAPI_TOKEN" -H "X-Mapi-Project: growth" \
+  -H "Content-Type: application/json" -H "Prefer: wait=30" \
+  -d '{"format": "pdf", "template": {"kind": "builtin", "name": "light"}}'
+```
+
+### The narrative of a report <span class="mapi-badge">v0.24</span> { #v024-report-narrative }
+
+v0.24 gives each report a narrative: a summary, a finding for each chart and
+recommendations. [The narrative of a report](../guides/model-explorer.md#report-narrative)
+tells what a reader sees. One route plans a narrative, and the export route carries it.
+
+| Endpoint | Purpose | Request | Response | Success | Errors |
+|---|---|---|---|---|---|
+| `POST /v1/models/{model_id}/versions/{version}/report-narrative` | Plan the narrative of the report of a model version. The answer is the narrative of the template when the assistant does not write it | `ReportNarrativeRequest` | `ReportNarrativePlan` | 200 | `SCHEMA_INVALID`, `NOT_FOUND`, `FORBIDDEN`, `RATE_LIMITED` |
+| `POST /v1/models/{model_id}/versions/{version}/reports` | The export route of v0.23. Its request can hold a `narrative` | `ReportExportRequest` | `ReportExport` | 200 | `SCHEMA_INVALID`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `QUOTA_EXCEEDED` |
+
+These access rules apply to `create_report_narrative`:
+
+- It needs `model` `read`, as the export does. The lowest project role is viewer.
+- It needs a web session. An API token gets `403 FORBIDDEN`, with each scope.
+- A client user, a share link and a dashboard read token cannot use it.
+- It stores nothing. The answer is a document for the person to read and change.
+
+These rules apply to the plan:
+
+- **The charts.** The narrative names only the charts of the report. These are the first 24
+  charts of the model version, in the sequence that the export uses.
+- **The template.** `use_assistant: false` asks for the narrative of the template. The
+  template writes the `full` length only. Its narrative has `length: "full"` for each
+  request.
+- **The assistant.** `use_assistant: true` (the default) asks the assistant. When the
+  assistant is not available to the caller, or its answer does not pass the checks below,
+  the answer is the narrative of the template with a `fallback`. `fallback.kind` gives the
+  cause. In this release the route does not call the assistant, and the kind is `off`.
+- **The checks on a narrative of the assistant.** The platform accepts it only as a whole.
+  One of these problems rejects it, and the kind is then `invalid_output`:
+    - a chart id that is not a chart of the report, or a chart that a list names two times
+    - a text that is empty, or longer than its limit, after the platform removes links,
+      markup and control characters (the platform does not cut a text to make it fit)
+    - a number that is not in the stored metrics or the scorecard of the model version
+- **The number rule.** A number is correct when it is equal to a stored value after
+  rounding to the digits that it shows. A number with `%` can also be 100 times a stored
+  value, because the platform reads each stored value as a fraction. Thus a stored `mape`
+  of 2.785 (in percent) permits "2.8%" and does not permit "278.5%". A whole number from 0
+  to 10 without a unit is a count, and the platform does not check it. A date must be in a
+  message of the scorecard. A number that is only in the caption of a chart, or in the name
+  of the model or the dataset, rejects the narrative.
+
+These rules apply to an export with a `narrative`:
+
+- **Without a narrative.** The platform writes the narrative of the template. Thus each
+  report has a narrative. A request without a narrative and a request that sends the
+  narrative of the template without changes are the same request, and the second one
+  returns the stored export.
+- **A report without the narrative pages.** Send a narrative that has no summary, no chart
+  notes and no recommendations: `{"source": "template"}`.
+- **What the export checks.** The shape of the narrative, its chart ids, the lengths of its
+  texts and the characters of its texts. A chart id that is not a chart of the report gets
+  `422 SCHEMA_INVALID`, and `pointer` gives the place, for example
+  `/body/narrative/order/1`. The platform removes links, markup and control characters. It
+  cuts a text that is too long at its limit.
+- **What the export does not check.** The numbers. The platform checks the numbers when it
+  plans a narrative. After a person changes the text, the person is responsible for it.
+- **`source`.** The export uses the `source` of the request. A narrative with
+  `source: "assistant"` gets this line on the Summary page: "Written with an AI model.
+  Check the numbers against the pages that follow."
+- **Reuse.** The narrative is a part of the request. Two requests with different narratives
+  are two exports.
+- **A chart that the narrative leaves out.** It has no page. The Caveats page lists it, and
+  its entry in `ReportExport.charts` has `drawn: false` and `reason: "left_out"`.
+- **A runner from before v0.24.** It refuses a job that has a narrative. Deploy the runner
+  image of v0.24 before the server.
+
+The DTOs:
+
+- `ReportNarrativeRequest` (`audience`: `business` or `analyst`, `length`: `executive` or
+  `full`, `use_assistant`) and `ReportNarrativePlan` (`narrative`, `fallback`, `usage`).
+  These two are in `mapi_spec.assistant`.
+- `ReportNarrative` (`audience`, `length`, `summary`: a maximum of 5 texts of 400
+  characters, `chart_notes`: `ReportChartNote` with `chart_id`, `finding` of a maximum of
+  200 characters and `so_what` of a maximum of 400 characters, `order`, `leave_out`,
+  `recommendations`: a maximum of 5 texts of 400 characters, `source`: `template` or
+  `assistant`). It is in `mapi_spec.reports`.
+
+```bash
+curl -s -X POST "$MAPI/v1/models/$MODEL/versions/3/reports" \
+  -H "Authorization: Bearer $MAPI_TOKEN" -H "X-Mapi-Project: growth" \
+  -H "Content-Type: application/json" -H "Prefer: wait=30" \
+  -d '{"format": "pptx", "narrative": {"source": "template",
+       "summary": ["Sales follow the season. The forecast is correct for the last 8 weeks."],
+       "leave_out": ["core.convergence"]}}'
+```
+
 ## DTO index
 
 All of these models are in `mapi_spec.api`, unless the table gives a different module. Each
@@ -1561,3 +1747,4 @@ model has a schema in the OpenAPI document and in `export_schemas()` as `api-<Na
 | Image collections (v0.15) | `BlobQuery`, `BlobMissing`, `CollectionSource`, `CollectionOptions`, `CollectionInfo`, `PackInfo`, `ClassCount`, `CollectionRead` (`mapi_spec.collection`), `WeightsOptions` (`mapi_spec.ingest`) |
 | Client dashboards (v0.16) | `DashboardSpec`, `DashboardSource`, `KpiDef`, `ChannelDef`, `WhatIfInputs`, `ActualsInputs`, `RefreshPolicy`, `DashboardLimits`, `DashboardCreate`, `DashboardDraftUpdate`, `DashboardValidation`, `Dashboard`, `DashboardSummary`, `DashboardRevision`, `ClientDashboard`, `EffectiveInputs`, `ReadoutHeader`, `Readout`, `ReadoutList`, `ReadoutSnapshot`, `KpiValue`, `ChannelReadout`, `Series`, `SeriesPoint`, `ActualsAccuracy`, `DashboardGrid`, `WhatIfRequest`, `WhatIfResult`, `ScenarioSave`, `ActualsTemplate`, `ActualsSubmit`, `DashboardGrant`, `DashboardShareCreate`, `DashboardShare`, `DashboardShareCreated`, `ShareSessionCreate`, `ShareSession`, `DashboardRefitRequest`, `RefitRequestDecision` (`mapi_spec.dashboards`), `ToolDecl` and the tool DTOs (`mapi_spec.dashboard_tools`) |
 | Explorers and optimisation (v0.5) | `DataExploreRequest`, `ModelExploreRequest`, `ModelCompareRequest` (`mapi_spec.explore`), `Exploration`, `ExplorerIndex` (`mapi_spec.views`), `OptimizeRequest`, `OptimizeResult` (`mapi_spec.optimize`), `Optimization` |
+| Report templates and report export (v0.23) | `ReportTemplateUploadRequest`, `ReportTemplateUploadTicket`, `ReportTemplateCreate`, `ReportTemplate`, `TemplateInspection`, `TemplateLayout`, `TemplateWarning`, `TemplateProblem`, `PdfOptions`, `PdfMargins`, `ReportExportRequest`, `ReportChartImage`, `ReportExport`, `ReportChartOutcome` (`mapi_spec.reports`) |

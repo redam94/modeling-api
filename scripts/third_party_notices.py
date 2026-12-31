@@ -59,6 +59,7 @@ OVERRIDES: dict[str, str] = {
     "protobuf": "BSD-3-Clause",
     "pymc-extras": "Apache-2.0",
     "python-dateutil": "Apache-2.0 AND BSD-3-Clause",
+    "reportlab": "BSD-3-Clause",
     "scipy": "BSD-3-Clause",
     "skops": "MIT",
     "tzdata": "Apache-2.0",

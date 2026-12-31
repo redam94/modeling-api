@@ -13,6 +13,8 @@ import type {
   BatchSummary,
   ClientDashboard,
   PredictionResult,
+  PredictionRow,
+  ScenarioForm,
 } from "../../types";
 import { rangeWords, unitText } from "../panel-model";
 import { periodOf, plural } from "../readout-model";
@@ -44,6 +46,31 @@ export function predictionLines(result: PredictionResult, row: number, d: Pick<C
       probability: isNum(v.probability) ? `${fixed(v.probability * 100, 1)}%` : null,
     };
   });
+}
+
+export interface PredictionCase {
+  /** The values the viewer set for this case. */
+  inputs: NonNullable<PredictionRow["inputs"]>;
+  /** The result rows of this case (indexes into `result.rows`). */
+  rows: number[];
+  /** Are the rows the periods ahead of one forecast, in order? */
+  periods: boolean;
+}
+
+/**
+ * The cases of a result with the result rows of each. A forecast scores one case at a time and
+ * the server lists one row per period of it (only the first echoes the inputs): those rows are
+ * one case, never "Case 2". Every case a viewer sends echoes its inputs, so rows without inputs
+ * after a first row that has them are not cases of their own. `sent`: the number of cases the
+ * viewer sent (the snapshot's `inputs_echo`), when the caller knows it: rows are never put
+ * together when more than one case was sent.
+ */
+export function predictionCases(result: PredictionResult, sent?: number | null, form?: Pick<ScenarioForm, "horizon"> | null): PredictionCase[] {
+  const rows = result.rows ?? [];
+  const first = rows[0]?.inputs ?? {};
+  const oneCase = (sent ?? 1) === 1 && rows.length > 1 && Object.keys(first).length > 0 && rows.slice(1).every((r) => !Object.keys(r.inputs ?? {}).length);
+  if (oneCase) return [{ inputs: first, rows: rows.map((_, i) => i), periods: !!form?.horizon && Number(first.horizon) === rows.length }];
+  return rows.map((r, i) => ({ inputs: r.inputs ?? {}, rows: [i], periods: false }));
 }
 
 /** The note under a prediction: what the range means (predictive, average or none). */

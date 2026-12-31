@@ -1,6 +1,6 @@
 {
  "catalog": {
-  "digest": "sha256:f23335f5e6dddc46866ee0a85ee68e2b439c191e4b4a6623433c5583d293735c",
+  "digest": "sha256:6bd44d345378fc1517225fed09d395dd68ae1dea5eff2f0eb9893e85dd8b3026",
   "generated_at": "2026-10-14T09:00:00Z",
   "models": [
    {
@@ -25569,12 +25569,12 @@
        "Each driver has one effect for all rows, or one for each level of one group"
       ],
       "avoid_when": [
-       "The result depends on past values of itself (use a forecast model)",
+       "You must forecast more than one period ahead from past values of the result (use a forecast model)",
        "The effects change shape, for example they saturate (use a model with curves)"
       ],
       "data_needs": [
-       "One row for each observation, or a table over time and one group",
-       "A numeric result column and numeric driver columns"
+       "One row for each observation, one time series, or a table over time and one group",
+       "A numeric result column. A driver is a numeric column, time, the row order or the result of the period before"
       ],
       "difficulty": "intermediate",
       "example": "Sales from price (expected to lower sales) and promotion (expected to raise them, more in some stores than in others). Each store gets its own baseline.",
@@ -25669,12 +25669,21 @@
         "default": [],
         "required": false,
         "type": "string_list"
+       },
+       "row_kind": {
+        "default": "integer",
+        "enum": [
+         "integer",
+         "time"
+        ],
+        "required": false,
+        "type": "string"
        }
       },
       "template": {
        "dims": {
         "obs": {
-         "kind": "integer",
+         "kind": "{row_kind}",
          "policy": "extend"
         }
        },
@@ -25962,6 +25971,16 @@
         },
         "description": "Prior of the noise scale"
        },
+       "row_kind": {
+        "default": "integer",
+        "description": "What the rows are: numbered rows (integer), or the periods of one time series (time)",
+        "enum": [
+         "integer",
+         "time"
+        ],
+        "title": "Row Kind",
+        "type": "string"
+       },
        "terms": {
         "default": {},
         "description": "Prior, sign and varying group of each covariate",
@@ -25978,7 +25997,7 @@
       "title": "DeclarativeGLMSettings",
       "type": "object"
      },
-     "version": "1.0.0"
+     "version": "1.1.0"
     },
     "yanked": false
    },

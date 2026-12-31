@@ -10,6 +10,7 @@ import { useId, useMemo, useState } from "react";
 import { useMetricHistory, useRunMetrics } from "@/api/queries";
 import type { MetricSeries } from "@/api/tracking";
 import { EmptyState, ErrorNotice, LoadingRows, Mono } from "@/components/common";
+import { GlossaryTerm } from "@/components/glossary-term";
 import { Checkbox, Switch } from "@/components/ui/overlays";
 import { Card, CardContent, CardHeader, CardTitle, Label, NativeSelect, Table, TBody, TD, TH, THead, TR } from "@/components/ui/primitives";
 import { metricCurves } from "@/features/plots/builtin-specs";
@@ -82,7 +83,9 @@ function MetricCard({ runId, group }: { runId: string; group: MetricGroup }) {
     <Card data-metric={group.key}>
       <CardHeader className="flex-wrap gap-y-2">
         <CardTitle>
-          <Mono className="text-sm">{group.key}</Mono>
+          <GlossaryTerm term={group.key}>
+            <Mono className="text-sm">{group.key}</Mono>
+          </GlossaryTerm>
         </CardTitle>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {group.labelKeys.length ? (
@@ -155,7 +158,9 @@ function ValuesTable({ series }: { series: MetricSeries[] }) {
             {series.map((s) => (
               <TR key={`${s.key}|${labelText(s.labels)}`}>
                 <TD>
-                  <Mono>{s.key}</Mono>
+                  <GlossaryTerm term={s.key}>
+                    <Mono>{s.key}</Mono>
+                  </GlossaryTerm>
                 </TD>
                 <TD className="text-muted-foreground [overflow-wrap:anywhere]">{labelText(s.labels) || "—"}</TD>
                 <TD className="text-right tabular">{formatNumber(s.last)}</TD>

@@ -19,6 +19,7 @@ from mapi_spec.api import (
     EndpointSchema,
     EndpointValidation,
     GdprExport,
+    GuidedAnswers,
     GuidedDraft,
     GuidedTemplate,
     PlotEmbed,
@@ -141,6 +142,46 @@ def test_prior_translation_waits_for_its_run(
     assert got.done and got.result is not None
     assert post.calls.last.request.headers["Idempotency-Key"]
     assert body_of(post)["spec_id"] == "spc_1" and get.call_count == 2
+
+
+def test_guided_on_a_stored_dataset(scoped: Client, api: respx.MockRouter, example: Ex) -> None:
+    """v0.23: ``stored=True`` asks detection for the dataset's own dims and variables, and
+    ``draft(stored_dataset=...)`` sends a request the server accepts (no upload fields)."""
+    ref = "dataset://growth/eu_media@v2"
+    detect = api.post(f"{V1}/guided/detect-roles").respond(
+        200,
+        json={
+            **example(RoleSuggestions),
+            "columns": [{"name": "wk", "dtype": "date", "n_rows": 104, "origin": "dim"}],
+        },
+    )
+    got = scoped.guided.detect_roles("geo_mmm", dataset=ref, stored=True)
+    assert body_of(detect) == {"template_id": "geo_mmm", "dataset": ref, "stored": True}
+    assert got.columns is not None and got.columns[0].origin == "dim"
+    # unchanged without the flag: the request has no 'stored' key
+    scoped.guided.detect_roles("geo_mmm", dataset=ref)
+    assert body_of(detect) == {"template_id": "geo_mmm", "dataset": ref}
+    with pytest.raises(ValueError, match="stored"):
+        scoped.guided.detect_roles(
+            "geo_mmm", columns=[{"name": "a", "dtype": "number", "n_rows": 1}], stored=True
+        )
+
+    draft = api.post(f"{V1}/guided/drafts").respond(
+        200, json={**example(GuidedDraft), "dataset_ref": ref, "mapping": None}
+    )
+    out = scoped.guided.draft(
+        template_id="geo_mmm",
+        name="eu-geo-mmm",
+        stored_dataset=ref,
+        answers={"kpi": "net_sales", "spend": ["media"]},
+    )
+    assert out.mapping is None and out.dataset_ref == ref
+    sent = body_of(draft)
+    assert sent["stored_dataset"] == ref and "dataset" not in sent and "columns" not in sent
+    # what the client sends is a request the server's model accepts
+    assert str(GuidedAnswers.model_validate(sent).stored_dataset) == ref
+    with pytest.raises(ValueError, match="exactly one"):
+        scoped.guided.draft(template_id="geo_mmm", name="x", dataset="media", stored_dataset=ref)
 
 
 def _business_priors() -> dict[str, Any]:
@@ -566,6 +607,10 @@ async def test_async_m3_resources(api: respx.MockRouter, example: Ex) -> None:
     async with AsyncClient(config=cfg, sleep=no_sleep) as c:
         api.get(f"{V1}/guided/templates").respond(200, json=page([example(GuidedTemplate)]))
         assert len([t async for t in c.guided.templates()]) == 1
+        detect = api.post(f"{V1}/guided/detect-roles").respond(200, json=example(RoleSuggestions))
+        ref = "dataset://growth/eu_media@v2"
+        await c.guided.detect_roles("geo_mmm", dataset=ref, stored=True)
+        assert body_of(detect) == {"template_id": "geo_mmm", "dataset": ref, "stored": True}
         route = api.post(f"{V1}/endpoints/geo-mmm-prod/score").mock(
             side_effect=[
                 httpx.Response(202, json=_result(example, False)),

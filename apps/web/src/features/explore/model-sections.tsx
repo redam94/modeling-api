@@ -119,12 +119,51 @@ function isTest(i: Item): boolean {
   return i.kind === "test" || (typeof i.test === "string" && typeof i.decision === "string");
 }
 
+/** A titled table of what a kind of fit recorded (its training history, its hidden states). */
+export interface SummaryTable {
+  id: string;
+  title: string;
+  /** The value columns, in the order the rows first name them. */
+  columns: string[];
+  rows: { label: string; values: Record<string, number | null> }[];
+}
+
+/**
+ * The summary tables of a diagnostics view (v0.22): its `summary_row` items grouped by
+ * `table`, in the order of the view. Rows without a label or values are left out.
+ */
+export function summaryTables(items: readonly Item[]): SummaryTable[] {
+  const tables = new Map<string, SummaryTable>();
+  for (const i of items) {
+    if (i.kind !== "summary_row" || typeof i.table !== "string" || typeof i.label !== "string" || typeof i.values !== "object" || i.values === null) continue;
+    const values: Record<string, number | null> = {};
+    for (const [k, v] of Object.entries(i.values as Record<string, unknown>)) values[k] = typeof v === "number" && Number.isFinite(v) ? v : null;
+    const table = tables.get(i.table) ?? { id: i.table, title: typeof i.title_plain === "string" ? i.title_plain : i.table, columns: [], rows: [] };
+    for (const k of Object.keys(values)) if (!table.columns.includes(k)) table.columns.push(k);
+    table.rows.push({ label: i.label, values });
+    tables.set(i.table, table);
+  }
+  return [...tables.values()];
+}
+
+/** `best_step` → "Best step". */
+function columnTitle(key: string): string {
+  const words = key.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** Shares and probabilities read as percentages; the other values as numbers. */
+function summaryValue(key: string, v: number | null | undefined): string {
+  return key === "share" || key.includes("probability") ? pct(v, 1) : num(v);
+}
+
 export function DiagnosticsSection({ view, expert }: P<ModelDiagnosticsView>) {
   const reading = diagnosticsReading(view);
   const items = (view.items ?? []) as Item[];
   const diagnostics = items.filter((i) => typeof i.code === "string");
   const fitStats = items.filter((i) => i.kind === "fit_stats");
   const tests = items.filter(isTest) as unknown as StatTestResult[];
+  const summaries = summaryTables(items);
   const stats = Object.entries(view.stats ?? {});
   const statCols = [...new Set(fitStats.flatMap((r) => Object.keys(r)).filter((k) => !["kind", "coords"].includes(k)))];
   return (
@@ -170,6 +209,20 @@ export function DiagnosticsSection({ view, expert }: P<ModelDiagnosticsView>) {
             ]}
           />
         ) : null}
+        {summaries.map((t) => (
+          <div key={t.id} className="grid gap-2">
+            <h3 className="text-sm font-semibold">{t.title}</h3>
+            <StatTable
+              label={t.title}
+              rows={t.rows}
+              rowKey={(r, i) => `${r.label}-${i}`}
+              columns={[
+                { key: "label", header: "", cell: (r) => <span className="font-mono text-xs">{r.label}</span> },
+                ...t.columns.map((c) => ({ key: c, header: columnTitle(c), numeric: true, cell: (r: SummaryTable["rows"][number]) => summaryValue(c, r.values[c]) })),
+              ]}
+            />
+          </div>
+        ))}
         {tests.length ? <TestsTable tests={tests} label="The model's own tests" /> : null}
         <p className="text-xs text-muted-foreground">Inference: {view.inference}.</p>
       </Statistics>
@@ -239,6 +292,8 @@ export function ResidualsSection({ view, expert }: P<ResidualDiagnosticsView>) {
   const acf = view.acf?.[idx] ?? view.acf?.[0];
   const tests = view.tests ?? [];
   const failing = tests.filter((t) => t.reject && (t.status ?? "ok") === "ok");
+  // v0.22: a model over rows without an order (areas, species) has no autocorrelation and no test for it.
+  const unordered = !view.acf?.length && tests.length > 0 && !tests.some((t) => t.test === "test.ljung_box");
   const line = useMemo(() => (s ? linesPlot([{ label: "residual", coords: s.coords, values: s.values }], { yTitle: "Actual − fitted", height: 200 }) : null), [s]);
   const acfPlot = useMemo(() => (acf ? lagPlot(acf, { yTitle: "Autocorrelation", height: 200 }) : null), [acf]);
   const hist = useMemo(() => (view.histogram ? histogramPlot(view.histogram, { title: "Residual" }) : null), [view.histogram]);
@@ -261,7 +316,7 @@ export function ResidualsSection({ view, expert }: P<ResidualDiagnosticsView>) {
       </PlainSummary>
       {options.length > 1 ? <Picker label="Series" value={pick} options={options} onChange={setPick} /> : null}
       <div className="grid gap-4 xl:grid-cols-2">
-        <ExplorerPlot plot={line} title="Residuals over time" height={230} caption="The errors must look like random noise around zero, with no runs and no trend." />
+        <ExplorerPlot plot={line} title={unordered ? "Residuals of each row" : "Residuals over time"} height={230} caption={unordered ? "The errors must look like random noise around zero." : "The errors must look like random noise around zero, with no runs and no trend."} />
         <ExplorerPlot plot={acfPlot} title="Autocorrelation of the residuals" height={230} caption="A bar outside the band shows a pattern that the model did not find." />
         <ExplorerPlot plot={hist} title="Distribution of the residuals" height={230} />
         <ExplorerPlot plot={qq} title="Normal QQ plot of the residuals" height={260} caption="If the points are on the dashed line, the errors are almost normal." />

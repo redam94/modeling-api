@@ -83,6 +83,24 @@ from mapi_spec.admin import (
     KillSwitches,
     KillSwitchUpdate,
 )
+from mapi_spec.assistant import (
+    AssistantAvailability,
+    AssistantData,
+    AssistantFallback,
+    AssistantKeyView,
+    AssistantMessage,
+    AssistantTurnRequest,
+    AssistantTurnResponse,
+    AssistantUsage,
+    ChooserPlan,
+    Explanation,
+    PageContext,
+    Proposal,
+    ReportNarrativePlan,
+    ReportNarrativeRequest,
+    SetupPlan,
+)
+from mapi_spec.assistant import AssistantKeySet as AssistantKeySet  # a secret: not in __all__
 from mapi_spec.audit import AuditEvent
 from mapi_spec.auth import PubSubPushEnvelope, SessionInfo
 from mapi_spec.calibration import (
@@ -237,6 +255,15 @@ from mapi_spec.plugins import (
     VerifiedUploader,
 )
 from mapi_spec.quotas import QuotaLimitStatus, QuotaPolicy, QuotaPolicyUpsert
+from mapi_spec.reports import (
+    ReportExport,
+    ReportExportRequest,
+    ReportNarrative,
+    ReportTemplate,
+    ReportTemplateCreate,
+    ReportTemplateUploadRequest,
+    ReportTemplateUploadTicket,
+)
 from mapi_spec.resources import ResourceClass
 from mapi_spec.run import BundleManifest, ChainProgress, FailureClass, RunnerPhase, RunState
 from mapi_spec.samples import SampleInfo
@@ -391,6 +418,11 @@ __all__ = [
     "V018_ENDPOINTS",
     "V019_ENDPOINTS",
     "V020_ENDPOINTS",
+    "V023_ENDPOINTS",
+    "V024_ENDPOINTS",
+    "V024_SERVED_ENDPOINTS",
+    "V024_SERVED_OPERATIONS",
+    "V024_SESSION_ONLY_OPERATIONS",
     "V03_ENDPOINTS",
     "V04_ENDPOINTS",
     "About",
@@ -402,6 +434,14 @@ __all__ = [
     "ApprovalCreate",
     "ArtifactLink",
     "AssemblySource",
+    "AssistantAvailability",
+    "AssistantData",
+    "AssistantFallback",
+    "AssistantKeyView",
+    "AssistantMessage",
+    "AssistantTurnRequest",
+    "AssistantTurnResponse",
+    "AssistantUsage",
     "AuditEvent",
     "BatchSubmit",
     "BatchTemplate",
@@ -420,6 +460,7 @@ __all__ = [
     "ChatTranscript",
     "ChatTranscriptSummary",
     "CheckResult",
+    "ChooserPlan",
     "ChooserQuestionnaire",
     "ChooserResult",
     "ClientDashboard",
@@ -478,6 +519,7 @@ __all__ = [
     "ExperimentPatch",
     "ExperimentRunsResult",
     "ExperimentRunsWrite",
+    "Explanation",
     "Exploration",
     "ExplorerIndex",
     "GdprExport",
@@ -541,6 +583,7 @@ __all__ = [
     "OptimizeResult",
     "OverlayPin",
     "Page",
+    "PageContext",
     "ParamsWrite",
     "ParamsWriteResult",
     "PlotEmbed",
@@ -571,6 +614,7 @@ __all__ = [
     "ProjectCreate",
     "ProjectUpdate",
     "PromotionGateDecision",
+    "Proposal",
     "PubSubPushEnvelope",
     "QuotaLimitStatus",
     "QuotaPolicy",
@@ -582,6 +626,15 @@ __all__ = [
     "ReadoutHeader",
     "ReadoutList",
     "RefitRequestDecision",
+    "ReportExport",
+    "ReportExportRequest",
+    "ReportNarrative",
+    "ReportNarrativePlan",
+    "ReportNarrativeRequest",
+    "ReportTemplate",
+    "ReportTemplateCreate",
+    "ReportTemplateUploadRequest",
+    "ReportTemplateUploadTicket",
     "RoleSuggestions",
     "RouteAccess",
     "RouteScope",
@@ -615,6 +668,7 @@ __all__ = [
     "Scorecard",
     "ScorecardItem",
     "SessionInfo",
+    "SetupPlan",
     "ShareSession",
     "ShareSessionCreate",
     "SignupAccepted",
@@ -2498,8 +2552,19 @@ class ProjectUpdate(_Request):
     guided_locked: bool | None = Field(
         None, description="M3: persona lock (audited as project.guided_lock)"
     )
+    assistant_data: AssistantData | None = Field(
+        None,
+        description="v0.24: what the assistant may send to the model provider about this "
+        "project: off (catalog text and the person's own words only), summaries (also names, "
+        "schema, metrics, scorecard, problems and captions) or details (also column "
+        "profiles, the end of a run log and spec text). Never raw rows",
+    )
 
-    model_config = _examples({"description": "EU and UK media mix models"}, {"guided_locked": True})
+    model_config = _examples(
+        {"description": "EU and UK media mix models"},
+        {"guided_locked": True},
+        {"assistant_data": "summaries"},
+    )
 
     @model_validator(mode="after")
     def _some(self) -> ProjectUpdate:
@@ -3432,6 +3497,12 @@ M35_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
         request="ModelExploreRequest",
         errors=(*_BODY, *_NF, _E.EXPLORE_INVALID, _E.CAPABILITY_UNSUPPORTED, _E.QUOTA_EXCEEDED),
         headers=_RUNH,
+    ),
+    # v0.23: the Explorer reopens what was already computed for a version (no `?run=` needed).
+    EndpointDecl(
+        "GET", _MV + "/explorations", "list_model_explorations",
+        "The finished explore runs of a model version, newest first, with their indexes",
+        "Page[Exploration]", 200, errors=_NF, headers=_PH, paginated=True, query=("limit",),
     ),
     EndpointDecl(
         "POST", "/v1/models:compare", "compare_model_versions",
@@ -5355,6 +5426,152 @@ V020_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
 """The v0.20 endpoint table (dashboard chat, chat settings and kept conversations, dashboard
 read tokens and the MCP endpoint; part of :data:`ENDPOINTS`)."""
 
+# ==================================================================================== v0.23 table
+# DTOs: mapi_spec.reports (ReportTemplate, ReportExportRequest, ReportExport, ...), re-exported
+# here. Report templates are user-made things of a project, as library items are: a viewer
+# reads them and an editor uploads and deletes them. Any project member may export the report
+# of a model version that they can read. No route here is open to a client user, a share
+# link or a dashboard read token.
+
+_RTP = "/v1/report-templates"
+_RPT = "/v1/reports/{report_id}"
+
+V023_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
+    EndpointDecl(
+        "POST", _RTP + "/uploads", "create_report_template_upload",
+        "Get a signed PUT for one template file (.pptx or .pdf, at most 20 MiB; at most 20 "
+        "templates in a project)", "ReportTemplateUploadTicket", 201,
+        request="ReportTemplateUploadRequest",
+        errors=(*_BODY, _E.PAYLOAD_TOO_LARGE, _E.QUOTA_EXCEEDED), headers=_PH,
+    ),
+    EndpointDecl(
+        "POST", _RTP, "create_report_template",
+        "The file is uploaded: start its check in the sandbox (202, state checking)",
+        "ReportTemplate", 202, request="ReportTemplateCreate",
+        errors=(*_BODY, *_NF, _E.CONFLICT, _E.PAYLOAD_TOO_LARGE, _E.QUOTA_EXCEEDED),
+        headers=(*_PH, IDEMPOTENCY_KEY_HEADER),
+    ),
+    EndpointDecl(
+        "GET", _RTP, "list_report_templates",
+        "The built-in templates and the templates of the project, newest first",
+        "list[ReportTemplate]", 200, headers=_PH,
+    ),
+    EndpointDecl(
+        "GET", _RTP + "/{template_id}", "get_report_template",
+        "One template with the result of its check (the problems of a refused file, in "
+        "plain words)", "ReportTemplate", 200, errors=_NF, headers=_PH,
+    ),
+    EndpointDecl(
+        "DELETE", _RTP + "/{template_id}", "delete_report_template",
+        "Delete an uploaded template and its files (reports made with it stay)", None, 204,
+        errors=(*_NF, _E.CONFLICT), headers=_PH,
+    ),
+    EndpointDecl(
+        "GET", _RTP + "/{template_id}/preview", "preview_report_template",
+        "The sample report made with a ready template, as a file (the layouts found are in "
+        "the template's inspection)", None, 200, errors=(*_NF, _E.CONFLICT), headers=_PH,
+    ),
+    EndpointDecl(
+        "POST", _MV + "/reports", "create_model_report",
+        "Export the report of a model version as a PowerPoint or PDF file (Prefer: wait=N "
+        "-> 200 if ready, else 202; an identical request returns the stored export)",
+        "ReportExport", 200, request="ReportExportRequest",
+        errors=(*_BODY, *_NF, _E.CONFLICT, _E.PAYLOAD_TOO_LARGE, _E.QUOTA_EXCEEDED),
+        headers=(*_PH, PREFER_HEADER, IDEMPOTENCY_KEY_HEADER),
+    ),
+    EndpointDecl(
+        "GET", _RPT, "get_report", "An export and, once it is ready, what is in the file",
+        "ReportExport", 200, errors=_NF, headers=_PH,
+    ),
+    EndpointDecl(
+        "GET", _RPT + "/download", "download_report",
+        "The exported file (until it expires, 30 days after the export)", None, 200,
+        errors=(*_NF, _E.CONFLICT), headers=_PH,
+    ),
+)  # fmt: skip
+"""The v0.23 endpoint table (report templates and report export; part of :data:`ENDPOINTS`).
+The two file routes answer with the file itself, never with a link to storage."""
+
+# ================================================================== v0.24: the assistant
+# DTOs: mapi_spec.assistant, re-exported here (the tool declarations are in
+# mapi_spec.assistant_tools). Each person brings their own model API key; a key is accepted in
+# one request body and never returned. Every route here needs a signed-in web session (API
+# tokens answer 403), and none is open to a client user, a share link or a read token.
+
+_AKEY = _TEN + "/assistant/key"
+_ASSISTANT_PROBLEMS = (_E.ASSISTANT_UNAVAILABLE, _E.RATE_LIMITED)
+
+V024_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
+    # your own key in this workspace (per user, per tenant)
+    EndpointDecl(
+        "GET", _AKEY, "get_assistant_key",
+        "Whether you stored a model API key in this workspace: its last four characters, "
+        "its status and when it was checked (never the key)", "AssistantKeyView", 200,
+        errors=(*_NF, *_FB),
+    ),
+    EndpointDecl(
+        "PUT", _AKEY, "put_assistant_key",
+        "Store your own model API key, sealed (it replaces the one before; the provider "
+        "checks it first, and a refused key is not stored)", "AssistantKeyView", 200,
+        request="AssistantKeySet",
+        errors=(*_BODY, *_NF, *_FB, _E.ASSISTANT_KEY_INVALID, *_ASSISTANT_PROBLEMS),
+    ),
+    EndpointDecl(
+        "DELETE", _AKEY, "delete_assistant_key", "Delete your stored model API key", None, 204,
+        errors=(*_NF, *_FB),
+    ),
+    # the assistant in a project
+    EndpointDecl(
+        "GET", "/v1/assistant", "get_assistant",
+        "May you use the assistant in this project, and if not, why", "AssistantAvailability",
+        200, errors=(*_NF, *_FB), headers=_PH,
+    ),
+    EndpointDecl(
+        "POST", "/v1/assistant/turns", "post_assistant_turn",
+        "One turn of one task (one answer per request; a task that cannot use the model "
+        "answers 200 with a fallback)", "AssistantTurnResponse", 200,
+        request="AssistantTurnRequest",
+        errors=(*_BODY, *_NF, *_FB, _E.CHAT_HISTORY_INVALID, _E.RATE_LIMITED), headers=_PH,
+    ),
+    EndpointDecl(
+        "POST", _MV + "/report-narrative", "create_report_narrative",
+        "Plan the narrative of the report of a model version: the summary, a finding for "
+        "each chart and recommendations (the template's narrative when the model path is "
+        "not taken)", "ReportNarrativePlan", 200, request="ReportNarrativeRequest",
+        errors=(*_BODY, *_NF, *_FB, _E.RATE_LIMITED), headers=_PH,
+    ),
+)  # fmt: skip
+"""The v0.24 endpoint table (the assistant). A row joins :data:`ENDPOINTS` when the server
+serves it: see :data:`V024_SERVED_OPERATIONS`."""
+
+_V024_SERVED: Final[tuple[str, ...]] = (
+    # Each server unit of v0.24 adds its own line here, in the commit that serves the routes
+    # (as v0.23 added its rows with its routes). Nothing else has to change in this module.
+    "get_assistant_key",
+    "put_assistant_key",
+    "delete_assistant_key",
+    "get_assistant",  # the loop
+    "post_assistant_turn",
+    "create_report_narrative",  # reports: the plan of a report's narrative
+)
+V024_SERVED_OPERATIONS: Final[frozenset[str]] = frozenset(_V024_SERVED)
+"""The v0.24 operations this version of the server serves. :data:`ENDPOINTS`,
+:data:`ROUTE_ACCESS` and :data:`SESSION_ONLY_OPERATIONS` hold a v0.24 row only when it is
+here, so every table that is tested against the served routes stays true while the routes
+are built one unit at a time."""
+
+V024_SERVED_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = tuple(
+    e for e in V024_ENDPOINTS if e.operation_id in V024_SERVED_OPERATIONS
+)
+"""The rows of :data:`V024_ENDPOINTS` that are part of :data:`ENDPOINTS`, in table order."""
+
+V024_SESSION_ONLY_OPERATIONS: Final[frozenset[str]] = frozenset(
+    e.operation_id for e in V024_ENDPOINTS
+)
+"""Every v0.24 operation needs a signed-in web session. A key is a person's own credential
+and a turn spends it: an API token is a credential for programs, it may be shared, and its
+scopes are narrower than its owner's role, so no token reaches these routes."""
+
 V04_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = V03_ENDPOINTS + M3_ENDPOINTS
 """Every endpoint of the v0.4 API (M1 + M2 + M3)."""
 
@@ -5370,9 +5587,12 @@ ENDPOINTS: Final[tuple[EndpointDecl, ...]] = (
     + V018_ENDPOINTS
     + V019_ENDPOINTS
     + V020_ENDPOINTS
+    + V023_ENDPOINTS
+    + V024_SERVED_ENDPOINTS
 )
 """Every endpoint of the API (M1 + M2 + M3 + M3.5 + M4 + v0.11 + v0.14 + v0.15 + v0.16 +
-v0.17 + v0.18 + v0.19 + v0.20); the server serves every row."""
+v0.17 + v0.18 + v0.19 + v0.20 + v0.23 + the served rows of v0.24); the server serves every
+row."""
 
 ALL_ENDPOINTS: Final[tuple[EndpointDecl, ...]] = ENDPOINTS
 """Every endpoint of the contract (an alias of :data:`ENDPOINTS`, kept for the components
@@ -5418,6 +5638,7 @@ _M35_ACCESS: Final[dict[str, RouteAccess]] = {
     "get_exploration": _p(_RK.RUN, _AC.READ),
     # models: the Model Explorer and optimisation
     "explore_model_version": _p(_RK.RUN, _AC.CREATE, (_RK.MODEL, _AC.READ)),
+    "list_model_explorations": _p(_RK.RUN, _AC.READ, (_RK.MODEL, _AC.READ)),
     "compare_model_versions": _p(_RK.RUN, _AC.CREATE, (_RK.MODEL, _AC.READ)),
     "optimize_model_version": RouteAccess(
         RouteScope.PROJECT, _RK.MODEL, _AC.RUN, ((_RK.RUN, _AC.CREATE),), "model_id"
@@ -5680,6 +5901,41 @@ _V019_ACCESS: Final[dict[str, RouteAccess]] = {
 (:data:`CLIENT_OPERATIONS` is unchanged); tokens never approve, reject, yank or change the
 settings (:data:`~mapi_spec.tokens.TOKEN_NEVER`)."""
 
+_V023_ACCESS: Final[dict[str, RouteAccess]] = {
+    "create_report_template_upload": _p(_RK.LIBRARY, _AC.CREATE),
+    "create_report_template": _p(_RK.LIBRARY, _AC.CREATE),
+    "list_report_templates": _p(_RK.LIBRARY, _AC.READ),
+    "get_report_template": _p(_RK.LIBRARY, _AC.READ),
+    "delete_report_template": _p(_RK.LIBRARY, _AC.DELETE),
+    "preview_report_template": _p(_RK.LIBRARY, _AC.READ),
+    # an export reads a model version the caller can read; a daily limit for each user and
+    # the reuse of an identical export bound what a viewer can spend
+    "create_model_report": _p(_RK.MODEL, _AC.READ),
+    "get_report": _p(_RK.MODEL, _AC.READ),
+    "download_report": _p(_RK.MODEL, _AC.READ),
+}
+"""Access rules of :data:`V023_ENDPOINTS` (decision D4). A template is a user-made thing of
+a project, as a library item is: a viewer reads it, an editor uploads and deletes it. Any
+project member (viewer and up) may export, read and download the report of a model version.
+Clients reach none of them (:data:`CLIENT_OPERATIONS` is unchanged), and no share link or
+dashboard read token does."""
+
+_V024_ACCESS: Final[dict[str, RouteAccess]] = {
+    # your own key: any member of the tenant (the handler takes the user from the session)
+    "get_assistant_key": _t(),
+    "put_assistant_key": _t(),
+    "delete_assistant_key": _t(),
+    # any member of the project, viewer and up. Each tool call then passes the access rule
+    # of the operation it mirrors (mapi_spec.assistant_tools), as the signed-in person
+    "get_assistant": _p(_RK.PROJECT, _AC.READ),
+    "post_assistant_turn": _p(_RK.PROJECT, _AC.READ),
+    # as the export itself: a model version the caller can read
+    "create_report_narrative": _p(_RK.MODEL, _AC.READ),
+}
+"""Access rules of :data:`V024_ENDPOINTS` (part of :data:`ROUTE_ACCESS` for the served rows).
+Clients reach none of them (:data:`CLIENT_OPERATIONS` is unchanged), no share link or read
+token does, and no API token does (:data:`V024_SESSION_ONLY_OPERATIONS`)."""
+
 _V020_ACCESS: Final[dict[str, RouteAccess]] = {
     # a chat turn reads what the caller could read by clicking: clients too (with a grant)
     "get_dashboard_chat": _dash(_AC.READ),
@@ -5871,6 +6127,10 @@ ROUTE_ACCESS: Final[dict[str, RouteAccess]] = {
     **_V019_ACCESS,
     # v0.20 dashboard chat, read tokens and MCP
     **_V020_ACCESS,
+    # v0.23 report templates and report export
+    **_V023_ACCESS,
+    # v0.24 the assistant: the rows the server serves
+    **{op: acc for op, acc in _V024_ACCESS.items() if op in V024_SERVED_OPERATIONS},
 }
 """Tenant/project scoping and the permission checked for every operation in
 :data:`ALL_ENDPOINTS` (keyed by ``operation_id``; M3.5 rows from :data:`_M35_ACCESS`).
@@ -5953,11 +6213,12 @@ SESSION_ONLY_OPERATIONS: Final[frozenset[str]] = frozenset(
         "list_dashboard_read_tokens",
         "revoke_dashboard_read_token",
     }
-)
+) | (V024_SESSION_ONLY_OPERATIONS & V024_SERVED_OPERATIONS)
 """Operations that need a signed-in web session (v0.20): any API token, whatever its scopes,
 gets ``403 FORBIDDEN``. A chat turn spends model tokens on behalf of a person, kept
 conversations hold their words, and read tokens are credentials (a token must not mint or
-manage another)."""
+manage another). v0.24 adds the served assistant routes
+(:data:`V024_SESSION_ONLY_OPERATIONS`)."""
 
 
 def route_access(operation_id: str) -> RouteAccess:

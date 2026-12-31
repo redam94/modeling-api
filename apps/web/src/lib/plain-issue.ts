@@ -4,9 +4,11 @@
  * 'array'"); a builder field shows what to do instead. Text that matches no known validator
  * shape (the platform's own messages, already plain) comes back unchanged.
  *
- * Pure: no React, no runtime imports.
+ * Pure: no React; the only runtime import is the JSON pointer parser.
  */
 import type { Issue } from "@/api/types";
+
+import { parsePointer } from "./pointer";
 
 /** The patterns of `mapi_spec._types` (and friends), each with what it asks for. */
 const PATTERNS: Record<string, string> = {
@@ -86,7 +88,66 @@ export function plainIssueMessage(message: string): string {
   return message;
 }
 
+/** Notes a checker makes for its own records: nothing changed that the reader wrote, nothing to do. */
+const BOOKKEEPING_RULES: ReadonlySet<string> = new Set(["schema_url"]);
+
+/**
+ * Whether a check's finding tells the reader something to act on. An error or a warning always
+ * does. An informational note does when it says what the check changed or left out ("removed
+ * HTML outside the allowed tags", "Role bindings apply on a real model"), and does not when it
+ * is the plot sanitizer's bookkeeping (`context.rule: schema_url`: "added $schema"), which
+ * read as a problem under a chart that had none.
+ */
+export function actionableIssue(issue: Pick<Issue, "severity" | "context">): boolean {
+  if ((issue.severity ?? "error") !== "info") return true;
+  const rule = issue.context?.rule;
+  return !(typeof rule === "string" && BOOKKEEPING_RULES.has(rule));
+}
+
 /** `issue.message` in plain words. */
 export function plainIssue(issue: Pick<Issue, "message">): string {
   return plainIssueMessage(issue.message);
+}
+
+/** A readable name for the field a JSON pointer names (v0.23). */
+export interface FieldName {
+  /** The field: "Seasonal order, item 2". */
+  name: string;
+  /** Where the field is, outermost first: "model, settings" (`null` at the top level). */
+  where: string | null;
+}
+
+const isIndex = (segment: string): boolean => /^\d+$/.test(segment);
+const position = (segment: string): string => `item ${Number(segment) + 1}`;
+
+/** `seasonal_order` as "seasonal order"; a name with capitals (`apiVersion`) stays as it is. */
+function segmentWords(segment: string, capital: boolean): string {
+  const text = segment.replace(/[_-]+/g, " ").trim();
+  if (!capital || text !== text.toLowerCase()) return text;
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * The field of `pointer` in words, for a reader who does not know JSON pointers:
+ * `/model/settings/seasonal_order/1` is "Seasonal order, item 2" in "model, settings". `null`
+ * when the pointer names the whole document or is not a pointer (the caller then shows the
+ * message alone). The pointer itself stays available behind "Details".
+ */
+export function fieldName(pointer: string | null | undefined): FieldName | null {
+  if (!pointer) return null;
+  let segments: string[];
+  try {
+    segments = parsePointer(pointer);
+  } catch {
+    return null;
+  }
+  // a request body check names its fields under `/body`
+  if (segments[0] === "body") segments = segments.slice(1);
+  let last = segments.length - 1;
+  while (last >= 0 && isIndex(segments[last]!)) last -= 1;
+  const field = last >= 0 ? segmentWords(segments[last]!, true) : "";
+  if (!field) return null;
+  const name = field + segments.slice(last + 1).map((s) => `, ${position(s)}`).join("");
+  const before = segments.slice(0, last).map((s) => (isIndex(s) ? position(s) : segmentWords(s, false))).filter(Boolean);
+  return { name, where: before.length ? before.join(", ") : null };
 }

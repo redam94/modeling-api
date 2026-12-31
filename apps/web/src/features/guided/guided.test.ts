@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import templatesPage from "@/mocks/guided-templates.gen.json";
-import { buildDraft, suggestRoles } from "@/mocks/guided-engine";
+import { buildDraft, DraftError, ingest, suggestRoles, suggestStoredRoles } from "@/mocks/guided-engine";
 import { personaOf, useUi } from "@/stores/ui";
 
 import { gateSentence, previewGate } from "./gate";
@@ -12,7 +12,7 @@ import { amount, band, etaText, holdoutFraction, multiplierText, phaseSlot, sign
 import { fanPlot, distributionPlot } from "./plots";
 import { beliefProblems, beliefsKey, coverageSentence, formFromCalibration, newLiftRow, toBusinessPriors, toLiftTests, withCalibration, withMode } from "./priors";
 import { columnKind, detectFrequency, detectMeridian, detectMff, profileTable, profilesFromNames, seriesFor, tableFromText, tableProblems } from "./profile";
-import { advancedChanges, datasetNameOf, defaultSessionName, guidedTemplateOf, hasExplore, priorsSections, slugify, stepsFor, timeDimOf, valueAt, wideVarOf } from "./session";
+import { advancedChanges, datasetNameFor, datasetNameOf, datasetVersionOf, datasetWideOf, defaultSessionName, guidedTemplateOf, hasExplore, loadLocalDraft, priorsSections, saveLocalDraft, slugify, stepsFor, timeDimOf, valueAt, wideVarOf } from "./session";
 import type { GuidedTemplate } from "./types";
 import { parseCounterfactualView, parseForecastView } from "./views";
 
@@ -93,8 +93,95 @@ describe("role detection and drafts (mock stand-ins of mapi_spec.guided)", () =>
     const d = buildDraft(tpl("geo_mmm"), { template_id: "geo_mmm", name: "eu", dataset: "eu-data", format: "csv", answers: { kpi: "Revenue (EUR)", date: "week", geo: "market", spend: ["tv_spend", "search_spend"] }, columns: profiles }, "growth");
     expect(guidedTemplateOf(d.spec as Record<string, unknown>)).toBe("geo_mmm");
     expect(datasetNameOf(d.spec as Record<string, unknown>)).toBe("eu-data");
-    expect(d.mapping.wide?.spend?.columns).toEqual({ tv: "tv_spend", search: "search_spend" });
-    expect(d.mapping.vars?.revenue_eur?.column).toBe("Revenue (EUR)");
+    expect(d.mapping?.wide?.spend?.columns).toEqual({ tv: "tv_spend", search: "search_spend" });
+    expect(d.mapping?.vars?.revenue_eur?.column).toBe("Revenue (EUR)");
+  });
+});
+
+describe("a dataset that is already stored (v0.23; mock stand-ins of the stored mode)", () => {
+  const profiles = profileTable(tableFromText(SAMPLE));
+  const upload = { template_id: "geo_mmm", name: "eu", dataset: "eu-data", format: "csv" as const, answers: { kpi: "Revenue (EUR)", date: "week", geo: "market", spend: ["tv_spend", "search_spend", "social_spend"], controls: ["avg_price"] }, columns: profiles };
+  const first = buildDraft(tpl("geo_mmm"), upload, "growth");
+  // what the sandboxed ingest makes of the sample: the dataset a later analysis reuses
+  const stored = ingest(new TextEncoder().encode(SAMPLE), first.mapping!);
+  const answers = { kpi: "revenue_eur", date: "week", geo: "market", spend: ["spend"], controls: ["avg_price"] };
+
+  it("answers the questions in the dataset's own dims and variables", () => {
+    const s = suggestStoredRoles(tpl("geo_mmm"), stored.schema, stored.summary);
+    const by = Object.fromEntries(s.questions.map((q) => [q.question_id, q]));
+    expect(Object.fromEntries(Object.keys(answers).map((q) => [q, by[q]?.answer]))).toEqual(answers);
+    expect(by.date?.options).toEqual(["week"]);
+    expect(by.spend?.options).toContain("spend");
+    expect(by.frequency?.options).toBeUndefined();
+    expect(s.columns?.map((c) => `${c.origin}:${c.name}`)).toEqual(expect.arrayContaining(["dim:week", "dim:market", "dim:channel", "variable:spend", "variable:revenue_eur"]));
+    expect(s.issues).toEqual([]);
+  });
+
+  it("drafts the same spec as the upload did, with nothing to ingest", () => {
+    const again = buildDraft(tpl("geo_mmm"), { template_id: "geo_mmm", name: "eu", stored_dataset: "dataset://growth/eu-data@latest", answers }, "growth", stored.schema);
+    expect(again.mapping).toBeNull();
+    expect(again.dataset_ref).toBe("dataset://growth/eu-data@latest");
+    expect(again.spec).toEqual(first.spec);
+    expect(again.yaml).toBe(first.yaml);
+    expect(again.issues).toEqual([]);
+  });
+
+  it("binds a dataset that names things its own way and keeps the chosen version", () => {
+    const schema = {
+      dims: { wk: { kind: "time" as const, policy: "extend" as const }, region: { kind: "categorical" as const }, media_channel: { kind: "categorical" as const } },
+      vars: {
+        net_sales: { dims: ["wk", "region"], dtype: "float64" as const, role: "target" as const },
+        media: { dims: ["wk", "region", "media_channel"], dtype: "float64" as const, role: "spend" as const },
+      },
+    };
+    const s = suggestStoredRoles(tpl("geo_mmm"), schema);
+    const by = Object.fromEntries(s.questions.map((q) => [q.question_id, q.answer]));
+    expect(by).toMatchObject({ kpi: "net_sales", date: "wk", geo: "region", spend: ["media"] });
+    const d = buildDraft(tpl("geo_mmm"), { template_id: "geo_mmm", name: "eu", stored_dataset: "dataset://growth/eu_media@v3", answers: { kpi: "net_sales", date: "wk", geo: "region", spend: ["media"] } }, "growth", schema);
+    expect(valueAt(d.spec, "/data/dataset")).toBe("dataset://growth/eu_media@v3");
+    expect(valueAt(d.spec, "/data/bind")).toEqual({ dims: { geo: "region", channel: "media_channel", time: "wk" }, vars: { y: "net_sales", spend: "media" } });
+    const wrong = () => buildDraft(tpl("geo_mmm"), { template_id: "geo_mmm", name: "eu", stored_dataset: "dataset://growth/eu_media", answers: { kpi: "media", date: "wk", geo: "region", spend: ["net_sales"] } }, "growth", schema);
+    expect(wrong).toThrow(DraftError);
+    expect(wrong).toThrow("also varies by 'media_channel'");
+    // later steps read the dataset by its own names: the spec's binding gives them
+    const wide = wideVarOf(tpl("geo_mmm"))!;
+    expect(wide).toMatchObject({ variable: "spend", dim: "channel" });
+    expect(datasetNameFor(d.spec, "dims", wide.dim)).toBe("media_channel");
+    expect(datasetNameFor(d.spec, "vars", wide.variable)).toBe("media");
+    expect(datasetNameFor(first.spec, "dims", wide.dim)).toBe("channel"); // an upload: the template's own name
+    expect(datasetNameFor(null, "dims", "channel")).toBe("channel");
+    // the two together: what the steps after "Your data" use
+    expect(datasetWideOf(tpl("geo_mmm"), d.spec)).toEqual({ variable: "media", dim: "media_channel", question: "spend" });
+    expect(datasetWideOf(tpl("geo_mmm"), first.spec)).toEqual(wide);
+    // a template that binds neither name (prices by product): the binding a stored draft adds
+    expect(datasetWideOf(tpl("customer_choice"), { data: { bind: { dims: { product: "sku" }, vars: { price: "shelf_price" } } } })).toEqual({ variable: "shelf_price", dim: "sku", question: "prices" });
+    expect(datasetWideOf(tpl("customer_choice"), { data: { bind: { dims: { hh: "household" }, vars: { y: "bought" } } } })).toEqual({ variable: "price", dim: "product", question: "prices" });
+    expect(datasetWideOf(tpl("weekly_forecast"), d.spec)).toBeNull();
+    // and the version the user picked
+    expect(datasetVersionOf(d.spec as Record<string, unknown>)).toBe(3);
+    expect(datasetVersionOf(first.spec as Record<string, unknown>)).toBeNull(); // @latest
+  });
+
+  it("keeps the picked dataset with the unsaved answers of this tab", () => {
+    saveLocalDraft("geo_mmm", { name: "eu", answers: { kpi: "net_sales" }, stored: "dataset://growth/eu_media@v3" });
+    expect(loadLocalDraft("geo_mmm")).toMatchObject({ name: "eu", answers: { kpi: "net_sales" }, stored: "dataset://growth/eu_media@v3" });
+    // an older draft (no dataset) and a value that is not a dataset reference load as an upload draft
+    saveLocalDraft("geo_mmm", { name: "eu", answers: {} });
+    expect(loadLocalDraft("geo_mmm")).not.toHaveProperty("stored");
+    sessionStorage.setItem("mapi.guided.draft.geo_mmm", JSON.stringify({ name: "eu", answers: {}, stored: "javascript:alert(1)" }));
+    expect(loadLocalDraft("geo_mmm")).not.toHaveProperty("stored");
+    sessionStorage.removeItem("mapi.guided.draft.geo_mmm");
+  });
+
+  it("says in plain words what a dataset lacks for the template", () => {
+    const series = { dims: { t: { kind: "time" as const, policy: "extend" as const } }, vars: { y: { dims: ["t"], dtype: "float64" as const, role: "target" as const } } };
+    const s = suggestStoredRoles(tpl("geo_mmm"), series);
+    const errors = (s.issues ?? []).filter((i) => i.severity === "error");
+    expect(errors.map((i) => i.pointer)).toEqual(["/answers/geo", "/answers/spend"]);
+    expect(errors[0]?.message).toBe('the dataset has no dimension with text or numbers. It is needed for the question "Which column names the market or region?"');
+    expect(errors[1]?.message).toBe('the dataset has no variable with numbers for each channel. It is needed for the question "Which columns are media spend (one per channel)?"');
+    expect(() => buildDraft(tpl("geo_mmm"), { template_id: "geo_mmm", name: "eu", stored_dataset: "dataset://growth/co2", answers: { kpi: "y", date: "t" } }, "growth", series)).toThrow("the dataset has no dimension with text or numbers");
+    expect(suggestStoredRoles(tpl("weekly_forecast"), series).issues).toEqual([]);
   });
 });
 

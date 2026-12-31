@@ -440,7 +440,8 @@ def test_downgrade_below_0024_refuses_with_chat_data_or_read_tokens(scratch_db: 
     dashboard read token exists; once those are gone it drops the tables and the column, and
     upgrading again restores them."""
     script = ScriptDirectory.from_config(alembic_config(scratch_db))
-    assert script.get_heads() == ["0024_dashboard_chat"]
+    assert script.get_heads() == ["0026_assistant"]  # v0.23 and v0.24 follow 0024
+    assert script.get_revision("0025_reports").down_revision == "0024_dashboard_chat"
     before = script.get_revision("0024_dashboard_chat").down_revision
     assert before == "0023_session_auth_time"
     upgrade(scratch_db)

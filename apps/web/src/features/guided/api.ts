@@ -66,15 +66,34 @@ function digest(value: unknown): string {
   return `${(h >>> 0).toString(36)}-${text.length}`;
 }
 
-/** Suggested columns per question from the browser's profiles of the upload. */
-export function useDetectRoles(templateId: string, columns: ColumnProfile[] | null) {
+/**
+ * What role detection reads: the browser's profiles of an upload, or a dataset version that is
+ * already stored (`dataset://<project>/<name>@latest|vN`).
+ */
+export type DetectSource = ColumnProfile[] | { dataset: string };
+
+/**
+ * Suggested columns per question. For a stored dataset the suggestions name its own dims and
+ * variables (`stored`), each column question lists the names that can answer it (`options`), the
+ * response describes them (`columns`), and an `error` issue says what the dataset lacks.
+ */
+export function useDetectRoles(templateId: string, source: DetectSource | null) {
   const s = useProjectScope();
+  const stored = source !== null && !Array.isArray(source) ? source.dataset : null;
+  const columns = Array.isArray(source) ? source : null;
   return useQuery({
-    queryKey: gk.detect(s.key, templateId, digest(columns)),
+    queryKey: gk.detect(s.key, templateId, digest(source)),
     queryFn: ({ signal }) =>
-      unwrap(api.POST("/v1/guided/detect-roles", { body: { template_id: templateId, columns: columns ?? [] }, headers: s.headers, signal })),
-    enabled: Boolean(columns?.length),
-    staleTime: Infinity,
+      unwrap(
+        api.POST("/v1/guided/detect-roles", {
+          body: stored !== null ? { template_id: templateId, dataset: stored, stored: true } : { template_id: templateId, columns: columns ?? [] },
+          headers: s.headers,
+          signal,
+        }),
+      ),
+    enabled: stored !== null ? stored !== "" : Boolean(columns?.length),
+    // a file does not change under the page; a stored dataset can get a new version
+    staleTime: stored !== null ? 30_000 : Infinity,
     retry: false,
   });
 }
@@ -148,12 +167,20 @@ export function useDatasetByName(name: string | null) {
   });
 }
 
-/** The newest version of a dataset, polled while it is being ingested. */
-export function useLatestDatasetVersion(datasetId: string | null | undefined) {
+/**
+ * The version of a dataset an analysis uses, polled while it is being ingested: the newest one,
+ * or version `pinned` when the spec names one (an analysis on a stored dataset, v0.23).
+ */
+export function useLatestDatasetVersion(datasetId: string | null | undefined, pinned: number | null = null) {
   const s = useProjectScope();
   return useQuery({
-    queryKey: [...qk.datasetVersions(s.key, datasetId ?? ""), "latest"],
+    queryKey: [...qk.datasetVersions(s.key, datasetId ?? ""), pinned === null ? "latest" : `v${pinned}`],
     queryFn: async ({ signal }): Promise<DatasetVersion | null> => {
+      if (pinned !== null) {
+        return unwrap(
+          api.GET("/v1/datasets/{dataset_id}/versions/{version}", { params: { path: { dataset_id: datasetId ?? "", version: pinned } }, headers: s.headers, signal }),
+        );
+      }
       const page = await unwrap(
         api.GET("/v1/datasets/{dataset_id}/versions", {
           params: { path: { dataset_id: datasetId ?? "" }, query: { limit: 20 } },

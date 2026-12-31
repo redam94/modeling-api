@@ -797,6 +797,8 @@ async def _provision_data(
     session.add(upload)
     await session.flush()
     draft, _ = sample_draft(sample, project=ds.project_id)
+    # A sample is always an upload draft: only a draft on a stored dataset has no mapping.
+    assert draft.mapping is not None
     dv = await create_version(
         session,
         octx,

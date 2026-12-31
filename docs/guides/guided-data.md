@@ -11,6 +11,10 @@ This guide follows the Guided data path over the HTTP API. You do these steps:
 The Guided screens of the web app and the Python client make the same calls.
 [Guided mode](../concepts/guided-mode.md) gives the concepts.
 
+From v0.23, an analysis can also use a dataset that is already in the project. Then you do
+not upload a file, and step 4 does not apply. Refer to
+[Use a dataset that is already stored](#use-a-dataset-that-is-already-stored).
+
 All calls are project-scoped. Send `X-Mapi-Project: <tenant>/<project>`, or use a token that
 is bound to the project. The examples use the single-tenant development server.
 
@@ -107,6 +111,11 @@ spend question. For versions ingested before v0.4, and for zarr or netCDF upload
 uses their dims and variables. It reads them from the stored schema and summary. In all cases,
 the API reads only JSON metadata, never the data.
 
+These suggestions give the names of the **uploaded columns**. Use them for a new upload of a
+file with the same columns. To use the stored dataset itself, without a new upload, add
+`"stored": true`. Refer to
+[Use a dataset that is already stored](#use-a-dataset-that-is-already-stored).
+
 ## 3. Turn the answers into a draft
 
 ```bash
@@ -150,6 +159,157 @@ curl -s -X POST localhost:8000/v1/datasets/$DS/versions -H 'content-type: applic
 curl -s -X POST localhost:8000/v1/specs -H 'content-type: application/json' \
   -d "{\"yaml\": $(jq .yaml draft.json)}"
 ```
+
+## Use a dataset that is already stored <span class="mapi-badge">v0.23</span> { #use-a-dataset-that-is-already-stored }
+
+A Guided analysis can use a dataset version that is already in the project. The dataset can
+come from an earlier Guided analysis or from an upload in Expert mode. The platform uses the
+dataset as it is:
+
+- It does not upload a file, and it does not start an ingest run.
+- The draft has no ingest mapping (`"mapping": null`).
+- The answers give the names of the **dims and variables** of the dataset, not the names of
+  the columns of a file.
+
+In the web app, select **Use a dataset in this project** on the *Your data* step. Then select
+the dataset and, if necessary, a version. The page asks the same questions.
+
+The platform cannot ingest the first file again with a different mapping. The storage deletes
+an uploaded file some days after the upload (7 days by default), and one upload makes one
+dataset version only. Thus the analysis uses the dims and variables that the dataset has.
+
+### Suggest the answers
+
+Send the dataset and `"stored": true`:
+
+```bash
+curl -s localhost:8000/v1/guided/detect-roles -H 'content-type: application/json' -d '{
+  "template_id": "geo_mmm", "dataset": "dataset://growth/eu_media@v2", "stored": true}'
+```
+
+The response has the same parts as before, and these parts more:
+
+- `columns`: One profile for each dim (`origin: dim`) and each variable
+  (`origin: variable`) of the dataset.
+- `options` on each column question: All the names that can answer the question. A dim
+  question gets dims. Other column questions get variables. The type must agree with the
+  question (dates, numbers or text).
+- `issues` with `severity: error`: The dataset cannot answer a necessary question. Refer to
+  [A dataset that does not fit](#a-dataset-that-does-not-fit).
+
+The suggestions use what the dataset declares, not only the names. A variable that the
+dataset stores with the role of the question (`target`, `spend`, `control`) is a strong
+candidate. The time dim is a strong candidate for the date question.
+
+### One variable for all the channels
+
+Some questions ask for one column for each channel, product or result, for example
+"Which columns are media spend (one per channel)?". A stored dataset holds these values in
+**one variable** along a dim (`spend` along `channel`). Thus the answer is a list with one
+variable:
+
+```bash
+curl -s localhost:8000/v1/guided/drafts -H 'content-type: application/json' -d '{
+  "template_id": "geo_mmm", "name": "eu-geo-mmm-2",
+  "stored_dataset": "dataset://growth/eu_media@v2",
+  "answers": {"kpi": "net_sales", "date": "wk", "geo": "region",
+              "spend": ["media"], "controls": ["avg_price"]}}'
+```
+
+Send `stored_dataset` in place of `dataset`. Do not send `columns` or a `format` other than
+the default. They describe an upload, and the API refuses them (`422`). Without a version (or with `@latest`),
+the analysis uses the latest version each time that it fits.
+
+The dataset does not have to use the names of the template. The spec of the draft binds the
+names that the model uses to the names of the dataset in `data.bind`:
+
+```yaml
+data:
+  dataset: dataset://growth/eu_media@v2
+  bind:
+    dims: {geo: region, channel: media_channel, time: wk}
+    vars: {y: net_sales, spend: media}
+```
+
+The rules are these:
+
+- The variable of a question about one column (the result) has only the dims that the dim
+  questions give.
+- The variable of a question about one column for each channel has those dims and exactly one
+  more dim. That dim becomes the channel dim (or the product or result dim).
+- Questions that share a dim (the price and the promotion of each product) must use
+  variables with the same dim.
+
+The static validator checks the draft against the schema of the dataset version, not against
+a promised schema. Thus an `error` in `issues` is final: a fit of that spec fails the same
+check. The web app does not continue with such a draft.
+
+Save the spec with `POST /v1/specs`, as in step 3. Then start the fit.
+
+The CLI and the Python client make the same calls:
+
+```bash
+mapi guided detect geo_mmm --dataset dataset://growth/eu_media@v2 --stored
+mapi guided draft geo_mmm --name eu-geo-mmm-2 --stored-dataset dataset://growth/eu_media@v2 \
+    --detect -a spend=media --yaml-out spec.yaml
+```
+
+```python
+ref = "dataset://growth/eu_media@v2"
+suggested = client.guided.detect_roles("geo_mmm", dataset=ref, stored=True)
+draft = client.guided.draft(template_id="geo_mmm", name="eu-geo-mmm-2", stored_dataset=ref,
+                            answers={"kpi": "net_sales", "date": "wk", "geo": "region",
+                                     "spend": ["media"]})
+assert draft.mapping is None
+```
+
+With `--stored-dataset`, the CLI does not accept `--csv`, `--format` or `--mapping-out`.
+`--detect` fills the answers from the stored dataset.
+
+After the data step, the web app reads the dataset with the names in `data.bind`. Thus the
+steps for your beliefs and for "What if" show the channels of a dataset that names its channel
+dim `media_channel`. A "Run exact" request gives the spend variable and the channel dim with
+the names of the dataset (`spend_var: media`, `channel_dim: media_channel`).
+
+!!! note "Variables that no answer uses"
+    For an upload, a question such as "Which other columns can change the result?" decides
+    which columns go into the dataset. A stored dataset keeps all its variables. Some models
+    use each numeric variable of the dataset, and the marketing-mix model is one of them. If
+    you leave a variable out of such an answer, the draft has a warning with the names of
+    the variables that the model can still use. To remove them, upload a file without those
+    columns.
+
+### A dataset that does not fit
+
+A dataset fits a template when each necessary question has a minimum of one dim or variable
+of the correct type. If it does not fit, the platform refuses it and gives the question:
+
+```json
+{"code": "GUIDED_ANSWERS_INVALID", "severity": "error", "pointer": "/answers/geo",
+ "message": "the dataset has no dimension with text or numbers. It is needed for the question \"Which column names the market or region?\"",
+ "suggested_action": "Use another dataset, or upload a file that has this column."}
+```
+
+Detection gives this as an issue (`200`), thus a client can show it before the user
+answers. The draft call gives `422 GUIDED_ANSWERS_INVALID` with the same message. The web app
+shows the message and offers a different dataset or a file upload.
+
+The draft call also refuses these answers with `422`, and points at the question:
+
+| Answer | Message |
+|---|---|
+| a name that the dataset does not have | the dataset has no variable 'nope' |
+| a dim where a variable is necessary (or the opposite) | the dataset has no variable 'region' |
+| the incorrect type | variable 'note' holds text. The question accepts numbers |
+| two variables for a question about one column for each channel | select one variable. A stored dataset holds the values for each channel in one variable |
+| a variable without a channel dim | variable 'avg_price' does not hold one value for each channel … |
+| a result that also varies by a dim that has no question | variable 'media' also varies by 'media_channel'. This analysis has no question for that dimension |
+
+A tree dataset and an image collection have no table of dims and variables. The API refuses
+them with `422 SCHEMA_INVALID`.
+
+The dataset must be in the project of the request. A reference to a different project, or a
+dataset of a different tenant, gets `404`, the same as a dataset that does not exist.
 
 ## File formats and presets
 

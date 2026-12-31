@@ -5,9 +5,13 @@ import { FIXTURE_DOCS, SAMPLE_SEED_DOCS } from "@/mocks/library";
 
 import { chartStarters, columnsOf, simpleSpec } from "./chart-starters";
 import {
+  chartAlias,
   fillPrepSlots,
   identifier,
+  DRIVER_SOURCE_OPTIONS,
   moveItem,
+  newChartTemplate,
+  newMadeTerm,
   newModelRecipe,
   newTerm,
   slotOfValue,
@@ -17,11 +21,14 @@ import {
   specFromFragment,
   specNameFor,
   summarizeModelRecipe,
+  termSource,
   tidyDoc,
+  withChartReads,
+  withChartSource,
 } from "./doc";
 import { docToYaml, yamlToDoc } from "./doc-yaml";
 import { LIBRARY_TABS, libraryHref, validateLibrarySearch } from "./search";
-import { datasetNamesOf, docOfKind, isModelRecipeDoc } from "./types";
+import { chartPreviewable, chartRecipes, chartTableRef, chartTables, datasetNamesOf, docOfKind, isChartTemplateDoc, isModelRecipeDoc, validChartAlias } from "./types";
 
 describe("builder ↔ YAML round trip", () => {
   it.each([
@@ -78,8 +85,23 @@ describe("plain words", () => {
     ]);
   });
 
-  it("says what is missing on a new model", () => {
-    expect(summarizeModelRecipe(newModelRecipe())).toEqual(["Explains an outcome you have not picked, which is a number.", "It has no drivers yet. Add at least one."]);
+  it("says what is missing on a new model, and that no drivers is a baseline", () => {
+    expect(summarizeModelRecipe(newModelRecipe())).toEqual(["Explains an outcome you have not picked, which is a number.", "No drivers: a baseline alone explains it."]);
+    const grouped = newModelRecipe();
+    grouped.declarative = { outcome: { var: "sales", family: "normal" }, terms: [], groups: [{ dim: "store" }] };
+    expect(summarizeModelRecipe(grouped)).toEqual(["Explains sales, which is a number.", "No drivers: a baseline alone explains it.", "Each store gets its own starting level."]);
+  });
+
+  it("summarises drivers that are not columns", () => {
+    const doc = newModelRecipe();
+    doc.declarative = {
+      outcome: { var: "sales", family: "normal" },
+      terms: [newTerm("price"), newMadeTerm("time", []), { ...newMadeTerm("lagged_outcome", []), label: "Momentum", sign: "positive", varies_by: "store" }, newMadeTerm("index", [])],
+      groups: [{ dim: "store" }],
+    };
+    expect(summarizeModelRecipe(doc)[1]).toBe(
+      "4 drivers: price, standardised, can move it either way; time (a steady drift over the periods), can move it either way; Momentum (the outcome of the period before), standardised, can only lift it, differently in each store; the row order (the row number), standardised, can move it either way.",
+    );
   });
 
   it("makes names", () => {
@@ -89,6 +111,49 @@ describe("plain words", () => {
     expect(identifier("var list")).toBe("var_list");
     expect(identifier("2nd")).toBe("x_2nd");
     expect(specNameFor("Store sales", new Date(2026, 9, 22, 9, 5))).toBe("store-sales-261022-0905");
+  });
+});
+
+describe("drivers that are not columns", () => {
+  it("offers time, the row order and the lagged outcome, each with a name and plain words", () => {
+    expect(DRIVER_SOURCE_OPTIONS.map((o) => [o.value, o.label, o.name])).toEqual([
+      ["time", "Time", "time_trend"],
+      ["index", "Row order", "row_index"],
+      ["lagged_outcome", "Last period's outcome", "lagged_outcome"],
+    ]);
+    expect(DRIVER_SOURCE_OPTIONS.every((o) => o.hint.length > 20 && o.words.length > 5)).toBe(true);
+  });
+
+  it("makes a term the compiler fills: a free name, its source, and the usual prior", () => {
+    expect(newMadeTerm("time", [])).toEqual({ var: "time_trend", source: "time", prior: { dist: "normal", mu: 0, sigma: 1 }, sign: "any" });
+    // time is standardised by the compiler; the other two get the builder's default, like a column
+    expect(newMadeTerm("index", [])).toEqual({ var: "row_index", source: "index", transform: [{ use: "standardize" }], prior: { dist: "normal", mu: 0, sigma: 1 }, sign: "any" });
+    expect(newMadeTerm("lagged_outcome", []).transform).toEqual([{ use: "standardize" }]);
+    // a dataset column or another driver may hold the name already
+    expect(newMadeTerm("time", ["time_trend"]).var).toBe("time_trend_2");
+    expect(newMadeTerm("lagged_outcome", ["lagged_outcome", "lagged_outcome_2"]).var).toBe("lagged_outcome_3");
+  });
+
+  it("reads a term's source (a column unless it says otherwise) and keeps it through YAML", () => {
+    expect(termSource(newTerm("price"))).toBe("column");
+    expect(termSource(newMadeTerm("index", []))).toBe("index");
+    expect("source" in newTerm("price")).toBe(false);
+    const doc = newModelRecipe("Trend only");
+    doc.declarative!.outcome.var = "sales";
+    doc.declarative!.terms = [newMadeTerm("time", []), newMadeTerm("lagged_outcome", [])];
+    const yaml = docToYaml(doc);
+    expect(parse(yaml)).toMatchObject({ declarative: { terms: [{ var: "time_trend", source: "time" }, { var: "lagged_outcome", source: "lagged_outcome" }] } });
+    const back = yamlToDoc(yaml, "model_recipe", isModelRecipeDoc);
+    expect(back.ok && back.doc).toEqual(tidyDoc(doc));
+  });
+
+  it("keeps a model with no drivers as an explicit empty list", () => {
+    const doc = newModelRecipe("Baseline");
+    doc.declarative!.outcome.var = "sales";
+    expect(tidyDoc(doc).declarative?.terms).toEqual([]);
+    expect(parse(docToYaml(doc))).toMatchObject({ declarative: { outcome: { var: "sales" }, terms: [] } });
+    const back = yamlToDoc(docToYaml(doc), "model_recipe", isModelRecipeDoc);
+    expect(back.ok && back.doc).toEqual(tidyDoc(doc));
   });
 });
 
@@ -178,4 +243,57 @@ describe("search params", () => {
     expect(libraryHref({ tab: "charts", new: "chart" })).toBe("/library?tab=charts&new=chart");
   });
 
+});
+
+describe("chart templates that read a model's tables (v0.22)", () => {
+  const tables = withChartReads(newChartTemplate("core.ppc_fan@^1", { data: { name: "fan" }, mark: "line" }, "Fit and fan"), { fit: "core.fit_vs_actual@^1/points", fan: "core.ppc_fan/fan" });
+
+  it("has tables in place of a source chart, and the other way round", () => {
+    expect(tables.reads).toEqual({ fit: "core.fit_vs_actual@^1/points", fan: "core.ppc_fan/fan" });
+    expect("source_recipe" in tables).toBe(false);
+    expect(isChartTemplateDoc(tables)).toBe(true);
+    const back = withChartSource(tables, "core.ppc_fan@^1");
+    expect(back.source_recipe).toBe("core.ppc_fan@^1");
+    expect("reads" in back).toBe(false);
+    // a document with neither is not a chart template
+    const { reads: _reads, ...neither } = tables;
+    expect(isChartTemplateDoc(neither)).toBe(false);
+  });
+
+  it("names the tables and the chart types it reads", () => {
+    expect(chartTables(tables)).toEqual([
+      { alias: "fit", ref: "core.fit_vs_actual@^1", recipe: "core.fit_vs_actual", dataset: "points" },
+      { alias: "fan", ref: "core.ppc_fan", recipe: "core.ppc_fan", dataset: "fan" },
+    ]);
+    expect(chartRecipes(tables)).toEqual(["core.fit_vs_actual", "core.ppc_fan"]);
+    // a tenant recipe id has slashes of its own: the table is what follows the last one
+    expect(chartTables({ reads: { rows: "t/acme/acme.weekly@^1/rows", bad: "no-slash", worse: 3 } })).toEqual([{ alias: "rows", ref: "t/acme/acme.weekly@^1", recipe: "t/acme/acme.weekly", dataset: "rows" }]);
+    expect(chartRecipes(FIXTURE_DOCS.chart)).toEqual(["core.ppc_fan"]);
+    expect(chartTables(FIXTURE_DOCS.chart)).toEqual([]);
+    expect(chartTableRef("core.ppc_fan@^1", "fan")).toBe("core.ppc_fan@^1/fan");
+  });
+
+  it("is previewable once it reads a table and has a spec", () => {
+    expect(chartPreviewable(tables)).toBe(true);
+    expect(chartPreviewable(withChartReads(tables, {}))).toBe(false);
+    expect(chartPreviewable({ ...tables, plot: {} })).toBe(false);
+    expect(chartPreviewable(FIXTURE_DOCS.chart)).toBe(true);
+    expect(chartPreviewable(newChartTemplate("", { mark: "line" }))).toBe(false);
+  });
+
+  it("gives each table a name the chart can use, once", () => {
+    expect(chartAlias("points", [])).toBe("points");
+    expect(chartAlias("points", ["points"])).toBe("points_2");
+    expect(chartAlias("points", ["points", "points_2"])).toBe("points_3");
+    expect(chartAlias("9 lives!", [])).toBe("t_9_lives_");
+    expect(validChartAlias("fit")).toBe(true);
+    expect(validChartAlias("my table")).toBe(false);
+    expect(validChartAlias("")).toBe(false);
+  });
+
+  it("keeps the YAML of a tables template as it is saved", () => {
+    const tidy = tidyDoc(tables);
+    expect(parse(docToYaml(tidy))).toEqual(tidy);
+    expect(Object.keys(tidy)).toContain("reads");
+  });
 });

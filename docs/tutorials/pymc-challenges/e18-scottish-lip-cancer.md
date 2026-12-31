@@ -523,8 +523,8 @@ sections 4, 8 and 9 in one run:
 - It does a convergence check, draws the relative risk map (`sci.area_map`) and writes a
   report.
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and then the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Disease map: which spatial model?** and click **Run on my data**.
 3. In **1. Your data**, select `scotland_lip_cancer` in **Dataset**.
 4. Open **Fine-tune (optional: the defaults are correct for most data)**. Set **Engine** to

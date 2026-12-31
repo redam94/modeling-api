@@ -17,8 +17,8 @@ def test_indexes_the_running_interpreter() -> None:
     idx = installed_index()
     assert idx.requires_python == platform.python_version()
     # names are PEP 503, versions as installed
-    assert idx.dists["mapi-spec"] == "0.16.0"
-    assert idx.dists["mapi-runner"] == "0.16.0"
+    assert idx.dists["mapi-spec"] == "0.24.0"
+    assert idx.dists["mapi-runner"] == "0.24.0"
     assert "pydantic" in idx.dists
     assert all(n == n.lower() and "_" not in n and "." not in n for n in idx.dists)
     # top-level import names, from top_level.txt or the RECORD file list

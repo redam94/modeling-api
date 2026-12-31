@@ -11,6 +11,8 @@ import { cn } from "@/lib/utils";
 
 import { MIN_HEIGHT, PlotHost } from "./plot-host";
 
+export type ExportFormat = "svg" | "png";
+
 export interface PlotFrameProps {
   kind: PlotKind;
   spec: JsonObject;
@@ -20,7 +22,10 @@ export interface PlotFrameProps {
   onSelect?: (items: Row[]) => void;
   exportName?: string;
   className?: string;
-  toolbar?: boolean;
+  /** The SVG and PNG export buttons: shown on hover or focus (`true`), always (`"always"`), or not at all. */
+  toolbar?: boolean | "always";
+  /** Called each time the sandbox has drawn the plot, with a function that exports it. */
+  onRendered?: (exportAs: (format: ExportFormat) => void) => void;
   /** The rendered height the sandbox reports (thumbnails scale the frame to fit). */
   onHeightChange?: (height: number) => void;
 }
@@ -39,6 +44,7 @@ export function PlotFrame({
   exportName,
   className,
   toolbar = true,
+  onRendered,
   onHeightChange,
 }: PlotFrameProps) {
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -53,6 +59,8 @@ export function PlotFrame({
   exportNameRef.current = exportName;
   const onHeightRef = useRef(onHeightChange);
   onHeightRef.current = onHeightChange;
+  const onRenderedRef = useRef(onRendered);
+  onRenderedRef.current = onRendered;
 
   useLayoutEffect(() => {
     const frame = frameRef.current;
@@ -61,6 +69,7 @@ export function PlotFrame({
       onRendered: () => {
         setStatus("rendered");
         setError(null);
+        onRenderedRef.current?.((format) => host.requestExport(format));
       },
       onResize: (h) => {
         setFrameHeight(Math.max(MIN_HEIGHT, h));
@@ -105,7 +114,7 @@ export function PlotFrame({
   return (
     <figure className={cn("group relative grid gap-2", className)} aria-busy={status === "loading"}>
       {toolbar ? (
-        <div className="absolute top-1 right-1 z-[1] flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+        <div className={cn("absolute top-1 right-1 z-[1] flex gap-1", toolbar === "always" ? null : "opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100")}>
           {/* bg-card: the buttons are over the chart, so its text must not show through them */}
           <Button variant="outline" size="sm" className="bg-card" onClick={() => hostRef.current?.requestExport("svg")} disabled={status !== "rendered"}>
             <Download /> SVG

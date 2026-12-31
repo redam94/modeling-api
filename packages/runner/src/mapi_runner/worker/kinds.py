@@ -114,5 +114,19 @@ def run_kind(ctx: WorkerContext) -> None:
 
         assert isinstance(job, PluginDescribeJob)
         run_plugin_describe(ctx, job)
+    elif kind is RunKind.TEMPLATE_CHECK:
+        from mapi_spec.reports import TemplateCheckJob
+
+        from mapi_runner.worker.template_check import run_template_check
+
+        assert isinstance(job, TemplateCheckJob)
+        run_template_check(ctx, job)
+    elif kind is RunKind.REPORT:
+        from mapi_spec.reports import ReportJob
+
+        from mapi_runner.worker.report import run_report
+
+        assert isinstance(job, ReportJob)
+        run_report(ctx, job)
     else:  # pragma: no cover - parse_job raises first
         raise NotImplementedError(f"the runner does not execute {kind.value!r} runs")

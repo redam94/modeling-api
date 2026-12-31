@@ -31,7 +31,8 @@ ports, parameters and result fields.
 | Run an analysis that is ready to use | [Start from the gallery](#start-from-the-gallery) |
 | Build, run and monitor workflows in the browser | [In the web app](#in-the-web-app) |
 | Understand the canonical example | [The canonical workflow](#the-canonical-workflow) |
-| Build your own workflow | [Cookbook](#cookbook) |
+| Make your own workflow in the browser | [Make your own workflow](#make-your-own-workflow) |
+| Find the pattern for a step of your own workflow | [Cookbook](#cookbook) |
 | Know what runs where and what it costs | [Where nodes run](#where-nodes-run) |
 | Run it automatically | [Schedules and triggers](#schedules-and-triggers) |
 | Try it in a notebook without a server | [Run it locally](#run-it-locally) |
@@ -90,12 +91,45 @@ does not start a different run.
 ## In the web app
 
 To open the workflows of the project and the gallery, click **Workflows** in the sidebar
-(++g++ then ++w++). All the functions below use the same endpoints as the remaining part of
-this guide.
+(++g++ then ++w++). The item has this name in Expert mode, in Guided mode and in a project
+that is locked to Guided mode. Before v0.23, Guided mode showed it as *Recipes*. The address
+(`/workflows`) did not change. All the functions below use the same endpoints as the
+remaining part of this guide.
+
+The page has two tabs:
+
+| Tab | What it shows |
+|---|---|
+| **Templates** (in Guided mode: **Recipes**) | The gallery: the ready-made recipes, each with its About card. |
+| **Workflows** (in Guided mode: **Your workflows**) | The workflows of the project. |
+
+In Expert mode the page opens on the workflows. In Guided mode it opens on the recipes.
+
+### Make your own workflow <span class="mapi-badge">v0.23</span> { #make-your-own-workflow }
+
+A workflow does the same steps on your data each time. For example, it does a check of the
+data, fits a model and writes a report. The top of the page has two buttons:
+
+| Button | What it does |
+|---|---|
+| **New workflow** | Asks for a name. Then it opens [the editor](#the-editor) with an empty canvas. You add the nodes from the palette. |
+| **Start from a template** | Opens the gallery. **Use this template** on a card makes a workflow from that template. You can then change it in the editor. See [Start from a template](#start-from-a-template-expert). |
+
+A project that has no workflow shows the same two buttons in the empty list, with a short
+explanation of what a workflow is for.
+
+Who gets the buttons:
+
+- Each person whose role lets them make a workflow (**editor** and above), in Expert mode and
+  in Guided mode.
+- Not a member below admin of a project that is **locked to Guided mode**. A project admin
+  sets the lock (see [the persona switch](web-ui.md)). These members run the ready-made
+  recipes. They get no **New workflow**, no **Start from a template** and no **Use this
+  template**.
 
 ### Recipes for Guided users
 
-In Guided mode, the sidebar item shows **Recipes**, and the page opens on the recipes. The
+In Guided mode, the page opens on the **Recipes** tab. The
 recipes are the gallery templates as About cards. Each card tells in plain words:
 
 - What the recipe does.
@@ -113,9 +147,10 @@ also shows the decisions and the summary of the report.
 
 ![A recipe in Guided mode: the About card in plain words, then the data that the recipe runs on](../assets/screenshots/workflows-recipe.png){ .mapi-shot }
 
-### Start from a template (Expert)
+### Start from a template { #start-from-a-template-expert }
 
-**Use this template** opens a wizard that has three steps:
+**Use this template** is on each card of the gallery, in Expert mode and in Guided mode
+(not for a member who is under the Guided lock). It opens a wizard that has three steps:
 
 1. The About card of the template and the name of the workflow.
 2. The parameters. The app saves them as the defaults of the workflow. Each run can change
@@ -138,7 +173,35 @@ On narrow screens they are one above the other.
 |---|---|
 | **Nodes** (the palette) | Shows all nodes of `GET /v1/catalog/workflow-nodes` in groups by kind. Each kind and each node has its About card. You can search by name, by id or by purpose. To add a node, drag it onto the canvas. Or, select it and push **Add** (this is the keyboard method). |
 | **Canvas** | Shows the graph. The color of a data edge shows the port type. If a port has alternatives, the edges have numbers (*alt 1*, *alt 2*). Dashed edges go from the **then**/**else** arm of a branch to the top edge of the nodes that the arm controls. Dotted edges show results that a condition or `$expr` reads. To bind an output to an input, drag from the output to the input. The canvas refuses an edge between ports of different types, a node that feeds itself and a cycle. It shows the reason above the canvas. To remove a node or an edge, select it and push ++delete++. Each node shows the number of problems that it has. Your browser keeps the node positions, and only your browser keeps them (**Tidy layout** removes them). The document never keeps them. |
-| **Node editor** | Shows the selected node: its About card, its id and label, and each input port with its type and its sources in sequence. You can add a source, change the sequence of alternatives and disconnect a source. It also shows the branch arm that controls the node (**When it runs**). It shows the settings: a form that the app makes from the JSON Schema of the node. Each field can also use a workflow **parameter** or an **expression**. Then it shows how the node runs: retries, time limit, failure handling and caching. A model node selects its model from the catalog, with the About card of the model. `governance.check` selects a check. `subworkflow.run` selects a saved workflow and revision. The inputs and outputs of that workflow become the ports of the node. If you select no node, the pane edits the description, parameters, inputs, outputs and run limits of the workflow. |
+| **Node editor** | Shows the selected node: its About card, its id and label, and each input port with its type and its sources in sequence. You can add a source, change the sequence of alternatives and disconnect a source. It also shows the branch arm that controls the node (**When it runs**). It shows the settings: a form that the app makes from the JSON Schema of the node. Each field can also use a workflow **parameter** or an **expression**. Then it shows how the node runs: retries, time limit, failure handling and caching. A model node selects its model from the catalog, with the About card of the model. A `model.fit` node then shows the settings of that model as a form (see [The settings of a model](#model-settings)). `governance.check` selects a check. `subworkflow.run` selects a saved workflow and revision. The inputs and outputs of that workflow become the ports of the node. If you select no node, the pane edits the description, parameters, inputs, outputs and run limits of the workflow. |
+
+#### The settings of a model <span class="mapi-badge">v0.23</span> { #model-settings }
+
+When you select a model in a `model.fit` node, **Settings of the model** shows the settings
+form of that model. It is the same form as in the spec builder, made from the settings schema
+of the model in the catalog. A number field gives a number, a list gives a list, and a group
+such as `adstock` opens as its own fields. You do not write JSON.
+
+- **Parameter** and **Expression** are below each field. A value such as
+  `{$param: max_p}` or `{$expr: "nodes.search.best_order"}` stays as it is when you change a
+  different field.
+- A setting that the model does not have stays in the document. The form shows its name and
+  tells you to remove it in the YAML view.
+- A group or a list that contains a parameter or an expression shows as JSON, with each value.
+- When you select a different model, the app keeps the settings. The form then shows the
+  settings that the new model does not have.
+
+The app shows the JSON box of earlier versions, with the reason below it, in these cases:
+
+| Case | What to do |
+|---|---|
+| You selected no model | Select a model. |
+| The model is not in the catalog, or the app could not load the catalog | Type the settings as JSON. |
+| All the settings come from one parameter or one expression (`settings: {$expr: ...}`) | Keep it. Or set the source to **Value** to use the form: this removes the parameter or the expression. |
+
+The other model nodes (`model.backtest`, `search.grid`) keep the JSON box for their settings.
+The server does the same checks as before (`POST /v1/workflows:validate`). A problem in a
+setting shows next to its field.
 
 A **branch** node has a condition editor. Write the condition. Insert results of upstream
 nodes (`nodes.adf.reject`) or parameters from the list. The server does a check of the

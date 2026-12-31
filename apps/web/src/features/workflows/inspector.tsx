@@ -1,11 +1,12 @@
 /**
  * The selected node's editor: what the node does (its About), its inputs (sources by typed
  * port, alternatives in order), the branch arm that gates it, its parameters (a form from the
- * node's JSON Schema; a branch gets the condition editor), how it runs, and the problems the
- * server found, each next to the field it concerns.
+ * node's JSON Schema; a branch gets the condition editor; a `model.fit` node gets the chosen
+ * model's own settings form, v0.23), how it runs, and the problems the server found, each next
+ * to the field it concerns.
  */
 import { ArrowDown, ArrowUp, Trash2, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useState } from "react";
 
 import type { Issue } from "@/api/types";
 import { IssueList } from "@/components/common";
@@ -13,11 +14,11 @@ import { Button } from "@/components/ui/button";
 import { Badge, Field, Input, NativeSelect } from "@/components/ui/primitives";
 import { Checkbox } from "@/components/ui/overlays";
 import { AboutCard } from "@/features/about/about-card";
-import { SchemaForm, type JsonObject, type SchemaNode } from "@/features/forms/json-schema-form";
+import { SchemaForm, type Json, type JsonObject, type SchemaNode } from "@/features/forms/json-schema-form";
 
 import { ConditionEditor, conditionReferences } from "./condition-editor";
 import { bindingList, connect, disconnect, implId, moveAlternative, nodeIdProblem, renameNode, setNodeFields, setWhen, setWith } from "./doc";
-import { ModelPicker, CheckPicker, WorkflowRefPicker } from "./pickers";
+import { ModelPicker, CheckPicker, splitModelRef, WorkflowRefPicker } from "./pickers";
 import { compatibleSources, gateCandidates, inputPorts, PORT_TYPE_META, type Catalog, type SubworkflowIndex } from "./ports";
 import { KIND_LABEL } from "./status";
 import type { WorkflowDoc, WorkflowNodeDoc } from "./types";
@@ -32,6 +33,17 @@ const PICKED: Record<string, string> = {
   "governance.check": "check",
   "subworkflow.run": "workflow",
 };
+
+/**
+ * Nodes whose `settings` are the settings of the model in `model`: the node editor shows that
+ * model's own form for them (`model-settings.tsx`, loaded when such a node is open).
+ */
+const MODEL_SETTINGS = new Set(["model.fit", "model.backtest", "search.grid"]);
+const ModelSettings = lazy(() => import("./model-settings"));
+
+function asSchema(v: unknown): SchemaNode | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as SchemaNode) : null;
+}
 
 export interface NodeIssue {
   issue: Issue;
@@ -99,6 +111,10 @@ export function NodeInspector({
   const w: JsonObject = node.with ?? {};
   const setParam = (key: string, v: string) => onChange(setWith(doc, node.id, v ? { ...w, [key]: v } : Object.fromEntries(Object.entries(w).filter(([k]) => k !== key))));
   const picked = PICKED[implId(node.use)];
+  /** The node's own schema of `settings`, when the chosen model's form stands in for it. */
+  const settingsSchema = impl && MODEL_SETTINGS.has(impl.id) ? asSchema(asSchema(asSchema(impl.params_schema)?.properties)?.settings) : null;
+  const modelRef = typeof w.model === "string" ? w.model : "";
+  const setSettings = (v: Json | undefined) => onChange(setWith(doc, node.id, v === undefined ? Object.fromEntries(Object.entries(w).filter(([k]) => k !== "settings")) : { ...w, settings: v }));
   const conditionIssue = issues.find((i) => i.rest[0] === "with" && i.rest[1] === "condition")?.issue ?? null;
   const gates = gateCandidates(doc, node.id);
 
@@ -249,7 +265,21 @@ export function NodeInspector({
             references={conditionReferences(doc, catalog, node.id)}
           />
         ) : null}
-        {picked === "model" ? <ModelPicker value={typeof w.model === "string" ? w.model : ""} onChange={(v) => setParam("model", v)} error={fieldErrors.model} /> : null}
+        {picked === "model" ? <ModelPicker value={modelRef} onChange={(v) => setParam("model", v)} error={fieldErrors.model} /> : null}
+        {settingsSchema ? (
+          <Suspense fallback={<p className="text-sm text-muted-foreground">Loading the settings of the model…</p>}>
+            {/* A new form for another node or another model: its fields hold the text being typed. */}
+            <ModelSettings
+              key={`${node.id}:${splitModelRef(modelRef).id}`}
+              model={modelRef}
+              value={w.settings}
+              fallback={settingsSchema}
+              onChange={setSettings}
+              problems={issues.filter((i) => i.rest[0] === "with" && i.rest[1] === "settings").map((i) => ({ path: i.rest.slice(2), message: i.issue.message }))}
+              bindings={{ params: Object.keys(doc.params ?? {}), expressions: true }}
+            />
+          </Suspense>
+        ) : null}
         {picked === "check" ? <CheckPicker value={typeof w.check === "string" ? w.check : ""} onChange={(v) => setParam("check", v)} error={fieldErrors.check} /> : null}
         {picked === "workflow" ? (
           <WorkflowRefPicker value={typeof w.workflow === "string" ? w.workflow : ""} onChange={(v) => setParam("workflow", v)} project={doc.metadata.project} self={doc.metadata.name} error={fieldErrors.workflow} />
@@ -261,7 +291,7 @@ export function NodeInspector({
             onChange={(next) => onChange(setWith(doc, node.id, next))}
             errors={fieldErrors}
             bindings={{ params: Object.keys(doc.params ?? {}), expressions: true }}
-            skip={[...(isBranch ? ["condition"] : []), ...(picked ? [picked] : [])]}
+            skip={[...(isBranch ? ["condition"] : []), ...(picked ? [picked] : []), ...(settingsSchema ? ["settings"] : [])]}
             empty={isBranch ? "" : "This node has no settings."}
           />
         ) : null}

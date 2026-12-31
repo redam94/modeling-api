@@ -498,6 +498,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/assistant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant
+         * @description May you use the assistant in this project now: the reason if not, the model it uses,
+         *     whether that model needs a paid-tier key, the project's data level and the tasks that
+         *     level allows.
+         */
+        get: operations["get_assistant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/assistant/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Assistant Turn
+         * @description One turn of one task, with your own model API key. The answer is the model's (a
+         *     reply, the structured result of the task and any proposals for you to confirm) or a
+         *     ``fallback``: the page then shows the task's own path without a model.
+         */
+        post: operations["post_assistant_turn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/catalog": {
         parameters: {
             query?: never;
@@ -2310,6 +2354,11 @@ export interface paths {
          *     profiles of a stored version come from its ingest run (``columns.json``: the uploaded
          *     columns, for MFF uploads the pivoted variables) or, for older versions, from its dims
          *     and variables.
+         *
+         *     v0.23: ``stored: true`` (with ``dataset``) answers in the dataset's own dims and
+         *     variables, for a draft on ``stored_dataset``: every column question lists its
+         *     ``options``, ``columns`` describes them, and a required question the dataset cannot
+         *     answer is an ``error`` issue that names the question (the dataset does not fit).
          */
         post: operations["detect_roles"];
         delete?: never;
@@ -2333,6 +2382,12 @@ export interface paths {
          *     for the request's project, and the static validator's findings. ``422
          *     GUIDED_ANSWERS_INVALID`` points at ``/answers/<question>`` for a missing or impossible
          *     answer; problems the validator finds come back as ``issues`` (200).
+         *
+         *     v0.23: with ``stored_dataset`` the draft uses a dataset version of the request's project
+         *     that is already stored: the answers name its dims and variables, ``mapping`` is ``null``
+         *     and the spec is validated against the version's own schema. ``404`` when the project has
+         *     no such ready version; ``422 GUIDED_ANSWERS_INVALID`` names the question a dataset cannot
+         *     answer.
          */
         post: operations["create_guided_draft"];
         delete?: never;
@@ -2806,6 +2861,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/models/{model_id}/versions/{version}/explorations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The finished explore runs of a model version, newest first, with their indexes
+         * @description What was computed for this version before (forecasts, backtests, sections computed
+         *     again with other options): each finished explore run of the caller's project with its
+         *     ``index``, newest first. One page of at most 24 runs (``limit`` asks for fewer;
+         *     ``next_cursor`` is always null). ``views`` is empty here; ``GET
+         *     /v1/explorations/{run_id}`` mints the signed links of one run. Runs of an earlier explorer
+         *     version and comparison runs are not listed, and neither is a run whose every section has
+         *     a good result in a newer listed run.
+         */
+        get: operations["list_model_explorations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/models/{model_id}/versions/{version}/explore": {
         parameters: {
             query?: never;
@@ -2882,6 +2963,82 @@ export interface paths {
         get: operations["get_plot"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/models/{model_id}/versions/{version}/report-narrative": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Report Narrative
+         * @description Plan the narrative of the report of a model version: a summary, a finding and a
+         *     "so what" for each chart, the order of the charts and recommendations. Read it, change
+         *     it, then send it with the export.
+         *
+         *     The narrative names only the charts of the report (the first 24 of the model version,
+         *     as the export picks them). ``use_assistant=false`` asks for the narrative of the
+         *     template. With ``use_assistant=true`` the assistant writes it when it is available to
+         *     the caller; when it is not, or when its answer does not pass the checks, the answer is
+         *     the template's narrative with a ``fallback`` that says why. A narrative of the
+         *     assistant is returned only whole: one chart id that is not in the report, one text
+         *     that is empty or too long after links and markup are removed, or one number that is
+         *     not in the stored metrics and scorecard of the model version rejects it.
+         *
+         *     With the assistant, the plan is one task of the signed-in person: their own model API
+         *     key, their daily allowance and their turns per minute (``429 RATE_LIMITED`` with
+         *     ``Retry-After`` when they asked too often; the turns of ``POST /v1/assistant/turns``
+         *     count together with these). The model gets one repair round with the reasons of a
+         *     plan that failed the checks, then the answer is the template's.
+         *
+         *     Web session only: an API token answers ``403``. Nothing is stored.
+         */
+        post: operations["create_report_narrative"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/models/{model_id}/versions/{version}/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Model Report
+         * @description Export the report of a model version as a PowerPoint or PDF file. An identical
+         *     request of this project returns the stored export (``reused``) and starts nothing.
+         *     ``Prefer: wait=N`` (at most 60) waits up to N s: ``200`` when the export is ready or
+         *     failed, else ``202`` (poll ``GET /v1/reports/{report_id}``).
+         *
+         *     Every report has a narrative (v0.24): a summary, a finding for each chart and
+         *     recommendations. Send the ``narrative`` that the report-narrative route planned, as the
+         *     person read and changed it. Without one, the platform writes the narrative of the
+         *     template (so a request without a narrative and a request that sends the template's
+         *     narrative unchanged are the same request). To get a report without the narrative
+         *     pages, send a narrative that has no summary, no chart notes and no recommendations.
+         *
+         *     What is checked here, and what is not: the shape of the narrative, its chart ids (each
+         *     must be one of the charts of the report, else ``422``), the lengths of its texts and
+         *     their characters (links, markup and control characters are removed). **Its numbers are
+         *     not checked here.** They are checked when the narrative is planned; after a person
+         *     changes the text, the text is theirs. ``source`` is what the request says: a narrative
+         *     with ``source: "assistant"`` gets the line that says an AI model wrote it.
+         */
+        post: operations["create_model_report"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3497,6 +3654,135 @@ export interface paths {
          *     caller's only tenant).
          */
         get: operations["get_project"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/report-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Report Templates
+         * @description The built-in templates, then the templates of the project, newest first.
+         */
+        get: operations["list_report_templates"];
+        put?: never;
+        /**
+         * Create Report Template
+         * @description The file is uploaded: check its size, hash it and start its check in the sandbox.
+         *     The template is ``checking`` until the run ends; then it is ``ready`` or ``refused``
+         *     (``inspection.problems`` says why, in plain words).
+         */
+        post: operations["create_report_template"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/report-templates/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Report Template Upload
+         * @description Get a signed PUT for one template file (``.pptx`` or ``.pdf``). Send the file to
+         *     ``upload.url`` with ``upload.headers``, then complete it with
+         *     ``POST /v1/report-templates``.
+         */
+        post: operations["create_report_template_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/report-templates/{template_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Report Template */
+        get: operations["get_report_template"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Report Template
+         * @description Delete an uploaded template and its files. Reports made with it stay.
+         */
+        delete: operations["delete_report_template"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/report-templates/{template_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Report Template
+         * @description The sample report that the check made with a ready template, as a file.
+         */
+        get: operations["preview_report_template"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reports/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Report
+         * @description An export and, once it is ready, what is in the file.
+         */
+        get: operations["get_report"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/reports/{report_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Report
+         * @description The exported file. Only the stored file of this export is served.
+         */
+        get: operations["download_report"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4447,6 +4733,37 @@ export interface paths {
         head?: never;
         /** Update Tenant */
         patch: operations["update_tenant"];
+        trace?: never;
+    };
+    "/v1/tenants/{tenant_id}/assistant/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant Key
+         * @description Whether you stored a model API key in this workspace: its last four characters, its
+         *     status and when it was checked. Never the key.
+         */
+        get: operations["get_assistant_key"];
+        /**
+         * Put Assistant Key
+         * @description Store your own model API key for this workspace, sealed, in place of the one before.
+         *     The model provider checks it first: a refused key is not stored, and a key the check
+         *     could not judge is stored as ``unchecked``.
+         */
+        put: operations["put_assistant_key"];
+        post?: never;
+        /**
+         * Delete Assistant Key
+         * @description Delete your stored model API key (``204`` also when none is stored).
+         */
+        delete: operations["delete_assistant_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/tenants/{tenant_id}/audit": {
@@ -6339,11 +6656,337 @@ export interface components {
             upload_id: string;
         };
         /**
+         * AssistantAvailability
+         * @description ``GET /v1/assistant``: may the caller use the assistant in this project, and if not,
+         *     why. ``tasks``: the tasks the project's data level allows. ``model`` is the model the
+         *     assistant uses (also when the caller has no key yet: the page that asks for a key names
+         *     it); ``needs_paid_key`` says that this model works only with a paid-tier key.
+         * @example {
+         *       "available": true,
+         *       "data": "summaries",
+         *       "key_status": "ok",
+         *       "model": "gemini-3.1-flash-lite",
+         *       "tasks": [
+         *         "explain",
+         *         "choose_model",
+         *         "setup_analysis",
+         *         "report_plan"
+         *       ]
+         *     }
+         * @example {
+         *       "available": false,
+         *       "data": "summaries",
+         *       "key_status": "none",
+         *       "reason": "no_key"
+         *     }
+         */
+        AssistantAvailability: {
+            /** Available */
+            available: boolean;
+            /**
+             * Data
+             * @description The project's data level
+             * @enum {string}
+             */
+            data: "off" | "summaries" | "details";
+            /**
+             * Key Status
+             * @default none
+             * @enum {string}
+             */
+            key_status?: "none" | "ok" | "invalid" | "unchecked";
+            /** Model */
+            model?: string | null;
+            /**
+             * Needs Paid Key
+             * @description The model works only with a paid-tier API key of the provider
+             * @default false
+             */
+            needs_paid_key?: boolean;
+            /** Reason */
+            reason?: ("no_key" | "key_invalid" | "off" | "project_data_off" | "residency" | "budget") | null;
+            /** Tasks */
+            tasks?: ("explain" | "choose_model" | "setup_analysis" | "report_plan")[];
+        };
+        /**
+         * AssistantFallback
+         * @description The model path was not taken or did not finish: show the deterministic path of the
+         *     task. ``code`` is set by the server from ``kind``.
+         * @example {
+         *       "code": "ASSISTANT_NO_KEY",
+         *       "kind": "no_key"
+         *     }
+         */
+        AssistantFallback: {
+            code: components["schemas"]["ErrorCode"];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "no_key" | "key_invalid" | "off" | "project_data_off" | "residency" | "budget" | "timeout" | "model_error" | "invalid_output" | "blocked";
+        };
+        /**
+         * AssistantKeySet
+         * @description ``PUT /v1/tenants/{tenant_id}/assistant/key``: your own Gemini API key for this
+         *     workspace. It replaces the key you stored before. It is stored sealed, it is never
+         *     returned, and it is used for your own requests only.
+         *
+         *     This model has no example and is in no exported schema file: a secret never round-trips
+         *     through a dump (``model_dump`` and ``repr`` show ``**********``).
+         */
+        AssistantKeySet: {
+            /**
+             * Key
+             * Format: password
+             * @description The API key (write-only)
+             */
+            key: string;
+        };
+        /**
+         * AssistantKeyView
+         * @description ``GET`` and ``PUT /v1/tenants/{tenant_id}/assistant/key``: what the app may know about
+         *     your key. Never the key.
+         * @example {
+         *       "checked_at": "2026-10-15T09:30:00Z",
+         *       "hint": "x7Qd",
+         *       "status": "ok"
+         *     }
+         * @example {
+         *       "status": "none"
+         *     }
+         * @example {
+         *       "hint": "x7Qd",
+         *       "status": "unchecked"
+         *     }
+         */
+        AssistantKeyView: {
+            /**
+             * Checked At
+             * @description When the provider last accepted or refused the key
+             */
+            checked_at?: string | null;
+            /**
+             * Hint
+             * @description The last four characters of the key
+             */
+            hint?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "none" | "ok" | "invalid" | "unchecked";
+        };
+        /**
+         * AssistantMessage
+         * @description One turn of a conversation: plain text. A ``user`` turn has no ``sig``. An
+         *     ``assistant`` turn carries the ``sig`` the server returned with it, unchanged (the server
+         *     stores no conversation: the browser holds the history and the signature proves it).
+         * @example {
+         *       "role": "user",
+         *       "text": "Why did this run fail?"
+         *     }
+         * @example {
+         *       "role": "assistant",
+         *       "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+         *       "text": "The data has no rows for March."
+         *     }
+         */
+        AssistantMessage: {
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /** Sig */
+            sig?: string | null;
+            /** Text */
+            text: string;
+        };
+        /**
+         * AssistantTurnRequest
+         * @description ``POST /v1/assistant/turns``: one turn of one task.
+         *
+         *     ``messages`` is the conversation so far plus the new message: it starts and ends with a
+         *     ``user`` turn and the roles alternate. ``conversation_id`` is ``None`` on the first
+         *     message (the server makes one). ``context`` is what the person's page shows.
+         * @example {
+         *       "context": {
+         *         "id": "mdl_01jaf3q2x8m9v7k5h4g3f2e1d0",
+         *         "kind": "model",
+         *         "version": 3
+         *       },
+         *       "messages": [
+         *         {
+         *           "role": "user",
+         *           "text": "Can I trust this model?"
+         *         }
+         *       ],
+         *       "task": "explain"
+         *     }
+         * @example {
+         *       "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *       "messages": [
+         *         {
+         *           "role": "user",
+         *           "text": "I want to know what my TV spend adds."
+         *         },
+         *         {
+         *           "role": "assistant",
+         *           "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+         *           "text": "A marketing mix model fits."
+         *         },
+         *         {
+         *           "role": "user",
+         *           "text": "I have weekly data for six markets."
+         *         }
+         *       ],
+         *       "task": "choose_model"
+         *     }
+         */
+        AssistantTurnRequest: {
+            context?: components["schemas"]["PageContext"] | null;
+            /** Conversation Id */
+            conversation_id?: string | null;
+            /** Messages */
+            messages: components["schemas"]["AssistantMessage"][];
+            /**
+             * Task
+             * @enum {string}
+             */
+            task: "explain" | "choose_model" | "setup_analysis";
+        };
+        /**
+         * AssistantTurnResponse
+         * @description The answer to an :class:`AssistantTurnRequest`: either the model's answer (``reply``,
+         *     the structured ``result`` of the task and any ``proposals``) or a ``fallback``.
+         *
+         *     Send ``reply`` back unchanged in the next request's ``messages``. With a ``fallback``
+         *     there is no reply: show the deterministic path of the task.
+         * @example {
+         *       "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *       "proposals": [
+         *         {
+         *           "body": {
+         *             "kind": "fit",
+         *             "revision": 2,
+         *             "spec_id": "spc_01jaf3q2x8m9v7k5h4g3f2e1d0"
+         *           },
+         *           "id": "prp_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *           "operation_id": "create_run",
+         *           "summary": {
+         *             "action": "Fit the model",
+         *             "settings": [
+         *               {
+         *                 "label": "Kind",
+         *                 "value": "fit"
+         *               }
+         *             ],
+         *             "target": "sales-forecast, revision 2"
+         *           }
+         *         }
+         *       ],
+         *       "reply": {
+         *         "role": "assistant",
+         *         "sig": "q3Jx8m1V0bYH7kQf2nTzL5cWd9pR4sAe6uGiOjKvXyw",
+         *         "text": "The model did not settle on one answer."
+         *       },
+         *       "result": {
+         *         "kind": "explanation",
+         *         "next": [
+         *           "fit_again",
+         *           "open_scorecard"
+         *         ],
+         *         "terms": [
+         *           "r_hat"
+         *         ],
+         *         "text": "The model did not settle on one answer, so its numbers can change if you fit it again."
+         *       },
+         *       "task": "explain",
+         *       "usage": {
+         *         "input_tokens": 3120,
+         *         "model": "gemini-3.1-flash-lite",
+         *         "model_calls": 3,
+         *         "output_tokens": 212,
+         *         "thought_tokens": 0,
+         *         "tool_calls": 2,
+         *         "total_tokens": 3332
+         *       }
+         *     }
+         * @example {
+         *       "conversation_id": "acv_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *       "fallback": {
+         *         "code": "ASSISTANT_NO_KEY",
+         *         "kind": "no_key"
+         *       },
+         *       "task": "choose_model",
+         *       "usage": {
+         *         "input_tokens": 0,
+         *         "output_tokens": 0,
+         *         "thought_tokens": 0,
+         *         "total_tokens": 0
+         *       }
+         *     }
+         */
+        AssistantTurnResponse: {
+            /** Conversation Id */
+            conversation_id: string;
+            fallback?: components["schemas"]["AssistantFallback"] | null;
+            /** Proposals */
+            proposals?: components["schemas"]["Proposal"][];
+            reply?: components["schemas"]["AssistantMessage"] | null;
+            /** Result */
+            result?: (components["schemas"]["Explanation"] | components["schemas"]["ChooserPlan"] | components["schemas"]["SetupPlan"]) | null;
+            /**
+             * Task
+             * @enum {string}
+             */
+            task: "explain" | "choose_model" | "setup_analysis";
+            usage: components["schemas"]["AssistantUsage"];
+        };
+        /**
+         * AssistantUsage
+         * @description What one turn spent: counts only (all model calls of the turn together).
+         * @example {
+         *       "input_tokens": 3120,
+         *       "model": "gemini-3.1-flash-lite",
+         *       "model_calls": 3,
+         *       "output_tokens": 212,
+         *       "thought_tokens": 0,
+         *       "tool_calls": 2,
+         *       "total_tokens": 3332
+         *     }
+         */
+        AssistantUsage: {
+            /** Input Tokens */
+            input_tokens: number;
+            /** Model */
+            model?: string | null;
+            /**
+             * Model Calls
+             * @default 0
+             */
+            model_calls?: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Thought Tokens */
+            thought_tokens: number;
+            /**
+             * Tool Calls
+             * @default 0
+             */
+            tool_calls?: number;
+            /**
+             * Total Tokens
+             * @description What the daily allowance counts
+             */
+            total_tokens: number;
+        };
+        /**
          * AuditAction
          * @description Audited actions (``<resource>.<verb>``). New actions are additive.
          * @enum {string}
          */
-        AuditAction: "auth.login" | "auth.login_failed" | "auth.logout" | "tenant.create" | "tenant.update" | "tenant.suspend" | "tenant.reactivate" | "tenant.delete" | "project.create" | "project.update" | "project.delete" | "member.add" | "member.update" | "member.remove" | "token.create" | "token.revoke" | "token.auth_failed" | "quota.update" | "quota.delete" | "quota.denied" | "kill_switch.update" | "executor.evidence_update" | "executor.update" | "run.create" | "run.cancel" | "run.integrity_failure" | "dataset.download" | "model.artifact_link" | "endpoint.promote" | "plugin.publish" | "plugin.yank" | "event.rejected" | "auth.signup" | "auth.signup_rejected" | "auth.email_verified" | "auth.signup_flagged" | "auth.signup_review" | "tenant.verification_update" | "tenant.deletion_request" | "tenant.deletion_cancel" | "tenant.deletion_retry" | "tenant.purged" | "tenant.export" | "project.guided_lock" | "endpoint.create" | "endpoint.promote_override" | "endpoint.rollback" | "endpoint.delete" | "webhook.create" | "webhook.update" | "webhook.delete" | "webhook.secret_rotate" | "webhook.replay" | "webhook.disabled" | "webhook.url_blocked" | "plot.embed_create" | "plot.embed_revoke" | "workflow.create" | "workflow.revision" | "workflow.update" | "workflow.delete" | "workflow.run" | "workflow.run_cancel" | "workflow.schedule_create" | "workflow.schedule_update" | "workflow.schedule_delete" | "workflow.trigger_create" | "workflow.trigger_delete" | "policy.create" | "policy.update" | "policy.delete" | "model.validation_request" | "model.validation_transition" | "model.approve" | "model.reject" | "model.deprecate" | "model.evidence_export" | "endpoint.promote_not_validated" | "dataset.about_update" | "run.update" | "run.log" | "experiment.create" | "experiment.update" | "experiment.delete" | "run_view.save" | "run_view.delete" | "dashboard.create" | "dashboard.publish" | "dashboard.archive" | "dashboard.grant" | "dashboard.ungrant" | "dashboard.share_create" | "dashboard.share_revoke" | "dashboard.share_unlock_failed" | "dashboard.actuals_submit" | "dashboard.readout_review" | "dashboard.refit_request" | "dashboard.refit_decide" | "dashboard.upgraded" | "dashboard.readout_keep" | "dashboard.batch_download" | "library.create" | "library.revise" | "library.archive" | "library.promote" | "catalog.describe" | "sample.install" | "sample.join" | "sample.retry" | "sample.retire" | "plugin.claim" | "plugin.approval_request" | "plugin.approve" | "plugin.reject" | "plugin.purge" | "plugin.settings_update" | "plugin.uploader_attest" | "plugin.uploader_revoke" | "dashboard.chat_settings" | "dashboard.chat_transcript_delete" | "dashboard.read_token_create" | "dashboard.read_token_revoke";
+        AuditAction: "auth.login" | "auth.login_failed" | "auth.logout" | "tenant.create" | "tenant.update" | "tenant.suspend" | "tenant.reactivate" | "tenant.delete" | "project.create" | "project.update" | "project.delete" | "member.add" | "member.update" | "member.remove" | "token.create" | "token.revoke" | "token.auth_failed" | "quota.update" | "quota.delete" | "quota.denied" | "kill_switch.update" | "executor.evidence_update" | "executor.update" | "run.create" | "run.cancel" | "run.integrity_failure" | "dataset.download" | "model.artifact_link" | "endpoint.promote" | "plugin.publish" | "plugin.yank" | "event.rejected" | "auth.signup" | "auth.signup_rejected" | "auth.email_verified" | "auth.signup_flagged" | "auth.signup_review" | "tenant.verification_update" | "tenant.deletion_request" | "tenant.deletion_cancel" | "tenant.deletion_retry" | "tenant.purged" | "tenant.export" | "project.guided_lock" | "endpoint.create" | "endpoint.promote_override" | "endpoint.rollback" | "endpoint.delete" | "webhook.create" | "webhook.update" | "webhook.delete" | "webhook.secret_rotate" | "webhook.replay" | "webhook.disabled" | "webhook.url_blocked" | "plot.embed_create" | "plot.embed_revoke" | "workflow.create" | "workflow.revision" | "workflow.update" | "workflow.delete" | "workflow.run" | "workflow.run_cancel" | "workflow.schedule_create" | "workflow.schedule_update" | "workflow.schedule_delete" | "workflow.trigger_create" | "workflow.trigger_delete" | "policy.create" | "policy.update" | "policy.delete" | "model.validation_request" | "model.validation_transition" | "model.approve" | "model.reject" | "model.deprecate" | "model.evidence_export" | "endpoint.promote_not_validated" | "dataset.about_update" | "run.update" | "run.log" | "experiment.create" | "experiment.update" | "experiment.delete" | "run_view.save" | "run_view.delete" | "dashboard.create" | "dashboard.publish" | "dashboard.archive" | "dashboard.grant" | "dashboard.ungrant" | "dashboard.share_create" | "dashboard.share_revoke" | "dashboard.share_unlock_failed" | "dashboard.actuals_submit" | "dashboard.readout_review" | "dashboard.refit_request" | "dashboard.refit_decide" | "dashboard.upgraded" | "dashboard.readout_keep" | "dashboard.batch_download" | "library.create" | "library.revise" | "library.archive" | "library.promote" | "catalog.describe" | "sample.install" | "sample.join" | "sample.retry" | "sample.retire" | "plugin.claim" | "plugin.approval_request" | "plugin.approve" | "plugin.reject" | "plugin.purge" | "plugin.settings_update" | "plugin.uploader_attest" | "plugin.uploader_revoke" | "dashboard.chat_settings" | "dashboard.chat_transcript_delete" | "dashboard.read_token_create" | "dashboard.read_token_revoke" | "report_template.upload" | "report_template.refuse" | "report_template.delete" | "report.export" | "report.download" | "assistant.key_set" | "assistant.key_delete" | "assistant.key_refused";
         /**
          * AuditEvent
          * @description One audit row. ``tenant_id`` is ``None`` for platform-level actions.
@@ -6863,6 +7506,22 @@ export interface components {
              * @enum {string}
              */
             kind: "budget_scale";
+        };
+        /**
+         * BuiltinTemplateRef
+         * @description One of :data:`BUILTIN_TEMPLATES` (its files are in the runner image; no input).
+         */
+        BuiltinTemplateRef: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "builtin";
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "light" | "midnight";
         };
         /**
          * BundleManifest
@@ -8244,6 +8903,16 @@ export interface components {
             /** Size */
             size: number;
         };
+        /**
+         * ChooserAnswer
+         * @description One answered question (``values``: one choice, or several for ``multiple``).
+         */
+        ChooserAnswer: {
+            /** Question Id */
+            question_id: string;
+            /** Values */
+            values: string[];
+        };
         /** ChooserChoice */
         ChooserChoice: {
             /** Help Plain */
@@ -8252,6 +8921,38 @@ export interface components {
             label: string;
             /** Value */
             value: string;
+        };
+        /**
+         * ChooserPlan
+         * @description The result of ``choose_model``: answers to the questions of "Help me choose", with the
+         *     reasons. The server then ranks the catalog with the same function as "Help me choose"
+         *     (``recommendations``), so the model cannot invent a recommendation.
+         * @example {
+         *       "answers": [
+         *         {
+         *           "question_id": "goal",
+         *           "values": [
+         *             "forecast"
+         *           ]
+         *         }
+         *       ],
+         *       "kind": "chooser",
+         *       "reasons": [
+         *         "You want to know next quarter's sales."
+         *       ]
+         *     }
+         */
+        ChooserPlan: {
+            /** Answers */
+            answers?: components["schemas"]["ChooserAnswer"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "chooser";
+            /** Reasons */
+            reasons?: string[];
+            recommendations?: components["schemas"]["ChooserResult"] | null;
         };
         /**
          * ChooserQuestion
@@ -11657,6 +12358,10 @@ export interface components {
          * DetectRolesRequest
          * @description ``POST /v1/guided/detect-roles``: exactly one of ``dataset`` (a stored version:
          *     its schema and profile are used) or ``columns`` (profiled in the browser).
+         *
+         *     With ``dataset``, ``stored`` asks for answers in the dataset's own dims and variables
+         *     (what a draft on ``GuidedAnswers.stored_dataset`` takes) instead of the columns of the
+         *     upload the version was ingested from.
          * @example {
          *       "columns": [
          *         {
@@ -11698,6 +12403,12 @@ export interface components {
             columns?: components["schemas"]["ColumnProfile"][] | null;
             /** Dataset */
             dataset?: string | null;
+            /**
+             * Stored
+             * @description v0.23, with 'dataset': suggest the dataset's own dims and variables, for a draft that uses the stored dataset as it is
+             * @default false
+             */
+            stored?: boolean;
             /** Template Id */
             template_id: string;
         };
@@ -12737,7 +13448,7 @@ export interface components {
          * @description Stable error codes. See :data:`ERROR_INFO` for HTTP status and titles.
          * @enum {string}
          */
-        ErrorCode: "SCHEMA_INVALID" | "SPEC_PARSE_ERROR" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_API_VERSION" | "REF_UNRESOLVED" | "SETTINGS_INVALID" | "BINDING_INVALID" | "SPLIT_INVALID" | "LEAKAGE_RISK" | "DIM_POLICY_LOOSENED" | "SCHEMA_DYNAMIC" | "SIDE_TABLE_COVERAGE" | "PLOT_UNSAFE" | "UNSEEN_LEVELS" | "COORD_NOT_ALLOWED" | "HORIZON_EXCEEDS_FIT" | "MISSING_FUTURE_COVARIATE" | "NON_CONTIGUOUS_EXTENSION" | "CAPABILITY_UNSUPPORTED" | "RECURSIVE_UNSUPPORTED" | "MODE_NOT_SUPPORTED" | "QUOTA_EXCEEDED" | "RATE_LIMITED" | "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "IDEMPOTENCY_CONFLICT" | "PRECONDITION_FAILED" | "USER_CODE_ERROR" | "RESOURCE_EXHAUSTED" | "INFRA_ERROR" | "INTEGRITY_FAILURE" | "TIMEOUT" | "SANDBOX_VIOLATION" | "CANCELLED" | "INTERNAL_ERROR" | "GUIDED_ANSWERS_INVALID" | "BUSINESS_PRIORS_INVALID" | "CALIBRATION_UNSUPPORTED" | "IMPORT_UNSUPPORTED" | "SCENARIO_OUT_OF_RANGE" | "PROMOTION_BLOCKED" | "OVERRIDE_REQUIRED" | "WEBHOOK_URL_BLOCKED" | "WEBHOOK_SIGNATURE_INVALID" | "EMBED_NOT_ALLOWED" | "LINK_EXPIRED" | "EMAIL_NOT_ALLOWED" | "TERMS_NOT_ACCEPTED" | "EMAIL_NOT_VERIFIED" | "IDENTITY_VERIFICATION_REQUIRED" | "ABOUT_INCOMPLETE" | "CHOOSER_ANSWER_INVALID" | "WORKFLOW_INVALID" | "EXPRESSION_INVALID" | "EXPRESSION_ERROR" | "NODE_UNKNOWN" | "SCHEDULE_INVALID" | "WORKFLOW_NOT_RUNNABLE" | "POLICY_INVALID" | "VALIDATION_TRANSITION_INVALID" | "SELF_APPROVAL_FORBIDDEN" | "NOT_VALIDATED" | "EXPLORE_INVALID" | "OPTIMIZE_INFEASIBLE" | "ACTUALS_NOT_SUPPORTED" | "ACTUALS_INVALID" | "NOT_READY" | "INGEST_UNSAFE_FILE" | "DASHBOARD_NOT_PUBLISHED" | "DASHBOARD_INPUT_DISABLED" | "DASHBOARD_LIVE_PAUSED" | "DASHBOARD_RUN_LIMIT" | "DASHBOARD_SPEC_STALE" | "SHARE_PASSCODE_REQUIRED" | "SHARE_PASSCODE_INVALID" | "SHARE_LOCKED" | "INVALID_ROLE_SCOPE" | "DASHBOARD_INPUT_INVALID" | "DASHBOARD_BATCH_TOO_LARGE" | "DASHBOARD_DOWNLOAD_GONE" | "DASHBOARD_LAYOUT_RETIRED" | "LIBRARY_INVALID" | "LIBRARY_DATA_SHAPE" | "SCHEMA_UNSAFE" | "EXTENSION_UNAVAILABLE" | "SAMPLES_DISABLED" | "PREVIEW_DISABLED" | "PLUGIN_REFUSED" | "PLUGIN_NAMESPACE_TAKEN" | "PLUGIN_VERSION_EXISTS" | "PLUGIN_STATE_CONFLICT" | "PLUGIN_UNAVAILABLE" | "UPLOADED_CODE_NOT_SHAREABLE" | "UNTRUSTED_PLACEMENT_UNAVAILABLE" | "REAUTH_REQUIRED" | "CHAT_DISABLED" | "CHAT_UNAVAILABLE" | "CHAT_BUDGET_EXHAUSTED" | "CHAT_HISTORY_INVALID" | "READ_TOKEN_LIMIT";
+        ErrorCode: "SCHEMA_INVALID" | "SPEC_PARSE_ERROR" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_API_VERSION" | "REF_UNRESOLVED" | "SETTINGS_INVALID" | "BINDING_INVALID" | "SPLIT_INVALID" | "LEAKAGE_RISK" | "DIM_POLICY_LOOSENED" | "SCHEMA_DYNAMIC" | "SIDE_TABLE_COVERAGE" | "PLOT_UNSAFE" | "UNSEEN_LEVELS" | "COORD_NOT_ALLOWED" | "HORIZON_EXCEEDS_FIT" | "MISSING_FUTURE_COVARIATE" | "NON_CONTIGUOUS_EXTENSION" | "CAPABILITY_UNSUPPORTED" | "RECURSIVE_UNSUPPORTED" | "MODE_NOT_SUPPORTED" | "QUOTA_EXCEEDED" | "RATE_LIMITED" | "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "IDEMPOTENCY_CONFLICT" | "PRECONDITION_FAILED" | "USER_CODE_ERROR" | "RESOURCE_EXHAUSTED" | "INFRA_ERROR" | "INTEGRITY_FAILURE" | "TIMEOUT" | "SANDBOX_VIOLATION" | "CANCELLED" | "INTERNAL_ERROR" | "GUIDED_ANSWERS_INVALID" | "BUSINESS_PRIORS_INVALID" | "CALIBRATION_UNSUPPORTED" | "IMPORT_UNSUPPORTED" | "SCENARIO_OUT_OF_RANGE" | "PROMOTION_BLOCKED" | "OVERRIDE_REQUIRED" | "WEBHOOK_URL_BLOCKED" | "WEBHOOK_SIGNATURE_INVALID" | "EMBED_NOT_ALLOWED" | "LINK_EXPIRED" | "EMAIL_NOT_ALLOWED" | "TERMS_NOT_ACCEPTED" | "EMAIL_NOT_VERIFIED" | "IDENTITY_VERIFICATION_REQUIRED" | "ABOUT_INCOMPLETE" | "CHOOSER_ANSWER_INVALID" | "WORKFLOW_INVALID" | "EXPRESSION_INVALID" | "EXPRESSION_ERROR" | "NODE_UNKNOWN" | "SCHEDULE_INVALID" | "WORKFLOW_NOT_RUNNABLE" | "POLICY_INVALID" | "VALIDATION_TRANSITION_INVALID" | "SELF_APPROVAL_FORBIDDEN" | "NOT_VALIDATED" | "EXPLORE_INVALID" | "OPTIMIZE_INFEASIBLE" | "ACTUALS_NOT_SUPPORTED" | "ACTUALS_INVALID" | "NOT_READY" | "INGEST_UNSAFE_FILE" | "DASHBOARD_NOT_PUBLISHED" | "DASHBOARD_INPUT_DISABLED" | "DASHBOARD_LIVE_PAUSED" | "DASHBOARD_RUN_LIMIT" | "DASHBOARD_SPEC_STALE" | "SHARE_PASSCODE_REQUIRED" | "SHARE_PASSCODE_INVALID" | "SHARE_LOCKED" | "INVALID_ROLE_SCOPE" | "DASHBOARD_INPUT_INVALID" | "DASHBOARD_BATCH_TOO_LARGE" | "DASHBOARD_DOWNLOAD_GONE" | "DASHBOARD_LAYOUT_RETIRED" | "LIBRARY_INVALID" | "LIBRARY_DATA_SHAPE" | "SCHEMA_UNSAFE" | "EXTENSION_UNAVAILABLE" | "SAMPLES_DISABLED" | "PREVIEW_DISABLED" | "PLUGIN_REFUSED" | "PLUGIN_NAMESPACE_TAKEN" | "PLUGIN_VERSION_EXISTS" | "PLUGIN_STATE_CONFLICT" | "PLUGIN_UNAVAILABLE" | "UPLOADED_CODE_NOT_SHAREABLE" | "UNTRUSTED_PLACEMENT_UNAVAILABLE" | "REAUTH_REQUIRED" | "CHAT_DISABLED" | "CHAT_UNAVAILABLE" | "CHAT_BUDGET_EXHAUSTED" | "CHAT_HISTORY_INVALID" | "READ_TOKEN_LIMIT" | "ASSISTANT_NO_KEY" | "ASSISTANT_KEY_INVALID" | "ASSISTANT_UNAVAILABLE" | "ASSISTANT_BUDGET_EXHAUSTED";
         /**
          * ErrorPayload
          * @description ``error``: the run failed; ``message`` is platform-authored, plugin text is untrusted.
@@ -13582,6 +14293,35 @@ export interface components {
             add?: string[];
             /** Remove */
             remove?: string[];
+        };
+        /**
+         * Explanation
+         * @description The result of ``explain``. ``terms`` are glossary keys the app can explain;
+         *     ``next`` are next steps, most useful first.
+         * @example {
+         *       "kind": "explanation",
+         *       "next": [
+         *         "fit_again",
+         *         "open_scorecard"
+         *       ],
+         *       "terms": [
+         *         "r_hat"
+         *       ],
+         *       "text": "The model did not settle on one answer, so its numbers can change if you fit it again."
+         *     }
+         */
+        Explanation: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "explanation";
+            /** Next */
+            next?: ("open_guided" | "help_me_choose" | "check_data" | "add_data" | "fix_spec" | "fit_again" | "open_scorecard" | "open_explorer" | "export_report" | "ask_admin" | "read_guide")[];
+            /** Terms */
+            terms?: string[];
+            /** Text */
+            text: string;
         };
         /**
          * Exploration
@@ -14629,6 +15369,12 @@ export interface components {
          *     Column answers are *column names* of the upload (a list for ``columns`` questions).
          *     ``dataset`` names the dataset the upload will become (``dataset://<project>/<name>``);
          *     ``columns`` (optional) lets the draft use detected types and frequencies.
+         *
+         *     v0.23: give ``stored_dataset`` instead of ``dataset`` to use a dataset version that is
+         *     already stored, as it is. Column answers then name its *dims and variables* (a wide
+         *     question takes the one variable that holds every channel), nothing is ingested and the
+         *     draft has no mapping; ``columns`` and a ``format`` other than the default describe an
+         *     upload and are refused.
          * @example {
          *       "answers": {
          *         "controls": [
@@ -14661,9 +15407,9 @@ export interface components {
             columns?: components["schemas"]["ColumnProfile"][] | null;
             /**
              * Dataset
-             * @description Name of the dataset the upload becomes
+             * @description Name of the dataset the upload becomes (not with 'stored_dataset')
              */
-            dataset: string;
+            dataset?: string | null;
             /**
              * Format
              * @description The upload's format; for 'mff' (M3) column answers name VariableName values, Period and the MFF key columns
@@ -14678,6 +15424,11 @@ export interface components {
              * @description Name of the spec (and model) to create
              */
             name: string;
+            /**
+             * Stored Dataset
+             * @description v0.23: a stored dataset version of the request's project to use as it is, instead of an upload (no version: the latest)
+             */
+            stored_dataset?: string | null;
             /** Template Id */
             template_id: string;
         };
@@ -14717,7 +15468,8 @@ export interface components {
         /**
          * GuidedDraft
          * @description The draft a template and its answers produce: how to ingest the upload, the spec,
-         *     the spec as YAML ("View as YAML") and anything worth a second look.
+         *     the spec as YAML ("View as YAML") and anything worth a second look. ``mapping`` is
+         *     ``null`` for a draft on a stored dataset (v0.23): there is nothing to ingest.
          * @example {
          *       "dataset_ref": "dataset://growth/eu_media_weekly@latest",
          *       "issues": [],
@@ -14773,7 +15525,7 @@ export interface components {
             dataset_ref: string;
             /** Issues */
             issues?: components["schemas"]["Issue"][];
-            mapping: components["schemas"]["IngestMapping"];
+            mapping: components["schemas"]["IngestMapping"] | null;
             /** Spec */
             spec: {
                 [key: string]: components["schemas"]["JsonValue"];
@@ -15845,8 +16597,17 @@ export interface components {
          *       "chat_enabled": false,
          *       "reason": "model provider incident"
          *     }
+         * @example {
+         *       "assistant_enabled": false,
+         *       "reason": "model provider incident"
+         *     }
          */
         KillSwitchUpdate: {
+            /**
+             * Assistant Enabled
+             * @description v0.24: turn the assistant off (or on again) for every tenant
+             */
+            assistant_enabled?: boolean | null;
             /**
              * Cancel Untrusted Runs
              * @description Also cancel every unfinished run of tenant-uploaded code, queued or already placed on an executor. Requires untrusted_execution_enabled=false in the same update. Without it, pausing only holds new work and in-flight runs continue
@@ -15887,6 +16648,12 @@ export interface components {
          *     }
          */
         KillSwitches: {
+            /**
+             * Assistant Enabled
+             * @description v0.24. Off: no assistant task reaches a model (each task takes its deterministic path)
+             * @default true
+             */
+            assistant_enabled?: boolean;
             /**
              * Chat Enabled
              * @description Off: no dashboard chat turn reaches a model
@@ -19280,6 +20047,34 @@ export interface components {
             source: "upload" | "base";
         };
         /**
+         * PageContext
+         * @description The thing on the person's page: a kind, an id and, for a dataset, a spec or a model,
+         *     its version (a spec's revision). No text.
+         * @example {
+         *       "id": "mdl_01jaf3q2x8m9v7k5h4g3f2e1d0",
+         *       "kind": "model",
+         *       "version": 3
+         *     }
+         * @example {
+         *       "id": "run_01jaf3q2x8m9v7k5h4g3f2e1d0",
+         *       "kind": "run"
+         *     }
+         */
+        PageContext: {
+            /**
+             * Id
+             * @example run_01jaf3q2x8m9v7k5h4g3f2e1d0
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "dataset" | "spec" | "run" | "model" | "exploration" | "workflow" | "report";
+            /** Version */
+            version?: number | null;
+        };
+        /**
          * Page[ApiToken]
          * @example {
          *       "items": [],
@@ -19484,6 +20279,19 @@ export interface components {
         Page_Experiment_: {
             /** Items */
             items: components["schemas"]["Experiment"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
+        /**
+         * Page[Exploration]
+         * @example {
+         *       "items": [],
+         *       "next_cursor": "eyJpZCI6InJ1bl8wMWphZiJ9"
+         *     }
+         */
+        Page_Exploration_: {
+            /** Items */
+            items: components["schemas"]["Exploration"][];
             /** Next Cursor */
             next_cursor?: string | null;
         };
@@ -20107,6 +20915,45 @@ export interface components {
             accepted: number;
             /** Unchanged */
             unchanged: number;
+        };
+        /**
+         * PdfMargins
+         * @description The space kept free around the content of a PDF report, in percent of the page.
+         */
+        PdfMargins: {
+            /**
+             * Bottom
+             * @default 10
+             */
+            bottom?: number;
+            /**
+             * Left
+             * @default 10
+             */
+            left?: number;
+            /**
+             * Right
+             * @default 10
+             */
+            right?: number;
+            /**
+             * Top
+             * @default 10
+             */
+            top?: number;
+        };
+        /**
+         * PdfOptions
+         * @description How a PDF report is placed on the background pages of its template.
+         */
+        PdfOptions: {
+            margins?: components["schemas"]["PdfMargins"];
+            /**
+             * Text Tone
+             * @default dark
+             * @enum {string}
+             */
+            text_tone?: "dark" | "light";
         };
         /**
          * PictureBlock
@@ -21896,6 +22743,11 @@ export interface components {
          */
         Project: {
             /**
+             * Assistant Data
+             * @description v0.24: what the assistant may send to the model provider about this project, as a project admin set it (mapi_spec.assistant.AssistantData; never raw rows). Left out while no admin has chosen: the server's default applies
+             */
+            assistant_data?: ("off" | "summaries" | "details") | null;
+            /**
              * Created At
              * Format: date-time
              */
@@ -21958,8 +22810,16 @@ export interface components {
          * @example {
          *       "guided_locked": true
          *     }
+         * @example {
+         *       "assistant_data": "summaries"
+         *     }
          */
         ProjectUpdate: {
+            /**
+             * Assistant Data
+             * @description v0.24: what the assistant may send to the model provider about this project: off (catalog text and the person's own words only), summaries (also names, schema, metrics, scorecard, problems and captions) or details (also column profiles, the end of a run log and spec text). Never raw rows
+             */
+            assistant_data?: ("off" | "summaries" | "details") | null;
             /** Description */
             description?: string | null;
             /**
@@ -21997,6 +22857,81 @@ export interface components {
             reasons?: components["schemas"]["GateReason"][];
             /** Scorecard Overall */
             scorecard_overall?: ("pass" | "warn" | "fail") | null;
+        };
+        /**
+         * Proposal
+         * @description An action the model proposed. Nothing ran. When the person confirms, the browser calls
+         *     ``operation_id`` with ``path_params`` and ``body`` and the header ``Idempotency-Key:
+         *     asst-<id>`` (:func:`proposal_idempotency_key`), in the person's own session.
+         *
+         *     ``body`` passed the operation's own request DTO on the server. ``fit_after`` (only with
+         *     ``create_spec``): after the spec is saved, the same confirmation starts a fit of its
+         *     first revision.
+         * @example {
+         *       "body": {
+         *         "kind": "fit",
+         *         "revision": 2,
+         *         "spec_id": "spc_01jaf3q2x8m9v7k5h4g3f2e1d0"
+         *       },
+         *       "id": "prp_01jaf3t1v2w3x4y5z6a7b8c9d0",
+         *       "operation_id": "create_run",
+         *       "summary": {
+         *         "action": "Fit the model",
+         *         "settings": [
+         *           {
+         *             "label": "Kind",
+         *             "value": "fit"
+         *           }
+         *         ],
+         *         "target": "sales-forecast, revision 2"
+         *       }
+         *     }
+         */
+        Proposal: {
+            /** Body */
+            body: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /**
+             * Fit After
+             * @default false
+             */
+            fit_after?: boolean;
+            /** Id */
+            id: string;
+            /**
+             * Operation Id
+             * @enum {string}
+             */
+            operation_id: "create_spec" | "create_run" | "explore_dataset_version" | "explore_model_version" | "create_model_report" | "start_workflow_run";
+            /** Path Params */
+            path_params?: {
+                [key: string]: string;
+            };
+            summary: components["schemas"]["ProposalSummary"];
+        };
+        /**
+         * ProposalField
+         * @description One setting of a proposal as the confirmation card lists it.
+         */
+        ProposalField: {
+            /** Label */
+            label: string;
+            /** Value */
+            value: string;
+        };
+        /**
+         * ProposalSummary
+         * @description What the confirmation card shows. The server writes it from the validated body, never
+         *     from the model's prose.
+         */
+        ProposalSummary: {
+            /** Action */
+            action: string;
+            /** Settings */
+            settings?: components["schemas"]["ProposalField"][];
+            /** Target */
+            target: string;
         };
         /**
          * PurgedKFoldPlan
@@ -22047,6 +22982,11 @@ export interface components {
             answer?: components["schemas"]["JsonValue"];
             /** Candidates */
             candidates?: components["schemas"]["RoleCandidate"][];
+            /**
+             * Options
+             * @description v0.23, stored datasets: every dim or variable that can answer a column question, whatever it is called (empty: the dataset cannot answer it)
+             */
+            options?: string[] | null;
             /** Question Id */
             question_id: string;
         };
@@ -22782,6 +23722,453 @@ export interface components {
             workflow_id?: string | null;
         };
         /**
+         * ReportChartImage
+         * @description A PNG picture of one chart of the model version, made by the caller (the web app
+         *     draws an interactive chart and attaches it). ``plot_id`` must be an interactive (Plotly)
+         *     chart of the model version that is in the report: a picture for another id is refused
+         *     (``422``), not ignored. The platform never trusts the bytes: only the sandboxed run
+         *     decodes them.
+         */
+        ReportChartImage: {
+            /** Plot Id */
+            plot_id: string;
+            /** Png Base64 */
+            png_base64: string;
+        };
+        /**
+         * ReportChartNote
+         * @description What one chart shows, for a business reader: ``finding`` is the chart's title in the
+         *     report (a sentence that states the finding) and ``so_what`` is what it means for the
+         *     reader.
+         */
+        ReportChartNote: {
+            /** Chart Id */
+            chart_id: string;
+            /** Finding */
+            finding: string;
+            /** So What */
+            so_what?: string | null;
+        };
+        /**
+         * ReportChartOutcome
+         * @description What became of one chart of the job: a picture (``drawn``), a visible note, or (v0.24,
+         *     ``reason == "left_out"``) a line on the Caveats page because the narrative left it out.
+         */
+        ReportChartOutcome: {
+            /** Drawn */
+            drawn: boolean;
+            /** Id */
+            id: string;
+            /** Message */
+            message?: string | null;
+            /** Reason */
+            reason?: ("no_image" | "unsafe" | "too_large" | "renderer_missing" | "render_failed" | "image_invalid" | "data_missing" | "left_out") | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * ReportExport
+         * @description An export of a report. ``ready``: download it from ``/v1/reports/{id}/download``
+         *     until ``expires_at``. ``charts`` says, for each chart, whether it is a picture in the
+         *     file or a note with its reason. ``reused``: an earlier export of the same request was
+         *     returned and nothing ran.
+         * @example {
+         *       "created_at": "2026-10-15T09:30:00Z",
+         *       "expires_at": "2026-10-15T09:30:00Z",
+         *       "filename": "sales-mmm-v3-report.pptx",
+         *       "format": "pptx",
+         *       "id": "rpt_01jbz3q2x8m9v7k5h4g3f2e1d1",
+         *       "model_id": "mdl_01jaf3q2x8m9v7k5h4g3f2e1d0",
+         *       "model_name": "sales-mmm",
+         *       "run_id": "run_01jaf3q2x8m9v7k5h4g3f2e1d0",
+         *       "state": "running",
+         *       "template": {
+         *         "kind": "builtin",
+         *         "name": "light"
+         *       },
+         *       "version": 3
+         *     }
+         */
+        ReportExport: {
+            /** Charts */
+            charts?: components["schemas"]["ReportChartOutcome"][];
+            /**
+             * Charts Left Out
+             * @description Charts over the limit of a report
+             * @default 0
+             */
+            charts_left_out?: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by?: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Filename */
+            filename: string;
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "pptx" | "pdf";
+            /**
+             * Id
+             * @example rpt_01jbz3q2x8m9v7k5h4g3f2e1d1
+             */
+            id: string;
+            /**
+             * Model Id
+             * @example run_01jaf3q2x8m9v7k5h4g3f2e1d0
+             */
+            model_id: string;
+            /** Model Name */
+            model_name: string;
+            /** Pages */
+            pages?: number | null;
+            problem?: components["schemas"]["Problem"] | null;
+            /**
+             * Reused
+             * @default false
+             */
+            reused?: boolean;
+            /**
+             * Run Id
+             * @example run_01jaf3q2x8m9v7k5h4g3f2e1d0
+             */
+            run_id: string;
+            /** Size Bytes */
+            size_bytes?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "ready" | "failed" | "expired";
+            /** Template */
+            template: components["schemas"]["BuiltinTemplateRef"] | components["schemas"]["UploadedTemplateChoice"];
+            /** Version */
+            version: number;
+        };
+        /**
+         * ReportExportRequest
+         * @description ``POST /v1/models/{model_id}/versions/{version}/reports``: export the report of a
+         *     model version. ``images``: pictures of charts the platform cannot draw itself; a chart
+         *     without one becomes a note in the file. A report holds the first 24 charts (charts for
+         *     business readers first, then by id). A picture for a chart that is not one of them, for
+         *     a chart the platform draws itself, or for an unknown id is refused with ``422``.
+         * @example {
+         *       "format": "pptx",
+         *       "template": {
+         *         "kind": "builtin",
+         *         "name": "midnight"
+         *       }
+         *     }
+         * @example {
+         *       "format": "pdf",
+         *       "template": {
+         *         "kind": "uploaded",
+         *         "template_id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1"
+         *       }
+         *     }
+         */
+        ReportExportRequest: {
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "pptx" | "pdf";
+            /** Images */
+            images?: components["schemas"]["ReportChartImage"][];
+            /** @description v0.24: the narrative to draw, as the person read and changed it (from the report-narrative route). A chart id that is not a chart of the report is refused with 422. Without one, the platform writes the narrative of the template, so every report has a summary. The numbers of a narrative are checked when it is planned, not here: after a person changes the text, only its shape, its chart ids, its lengths and its characters are checked */
+            narrative?: components["schemas"]["ReportNarrative"] | null;
+            /** Template */
+            template?: components["schemas"]["BuiltinTemplateRef"] | components["schemas"]["UploadedTemplateChoice"];
+        };
+        /**
+         * ReportNarrative
+         * @description The words of a report that tell its story: a summary, a finding and a "so what" for
+         *     each chart, the order of the charts, the charts to leave out and recommendations.
+         *
+         *     The deterministic writer and a language model fill the same fields, and one renderer
+         *     draws both (``source`` says who wrote it). A chart id is the ``id`` of a chart of the
+         *     report. ``order`` lists charts in reading order (a chart it does not name keeps its place
+         *     after them); ``leave_out`` lists charts the file does not show. Each list names a chart
+         *     at most once, and no chart is in both ``order`` and ``leave_out``. Every text is cut to
+         *     its limit and cleaned of control characters; the run draws it as plain text.
+         * @example {
+         *       "audience": "business",
+         *       "chart_notes": [
+         *         {
+         *           "chart_id": "contribution_by_channel",
+         *           "finding": "TV adds the most sales",
+         *           "so_what": "Moving budget away from TV costs more sales than any other cut."
+         *         }
+         *       ],
+         *       "leave_out": [
+         *         "trace"
+         *       ],
+         *       "length": "executive",
+         *       "order": [
+         *         "contribution_by_channel",
+         *         "response_curves"
+         *       ],
+         *       "recommendations": [
+         *         "Keep the TV budget and test a higher search budget."
+         *       ],
+         *       "source": "template",
+         *       "summary": [
+         *         "Sales grew 4% in the last quarter, and TV explains most of the growth.",
+         *         "The model's checks passed, so you can plan with these numbers."
+         *       ]
+         *     }
+         */
+        ReportNarrative: {
+            /**
+             * Audience
+             * @default business
+             * @enum {string}
+             */
+            audience?: "business" | "analyst";
+            /** Chart Notes */
+            chart_notes?: components["schemas"]["ReportChartNote"][];
+            /** Leave Out */
+            leave_out?: string[];
+            /**
+             * Length
+             * @default full
+             * @enum {string}
+             */
+            length?: "executive" | "full";
+            /** Order */
+            order?: string[];
+            /** Recommendations */
+            recommendations?: string[];
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "template" | "assistant";
+            /** Summary */
+            summary?: string[];
+        };
+        /**
+         * ReportNarrativePlan
+         * @description A narrative to read and change before the export. ``narrative.source`` says who wrote
+         *     it. With a ``fallback`` the model path did not finish and the template wrote it.
+         * @example {
+         *       "narrative": {
+         *         "audience": "business",
+         *         "chart_notes": [
+         *           {
+         *             "chart_id": "contribution_by_channel",
+         *             "finding": "TV adds the most sales",
+         *             "so_what": "Moving budget away from TV costs more sales than any other cut."
+         *           }
+         *         ],
+         *         "leave_out": [
+         *           "trace"
+         *         ],
+         *         "length": "executive",
+         *         "order": [
+         *           "contribution_by_channel",
+         *           "response_curves"
+         *         ],
+         *         "recommendations": [
+         *           "Keep the TV budget and test a higher search budget."
+         *         ],
+         *         "source": "template",
+         *         "summary": [
+         *           "Sales grew 4% in the last quarter, and TV explains most of the growth.",
+         *           "The model's checks passed, so you can plan with these numbers."
+         *         ]
+         *       },
+         *       "usage": {
+         *         "input_tokens": 3120,
+         *         "model": "gemini-3.1-flash-lite",
+         *         "model_calls": 3,
+         *         "output_tokens": 212,
+         *         "thought_tokens": 0,
+         *         "tool_calls": 2,
+         *         "total_tokens": 3332
+         *       }
+         *     }
+         */
+        ReportNarrativePlan: {
+            fallback?: components["schemas"]["AssistantFallback"] | null;
+            narrative: components["schemas"]["ReportNarrative"];
+            usage: components["schemas"]["AssistantUsage"];
+        };
+        /**
+         * ReportNarrativeRequest
+         * @description ``POST /v1/models/{model_id}/versions/{version}/report-narrative``: plan the narrative
+         *     of the report of a model version. ``use_assistant=false`` asks for the narrative the
+         *     template writes (no model call).
+         * @example {
+         *       "audience": "business",
+         *       "length": "executive"
+         *     }
+         * @example {
+         *       "audience": "analyst",
+         *       "length": "full",
+         *       "use_assistant": false
+         *     }
+         */
+        ReportNarrativeRequest: {
+            /**
+             * Audience
+             * @default business
+             * @enum {string}
+             */
+            audience?: "business" | "analyst";
+            /**
+             * Length
+             * @default full
+             * @enum {string}
+             */
+            length?: "executive" | "full";
+            /**
+             * Use Assistant
+             * @default true
+             */
+            use_assistant?: boolean;
+        };
+        /**
+         * ReportTemplate
+         * @description A report template: a built-in one (``builtin``, both formats, always ``ready``) or a
+         *     file a project member uploaded (one format). ``inspection`` is what the check found: the
+         *     layouts, the warnings and, for a refused file, the problems in plain words.
+         * @example {
+         *       "builtin": true,
+         *       "formats": [
+         *         "pptx",
+         *         "pdf"
+         *       ],
+         *       "id": "light",
+         *       "name": "Light",
+         *       "state": "ready"
+         *     }
+         * @example {
+         *       "created_at": "2026-10-15T09:30:00Z",
+         *       "formats": [
+         *         "pptx"
+         *       ],
+         *       "id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1",
+         *       "name": "Brand deck",
+         *       "size_bytes": 482133,
+         *       "state": "checking"
+         *     }
+         */
+        ReportTemplate: {
+            /**
+             * Builtin
+             * @default false
+             */
+            builtin?: boolean;
+            /** Check Run Id */
+            check_run_id?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Created By */
+            created_by?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Formats */
+            formats: ("pptx" | "pdf")[];
+            /**
+             * Has Sample
+             * @default false
+             */
+            has_sample?: boolean;
+            /** Id */
+            id: string;
+            inspection?: components["schemas"]["TemplateInspection"] | null;
+            /** Name */
+            name: string;
+            pdf?: components["schemas"]["PdfOptions"] | null;
+            /** Size Bytes */
+            size_bytes?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "uploading" | "checking" | "ready" | "refused" | "failed";
+        };
+        /**
+         * ReportTemplateCreate
+         * @description ``POST /v1/report-templates``: the file is uploaded; start its check.
+         * @example {
+         *       "template_id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1"
+         *     }
+         */
+        ReportTemplateCreate: {
+            /**
+             * Template Id
+             * @example rtp_01jbz3q2x8m9v7k5h4g3f2e1d1
+             */
+            template_id: string;
+        };
+        /**
+         * ReportTemplateUploadRequest
+         * @description ``POST /v1/report-templates/uploads``: ask for a place to upload one template file.
+         *     ``pdf`` says how a report is placed on a PDF template (ignored for PowerPoint).
+         * @example {
+         *       "format": "pptx",
+         *       "name": "Brand deck",
+         *       "size_bytes": 482133
+         *     }
+         */
+        ReportTemplateUploadRequest: {
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "pptx" | "pdf";
+            /** Name */
+            name: string;
+            pdf?: components["schemas"]["PdfOptions"];
+            /**
+             * Size Bytes
+             * @description The exact size of the file
+             */
+            size_bytes: number;
+        };
+        /**
+         * ReportTemplateUploadTicket
+         * @description Where to PUT the file (send ``upload.headers`` as given), and the id to complete the
+         *     upload with (``POST /v1/report-templates``).
+         * @example {
+         *       "expires_at": "2026-10-15T09:30:00Z",
+         *       "template_id": "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1",
+         *       "upload": {
+         *         "expires_at": "2026-10-15T09:30:00Z",
+         *         "headers": {
+         *           "x-goog-if-generation-match": "0"
+         *         },
+         *         "max_bytes": 482133,
+         *         "name": "t/acme/report-templates/rtp_01jbz3q2x8m9v7k5h4g3f2e1d1",
+         *         "url": "https://storage.googleapis.com/mapi-quarantine/t/acme/report-templates/rtp_01jbz3q2x8m9v7k5h4g3f2e1d1?X-Goog-Signature=abc"
+         *       }
+         *     }
+         */
+        ReportTemplateUploadTicket: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Template Id
+             * @example rtp_01jbz3q2x8m9v7k5h4g3f2e1d1
+             */
+            template_id: string;
+            upload: components["schemas"]["SignedPut"];
+        };
+        /**
          * Representation
          * @description How a model encodes uncertainty in its outputs.
          * @enum {string}
@@ -22969,6 +24356,11 @@ export interface components {
          *     }
          */
         RoleSuggestions: {
+            /**
+             * Columns
+             * @description v0.23, stored datasets: the dims (origin 'dim') and variables (origin 'variable') the answers name
+             */
+            columns?: components["schemas"]["ColumnProfile"][] | null;
             /** Issues */
             issues?: components["schemas"]["Issue"][];
             /** Questions */
@@ -23664,7 +25056,7 @@ export interface components {
          *     M4): they own child runs and never execute on an executor themselves.
          * @enum {string}
          */
-        RunKind: "ingest" | "describe" | "validate" | "fit" | "score" | "evaluate" | "derive" | "render" | "optimize" | "sweep" | "backtest" | "sbc" | "campaign" | "translate_priors" | "workflow" | "workflow_node" | "explore" | "governance" | "inspect" | "plugin_inspect" | "plugin_describe";
+        RunKind: "ingest" | "describe" | "validate" | "fit" | "score" | "evaluate" | "derive" | "render" | "optimize" | "sweep" | "backtest" | "sbc" | "campaign" | "translate_priors" | "workflow" | "workflow_node" | "explore" | "governance" | "inspect" | "plugin_inspect" | "plugin_describe" | "template_check" | "report";
         /**
          * RunMedia
          * @description An image or a table a run logged. ``caption`` is untrusted text; ``url`` is a signed GET
@@ -25200,6 +26592,36 @@ export interface components {
             principal?: components["schemas"]["UserPrincipal"] | null;
         };
         /**
+         * SetupPlan
+         * @description The result of ``setup_analysis``: a Guided template and its answers, as the Guided
+         *     wizard sends them. The server builds the draft with the wizard's own function.
+         * @example {
+         *       "answers": {
+         *         "answers": {
+         *           "date": "week",
+         *           "target": "sales"
+         *         },
+         *         "name": "sales-forecast",
+         *         "stored_dataset": "dataset://growth/sales_weekly",
+         *         "template_id": "weekly_forecast"
+         *       },
+         *       "kind": "setup",
+         *       "reasons": [
+         *         "Your data has one number for each week."
+         *       ]
+         *     }
+         */
+        SetupPlan: {
+            answers: components["schemas"]["GuidedAnswers"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "setup";
+            /** Reasons */
+            reasons?: string[];
+        };
+        /**
          * Severity
          * @description How bad an :class:`Issue` is. Only ``error`` blocks submission.
          * @enum {string}
@@ -26295,6 +27717,95 @@ export interface components {
             version?: string;
         };
         /**
+         * TemplateInspection
+         * @description ``template/inspection.json``: what the ``template_check`` run found (``ok`` = no
+         *     problem). A refused template is still a successful run.
+         */
+        TemplateInspection: {
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "pptx" | "pdf";
+            /** Height Pt */
+            height_pt?: number | null;
+            /** Layouts */
+            layouts?: components["schemas"]["TemplateLayout"][];
+            /**
+             * Members
+             * @description Parts of a PowerPoint file
+             * @default 0
+             */
+            members?: number;
+            /**
+             * Normalized
+             * @description The checked copy's output
+             */
+            normalized?: string | null;
+            /** Normalized Sha256 */
+            normalized_sha256?: string | null;
+            /** Ok */
+            ok: boolean;
+            /**
+             * Pages
+             * @description Pages of a PDF file; slides of a PowerPoint file
+             * @default 0
+             */
+            pages?: number;
+            /** Problems */
+            problems?: components["schemas"]["TemplateProblem"][];
+            /**
+             * Sample
+             * @description The sample report's output
+             */
+            sample?: string | null;
+            /**
+             * Sha256
+             * @description Of the uploaded file
+             */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Uncompressed Bytes
+             * @default 0
+             */
+            uncompressed_bytes?: number;
+            /** Warnings */
+            warnings?: components["schemas"]["TemplateWarning"][];
+            /**
+             * Width Pt
+             * @description Slide or page width in points
+             */
+            width_pt?: number | null;
+        };
+        /**
+         * TemplateLayout
+         * @description How one role of a report is drawn with a PowerPoint template.
+         */
+        TemplateLayout: {
+            /**
+             * Found By
+             * @enum {string}
+             */
+            found_by: "name" | "placeholders" | "fallback";
+            /**
+             * Layout
+             * @description The layout used
+             */
+            layout?: string | null;
+            /**
+             * Placeholders
+             * @description The placeholders the report fills: title, subtitle, body, picture, table, footer, date, slide_number
+             */
+            placeholders?: string[];
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "cover" | "section" | "content" | "closing";
+        };
+        /**
          * TemplateLookup
          * @description A placeholder derived from an answer: ``map[answer]`` (e.g. frequency → season).
          */
@@ -26329,6 +27840,39 @@ export interface components {
              * @enum {string}
              */
             type: "string" | "integer" | "number" | "boolean" | "string_list" | "integer_list";
+        };
+        /**
+         * TemplateProblem
+         * @description One reason a template is refused. ``message`` is platform-authored (the sentence of
+         *     :func:`template_refusal`); ``path`` is the part of the file concerned (untrusted,
+         *     normalized) and ``detail`` a short platform-authored fact (a count, a size).
+         */
+        TemplateProblem: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "sha_mismatch" | "wrong_format" | "file_too_large" | "not_a_zip" | "too_many_files" | "expands_too_much" | "part_too_large" | "compression_ratio" | "compression_method" | "encrypted" | "zip64" | "duplicate_name" | "case_collision" | "path_unsafe" | "special_member" | "nested_archive" | "zip_structure" | "not_a_presentation" | "macro_enabled" | "macro_project" | "embedded_object" | "activex_control" | "custom_ui" | "audio_video" | "external_link" | "missing_part" | "program_action" | "svg_active_content" | "xml_too_large" | "xml_encoding" | "xml_doctype" | "xml_malformed" | "too_many_elements" | "too_many_masters" | "too_many_layouts" | "too_many_placeholders" | "too_many_shapes" | "image_too_large" | "template_unreadable" | "template_unusable" | "not_a_pdf" | "pdf_structure" | "pdf_encrypted" | "pdf_active_content" | "pdf_embedded_file" | "pdf_external_content" | "pdf_part_too_large" | "pdf_form" | "pdf_page_count" | "pdf_page_size";
+            /** Detail */
+            detail?: string | null;
+            /** Message */
+            message: string;
+            /** Path */
+            path?: string | null;
+        };
+        /**
+         * TemplateWarning
+         * @description Something the user should know about a template that is accepted (``message`` is
+         *     platform-authored plain text; names from the file inside it are normalized).
+         */
+        TemplateWarning: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "layout_by_placeholders" | "layout_fallback" | "placeholder_missing" | "slides_removed" | "extra_pages" | "picture_not_checked";
+            /** Message */
+            message: string;
         };
         /**
          * Tenant
@@ -27011,6 +28555,22 @@ export interface components {
             /** Tenant Id */
             tenant_id: string;
             upload: components["schemas"]["SignedPut"];
+        };
+        /**
+         * UploadedTemplateChoice
+         * @description An uploaded template of the project, by id (it must be ``ready``).
+         */
+        UploadedTemplateChoice: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "uploaded";
+            /**
+             * Template Id
+             * @example rtp_01jbz3q2x8m9v7k5h4g3f2e1d1
+             */
+            template_id: string;
         };
         /**
          * UsageReport
@@ -30002,6 +31562,140 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_assistant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantAvailability"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_assistant_turn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantTurnRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantTurnResponse"];
+                };
+            };
+            /** @description Problem: CHAT_HISTORY_INVALID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -38066,6 +39760,49 @@ export interface operations {
             };
         };
     };
+    list_model_explorations: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                model_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Exploration_"];
+                };
+            };
+            /** @description Problem document (application/problem+json) - `NOT_FOUND`: Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     explore_model_version: {
         parameters: {
             query?: never;
@@ -38229,6 +39966,180 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_report_narrative: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                model_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportNarrativeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportNarrativePlan"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_model_report: {
+        parameters: {
+            query?: never;
+            header?: {
+                Prefer?: string | null;
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                model_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportExportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportExport"];
+                };
+            };
+            /** @description Still running (poll the report) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportExport"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: PAYLOAD_TOO_LARGE */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED, QUOTA_EXCEEDED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -40379,6 +42290,585 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_report_templates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportTemplate"][];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_report_template: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportTemplateCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportTemplate"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: PAYLOAD_TOO_LARGE */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED, QUOTA_EXCEEDED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_report_template_upload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportTemplateUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportTemplateUploadTicket"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: PAYLOAD_TOO_LARGE */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED, QUOTA_EXCEEDED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_report_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportTemplate"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_report_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_report_template: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportExport"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    download_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -43172,6 +45662,218 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_assistant_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantKeyView"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_assistant_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantKeySet"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantKeyView"];
+                };
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: SCHEMA_INVALID, ASSISTANT_KEY_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: ASSISTANT_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_assistant_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem: UNAUTHENTICATED */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Problem: NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Problem: RATE_LIMITED */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

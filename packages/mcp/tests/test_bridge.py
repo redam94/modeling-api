@@ -343,7 +343,7 @@ def test_package_metadata() -> None:
     import tomllib
 
     meta = tomllib.loads((_ROOT / "packages/mcp/pyproject.toml").read_text())["project"]
-    assert meta["version"] == "0.16.0"
+    assert meta["version"] == "0.24.0"
     assert meta["license"] == "Apache-2.0"
     assert meta["dependencies"] == ["mapi-spec", "httpx>=0.27"]
     assert meta["scripts"] == {"mapi-mcp": "mapi_mcp.__main__:main"}
@@ -354,7 +354,7 @@ def test_lock_adds_no_third_party_package() -> None:
 
     locked = _lock_packages((_ROOT / "uv.lock").read_text())
     entry = locked["mapi-mcp"]
-    assert entry["version"] == "0.16.0"
+    assert entry["version"] == "0.24.0"
     assert {d["name"] for d in entry["dependencies"]} == {"httpx", "mapi-spec"}  # type: ignore[union-attr,index]
     # httpx was already locked for the server and the client: nothing new comes in
     assert "httpx" in {d["name"] for d in locked["mapi-server"]["dependencies"]}  # type: ignore[union-attr,index]

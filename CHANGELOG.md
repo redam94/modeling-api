@@ -5,6 +5,276 @@ milestone releases are tagged on `main`.
 
 ## [Unreleased]
 
+## [0.24.0] — An assistant, reports, and dashboards for any model — 2026-12-31
+
+This release brings together the milestones v0.17 to v0.24, which were built on `develop` after
+v0.16.0. Each section below is one milestone. An upgrade from v0.16.0 applies the migrations
+`0020_any_model_dashboards` to `0026_assistant` in order. Where a section has a "To do when you
+upgrade" list, follow it as well.
+
+### An assistant across the app, and reports with a narrative (v0.24)
+
+A Gemini model can explain results, help you choose a model, set up an analysis and write
+the words of a report. Each person brings their own API key, and each task works the same
+without one. Every report now has a summary, a finding for each chart and recommendations.
+
+#### Added
+- Assistant: a panel on signed-in pages with four tasks: **Explain** (a result, a metric, a
+  failed run, a validation problem), **Choose a model**, **Set up an analysis** and **Write
+  the words of a report**. Each task has a path that does not use a model: the
+  plain-language messages and the glossary, Help me choose, Guided, and the words of the
+  template. The app shows that path when there is no key, when the assistant is off, and
+  when the assistant cannot answer.
+- Assistant: **Your assistant key** in Settings. Each person enters their own Gemini API
+  key for a workspace. The platform seals the key and shows only its last four characters,
+  its status and the time of the check. One small request to Google checks a key before the
+  platform stores it. An API token, a client and a share-link viewer cannot use a key. The
+  platform deletes the key when the person leaves the workspace and when the project, the
+  workspace or the account is deleted.
+- Assistant: the model is `gemini-4-neon` (`MAPI_ASSISTANT_MODEL`). Google gives it only to
+  paid-tier keys. Google bills the person who owns the key.
+- Assistant: an action is proposed, not done. A proposal to save a spec, start a fit, start
+  an exploration, export a report or start a workflow run shows as a card with **Start**
+  and **Not now**. **Start** calls the usual route as the person, one time.
+- Assistant: a project admin selects what the assistant can send to Google about a project:
+  **Nothing about the data**, **Summaries** or **Details**. The assistant never sends a row
+  of data. The platform keeps no transcript, only counts.
+- Assistant, API: `GET /v1/assistant`, `POST /v1/assistant/turns`,
+  `GET | PUT | DELETE /v1/tenants/{tenant_id}/assistant/key`,
+  `POST /v1/models/{model_id}/versions/{version}/report-narrative`. All need a signed-in
+  session. Migration `0026_assistant`. The kill switch `assistant_enabled`.
+- Reports: each report has a narrative. A **Summary** page comes after the cover. The title
+  of each chart page is what the chart shows, with what it means below the chart. A page
+  **What to do next** lists the actions that the checks recommend. The template writes
+  these words from the results that the platform stores. With a key, the assistant can
+  write them, and the report then says "Written with an AI model".
+- Reports: a new look, made of cards and metric tiles. The summary and **What to do next**
+  are numbered cards. **Key numbers** are tiles: a large value, its plain name and one line
+  of meaning from the glossary. A tile shows a signal (a shape, a word and a colour:
+  passed, warning or failed) only when a check of the model names that number. The checks
+  (**Can you trust this?**), the method notes and the caveats are an **Appendix** at the
+  end. The page after the cover says how the checks went and points to the appendix. The
+  look works with Light, Midnight and each template that you uploaded, with no change.
+- Reports: the export dialog shows the words of the report. You can change them, change
+  the order of the charts and leave charts out. A chart that you leave out is in the
+  caveats.
+- `scripts/assistant_live_check.py`: a check of the assistant against the Gemini API with
+  your own key. It asks for the key without showing it, or reads it from an environment
+  variable that you name (`--key-env`). It prints nothing of the key.
+- Guide: "Use the assistant".
+
+#### Changed
+- The assistant is on by default (`MAPI_ASSISTANT_PROVIDER=gemini`). It costs the platform
+  nothing. Set `MAPI_ASSISTANT_PROVIDER=off` to turn it off.
+- Reports: a report that you export through the API without a narrative gets the narrative
+  of the template. The sample report of a template has 11 pages (it had 8).
+- `GET /v1/specs` gives the latest revision of each spec in `latest` when the text of the
+  spec has at most 32,768 characters. Before, the field was always empty on a real server,
+  and the Guided home did not list saved analyses. A larger spec lists with `latest: null`;
+  get it with `GET /v1/specs/{spec_id}`.
+- The Gemini client can leave out the sampling value and send the thinking levels `medium`,
+  `high` and `xhigh`, which Gemini 4 models need. The requests of the dashboard chat are
+  not changed.
+
+#### Fixed
+- Charts: the caption of **Predicted vs actual** said "The model explains -400% of the
+  variation" for a negative R². It now says "A plain average predicts better than the model
+  (R² = -4.00)".
+- Mock API: the dashboard chat's tokens and kept conversations were made on a fixed date
+  and expired after 30 days, so 7 unit tests and 4 browser tests failed on each branch
+  since 2026-11-19.
+
+#### To do when you upgrade
+- Deploy the runner images before the server. A report job now has a narrative, and an
+  older runner refuses it. Each export gets a new request hash, so an earlier export is not
+  used again.
+- Apply migration `0026_assistant`.
+- Add the 11 new `MAPI_ASSISTANT_*` settings to your environment file if you keep one. The
+  defaults are in the configuration reference. One model call can take 60 seconds and one
+  turn 150 seconds (`MAPI_ASSISTANT_REQUEST_TIMEOUT_S`, `MAPI_ASSISTANT_TURN_DEADLINE_S`):
+  a call to `gemini-4-neon` took 3 to 29 seconds when we measured it. Set the request time
+  limit of your proxy above 150 seconds.
+
+#### Known limits
+- Reports: nobody opened a report with the new look in PowerPoint or Keynote. The pictures
+  that we checked were made from the PDF files and from Quick Look.
+- The assistant does not write a spec for a model with no Guided template, and it does not
+  build a workflow from a goal.
+- A free-tier Gemini key does not work with `gemini-4-neon`.
+- A person who says that words from the model are words of the template can remove the
+  "Written with an AI model" line. The line is a label, not a control.
+- The look of the report did not change: the key numbers are still a table.
+
+### Reports, saved results and plain words for people who do not write code (v0.23)
+
+A fitted model can be exported as a PowerPoint or PDF report, on a built-in template or on
+a template that you upload. The Model Explorer shows what was computed before. A Guided
+analysis can start from a dataset that is already in the project. Workflows have one name
+and a visible way to make one. Errors, metric names and finished runs are told in plain
+words.
+
+#### Added
+- Reports: **Export report** on the model page, in the Model Explorer and in the Guided
+  results step makes a PowerPoint (`.pptx`) or PDF report of a model version: a cover, a
+  headline, the key numbers, the checks, one chart for each page, the method notes, the
+  caveats and a closing page. A chart that cannot be drawn gets a page that says why, and a
+  line in the caveats. A chart is never left out silently. Any member of the project can
+  export. An export that is the same as an earlier one is answered from that one. The
+  platform keeps a report file for 30 days, and one person can start 30 new exports in 24
+  hours.
+- Reports: two built-in templates, **Light** and **Midnight**. Their background images were
+  generated with fal (`packages/runner/src/mapi_runner/report_templates/PROVENANCE.md`).
+- Reports: the page **Report templates** (under Make your own). An editor uploads a
+  PowerPoint or PDF template. A sandboxed run checks the file and makes a sample report.
+  The page shows the result in plain words and the reason for each refusal. A PowerPoint
+  template uses the slide layouts `MAPI Cover`, `MAPI Section`, `MAPI Content` and
+  `MAPI Closing`. A PDF template is one to three background pages with margins that you
+  set. The guide "Make a report template" has three sample
+  files.
+- Reports: the check of an uploaded template refuses a file that carries an embedded file,
+  content from a location outside the file, a script or a program action, a picture that
+  is linked and not embedded, and a reference to a part that the file does not contain. It
+  also refuses a PowerPoint file with more than 20 slide masters, 200 slide layouts, 100
+  placeholders or 500 shapes in one layout, and a PDF file with a picture or drawing larger
+  than 64 MB when a program opens it. Each refusal has a plain sentence in the guide.
+- Reports, API: nine endpoints (`/v1/report-templates…`,
+  `POST /v1/models/{model_id}/versions/{version}/reports`, `/v1/reports/{report_id}…`), the
+  run kinds `report` and `template_check`, migration `0025_reports` and the Python client
+  calls.
+- Model Explorer: `GET /v1/models/{model_id}/versions/{version}/explorations` lists the
+  finished explore runs of a model version. The Explorer shows the newest good result of
+  each section when you open a model, with no click and no `?run=` in the address.
+- Guided: the data step has **Use a dataset in this project**. The questions are answered
+  from the dimensions and variables of the dataset, and the analysis uses the dataset as it
+  is. A dataset that cannot answer a necessary question is refused with a sentence that
+  names what is missing. The CLI has `mapi guided detect --stored` and
+  `mapi guided draft --stored-dataset`.
+- Workflows: the steps `model.fit`, `model.backtest` and `search.grid` show the settings
+  form of the model that you chose. A parameter, an expression and a setting that the form
+  does not know stay as they are.
+- Web app: each of the 102 error codes of the API has a plain headline, a sentence and a
+  next step. Each validation problem is a sentence about a named field. The code, the
+  pointer and the text of the server are under **Details**.
+- Web app: help on metric and check names (for example MAPE, coverage, R-hat, ESS) on the
+  model page and the run page.
+- Web app: when a fit or another long run that you started is done, fails or is cancelled,
+  the app tells you on the page that you are on, with a link to the result. You can also
+  turn on a browser notification for a tab that is in the background.
+
+#### Changed
+- Model and Data Explorer: a request for a view that was computed before starts a new run
+  when the files of the earlier run are gone, or when the earlier run is being cancelled.
+  Before, the request was answered from the earlier run and the page showed "not found"
+  each time.
+- Reports, API: a picture in `images` must be for an interactive (Plotly) chart that is in
+  the report. Other ids get `422`.
+- Workflows: the sidebar item is **Workflows** in each mode. For Guided users it was
+  "Recipes". The ready-made recipes are a tab of that page. **New workflow** and **Start
+  from a template** are in the page header and in the empty state for each person who can
+  make a workflow. A project that is locked to Guided mode does not show them.
+- Guided: a forecast, a scenario or an exact run that is the same as an earlier one is
+  answered from the earlier run. The result shows again after you load the page again in
+  the same tab.
+- Runner images: `python-pptx`, `reportlab` and `pypdf` are new dependencies. The server
+  image does not get them. The server never opens a template or a report.
+- Web build: the budget of the recipe playground chunk is 36 KiB (it was 32 KiB).
+
+#### Fixed
+- Settings forms: a setting with a fixed number of values, for example the ARIMA `order`,
+  was sent as text (`["1", "1", "1"]`) and the server refused it. The form now sends each
+  value with its declared type, checks the number of values and tells you how many values
+  it needs.
+
+#### To do when you upgrade
+- Build the runner images again together with the server. A runner image from before this
+  release does not know the limits of the template check.
+- Add the six new settings to your environment file if you keep one: the variables
+  `MAPI_TEMPLATE_CHECK_TIMEOUT_S`, `MAPI_REPORT_TIMEOUT_S`, `MAPI_REPORT_TEMPLATE_MAX_BYTES`,
+  `MAPI_REPORT_TEMPLATES_PER_PROJECT`, `MAPI_REPORT_EXPORTS_PER_USER_PER_DAY` and
+  `MAPI_REPORT_EXPORT_TTL_DAYS`. The defaults are in the configuration reference.
+
+#### Known limits
+- The Data Explorer does not yet show results that were computed before. Only the Model
+  Explorer does.
+- No report file was opened in PowerPoint or Keynote in this release, and no template from
+  Keynote, Google Slides or Canva was tested. The guide marks these steps.
+- A template that you upload makes reports in its own format only. The built-in templates
+  make both formats.
+- PDF text uses the Inter font, which has no Chinese, Japanese, Korean, Arabic, Hebrew or
+  Indic letters.
+- Toast messages and about 20 places that write their own error text still show the text of
+  the server.
+
+### Charts you can change, more drivers, and an Explorer for each model (v0.22)
+
+The chart builder starts from the chart you picked and changes that picture. A chart
+template can also read a model's tables with no source chart. The question "What drives
+it?" of the model builder accepts time, the row order, the outcome of the period before,
+or nothing. The Model Explorer shows the plots of the Plots tab and the diagnostics that
+fit the model. A saved Plotly plot always has a working export.
+
+#### Added
+- Make your own, charts: a chart template can start **from a model's tables**. It names the
+  tables it reads (`reads`: a name for each `<recipe>/<dataset>`, at most 8) and has no
+  `source_recipe`. One chart can layer tables that no platform chart draws together. The
+  template is offered on each model version that has every chart it reads. It reaches only
+  tables that a chart of the model already carries.
+- Make your own, charts: the simple editor also draws a histogram, a box plot, a heatmap,
+  stacked bars and a scatter. **Change how it looks** sets the axis titles, the heading,
+  the palette colours, the colour scale, the weight of lines and dots, the legend and the
+  chart height and width.
+- Make your own, charts: a template records what its spec is (`plot_kind`: `vega-lite` or
+  `plotly`). A Plotly template is checked, previewed and applied as Plotly, with the same
+  rules: it carries no data, it reads datasets by name (`{"$ref": "<dataset>.<column>"}`),
+  it passes the plot sanitizer and it is never shown in share links.
+- Make your own, models: a driver can be **Time**, **Row order** or **Last period's
+  outcome** (`source`: `time`, `index`, `lagged_outcome`), and a model can have no drivers.
+  The first period of a lagged outcome gets the average outcome of its group.
+- `tabular.declarative_glm` 1.1.0: the setting `row_kind` (`integer` or `time`). Your own
+  model now fits on one time series with no group.
+- Model Explorer: the page **Model plots** shows each plot of the Plots tab and **Your
+  charts**, with the same export buttons. A link can open it (`?section=plots`).
+- Model Explorer: the Diagnostics page shows the diagnostics table of the version and the
+  diagnostic plots the model made, in groups (sampling, fit and predictive checks,
+  classification, training, hidden states). Each section shows the stored plots that
+  belong to it. This needs no new fit.
+- Model Explorer, new fits: feature importance for tree and scikit-learn regressors, the
+  effect of the intervention for causal models, the training history, the time in each
+  hidden state, a check that a classifier is better than the most common class, and fit
+  and residuals over rows for a model with no time dimension.
+
+#### Changed
+- Make your own, charts: when you pick a chart type, the template starts as that chart as
+  the platform draws it, and **As the platform draws it** is the first starting point.
+  Before, the builder drew a new line or dots chart from the column names.
+- Integrations, sharing: when the server does not render Plotly plots, **PNG** and **SVG**
+  of a saved Plotly plot are exported in your browser, from the plot on the card. Only
+  **PDF** is turned off. A plot saved from a model has the link **Open on the model's
+  Plots tab**.
+- Model Explorer: a section with no computed view but with stored plots is no longer under
+  **Does not apply**.
+
+#### Fixed
+- Make your own, charts: a Plotly chart type (for example the vector field) previewed as a
+  grid of dots. The note "added $schema" and the warning that the columns of a recipe are
+  not known no longer show in the builder as problems.
+- Make your own, models: a model on one time series failed the spec check ("dim 'obs': the
+  model needs kind 'integer'").
+
+- Dashboards, Try a case: a case showed one small number tile for each row and no chart,
+  and the periods of one forecast showed as "Case 1", "Case 2". The tab now draws the
+  panels of the Overview for the case under the numbers, puts the observed numbers of the
+  Overview in the same time chart, shows the periods of one forecast as one case, and
+  gives each tile the room it needs. Share links and client portals read nothing new.
+
+#### Known limits
+- The chart type `ml.misclassified` keeps its pictures inside the chart, not in a table. A
+  template cannot start from it as drawn; the builder starts from a chart of its data.
+- Only a dimension of kind `time` counts as time for the **Time** and **Last period's
+  outcome** drivers. Scoring a model with a lagged outcome needs the outcome in the data.
+- Dashboards, Try a case: a forecast with no posterior draws (for example a statsmodels
+  forecast) has no observed numbers in its results, so its case shows no history yet.
+
 ### One look, and a search that finds your work (v0.21)
 
 The web app and the documentation site have one look: monochrome controls, colour for data,

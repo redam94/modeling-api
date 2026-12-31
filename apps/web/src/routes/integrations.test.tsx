@@ -236,7 +236,7 @@ describe("plots and links", () => {
     });
   });
 
-  it("disables Plotly downloads with the server's reason", async () => {
+  it("moves a refused Plotly download to the browser and turns only PDF off", async () => {
     const user = userEvent.setup();
     renderApp("/integrations?tab=sharing");
     const cards = await screen.findAllByTestId("saved-plot");
@@ -244,7 +244,16 @@ describe("plots and links", () => {
     expect(within(plotly).getByRole("button", { name: "Create link" })).toBeDisabled();
     await user.click(within(plotly).getByRole("button", { name: "Download PNG" }));
     expect(await within(plotly).findByTestId("plotly-refused")).toHaveTextContent("MAPI_RENDER_PLOTLY_ENABLED");
-    expect(within(plotly).getByRole("button", { name: "Download SVG" })).toBeDisabled();
+    // The plot is drawn on the card (in the sandbox) so the browser can export it.
+    expect(await within(plotly).findByTitle("Spend by market (3D)")).toHaveAttribute("data-testid", "plot-frame");
+    expect(seen.some((r) => r.method === "GET" && r.path.startsWith("/v1/plots/plt_"))).toBe(true);
+    expect(within(plotly).getByRole("button", { name: "Download SVG" })).toBeEnabled();
+    expect(within(plotly).getByRole("button", { name: "Download PDF" })).toBeDisabled();
+    // A Vega-Lite plot keeps its three server downloads and gets no sandbox on its card.
+    const vega = cards.find((c) => within(c).queryByText("EU posterior predictive fan (v1)"))!;
+    for (const f of ["PNG", "SVG", "PDF"]) expect(within(vega).getByRole("button", { name: `Download ${f}` })).toBeEnabled();
+    expect(within(vega).queryByTestId("plot-frame")).toBeNull();
+    expect(within(vega).getByRole("link", { name: "Open on the model's Plots tab" })).toHaveAttribute("href", expect.stringMatching(/^\/models\/mdl_[0-9a-z]+\/versions\/1\?tab=plots$/));
   });
 
   it("downloads a render after polling a slow run", async () => {

@@ -146,6 +146,38 @@ describe("library validate, use and chart preview (mock)", () => {
     expect(ok.data.compiled).toMatchObject({ pipeline: [{ id: "t0_log1p" }, { id: "t1_standardize" }] });
   });
 
+  it("accepts drivers that are not columns, and a model with no drivers (v0.22)", async () => {
+    const dataset = "dataset://default/eu_media_daily@v1";
+    const withTerms = (terms: unknown[], groups: unknown[] = [{ dim: "market" }]) => ({ ...structuredClone(FIXTURE_DOCS.model), declarative: { outcome: { var: "revenue_local" }, terms, groups } });
+    const check = async (document: unknown, on: string | null = dataset) => (await call<LibraryValidation>("ana", "POST", "/v1/library:validate", { document, ...(on ? { dataset: on } : {}) })).data;
+
+    const made = [
+      { var: "time_trend", source: "time", prior: { sigma: 1 } },
+      { var: "row_index", source: "index", prior: { sigma: 1 } },
+      { var: "lagged_outcome", source: "lagged_outcome", prior: { sigma: 1 }, transform: [{ use: "standardize" }] },
+    ];
+    const ok = await check(withTerms(made));
+    expect(ok.issues ?? []).toEqual([]);
+    expect(ok.valid).toBe(true);
+    // the new variables are the model's covariates; their own transforms still compile
+    expect(ok.compiled).toMatchObject({ model: { settings: { covariates: ["time_trend", "row_index", "lagged_outcome"] } }, pipeline: [{ id: "t0_standardize", with: { vars: ["lagged_outcome"] } }] });
+
+    const none = await check(withTerms([]));
+    expect(none.issues ?? []).toEqual([]);
+    expect(none.compiled).toMatchObject({ pipeline: [], model: { settings: { covariates: [], terms: {} } } });
+    expect((await check(withTerms([]), null)).valid).toBe(true);
+
+    const bad = await check(withTerms([made[0], { ...made[0], var: "again" }, { var: "spend_local", source: "index", prior: {} }, { var: "x", source: "formula", prior: {} }]));
+    expect((bad.issues ?? []).map((i) => [i.pointer, i.message])).toEqual([
+      ["/declarative/terms/1/source", "Time is already a driver."],
+      ["/declarative/terms/2/var", 'The dataset already has a column "spend_local". Rename the driver.'],
+      ["/declarative/terms/3/source", "Pick a column, time, the row order or the lagged outcome."],
+    ]);
+    // a column driver is still checked against the dataset
+    const column = await check(withTerms([{ var: "price", prior: {} }]));
+    expect((column.issues ?? []).map((i) => [i.pointer, i.code])).toEqual([["/declarative/terms/0/var", "LIBRARY_DATA_SHAPE"]]);
+  });
+
   it("uses each kind with lineage labels", async () => {
     const model = await byName("revenue-by-market");
     const m = await call<LibraryUseResult>("ana", "POST", `/v1/library/${model.id}:use`, {});
@@ -171,6 +203,39 @@ describe("library validate, use and chart preview (mock)", () => {
     const c = await call<LibraryUseResult>("ana", "POST", `/v1/library/${chart.id}:use`, { model_id: "mdl_01jaf3c1d2e3f4g5h6j7k8m9n0", model_version: 1 });
     expect(c.data.plot?.provenance.author).toBe(`${chart.id}-r1`);
     expect(c.data.plot?.id).toBe("lib.fit-with-band");
+  });
+
+  it("previews a chart template that reads tables on the examples of the chart types it reads (v0.22)", async () => {
+    type Preview = { plot: PlotSpec | null; issues: { pointer?: string; message: string }[] };
+    const { source_recipe: _source, ...rest } = structuredClone(FIXTURE_DOCS.chart);
+    const tables = { ...rest, reads: { band: "core.ppc_fan@^1/fan", fit: "core.fit_vs_actual/points" }, plot: { layer: [{ data: { name: "band" }, mark: "line" }, { data: { name: "fit" }, mark: "point" }] } };
+    const ok = await call<Preview>("ana", "POST", "/v1/library/charts:preview", { document: tables });
+    expect(ok.data.issues).toEqual([]);
+    // each table under its name, and nothing else of those charts
+    expect(Object.keys(ok.data.plot?.datasets ?? {})).toEqual(["band", "fit"]);
+    expect(ok.data.plot?.kind).toBe("vega-lite");
+    expect(ok.data.plot?.provenance.author).toBe("lib_preview");
+    // the chart reads its tables by their names, not by the names the chart types use
+    const byOwnName = { ...tables, plot: { data: { name: "fan" }, mark: "line" } };
+    expect((await call<Preview>("ana", "POST", "/v1/library/charts:preview", { document: byOwnName })).data).toMatchObject({ plot: null, issues: [{ pointer: "/plot" }] });
+    // a table the chart type does not have, a chart type that is not there, and both ways to start
+    const refusals: [Record<string, unknown>, string][] = [
+      [{ ...tables, reads: { band: "core.ppc_fan/nope" } }, "/reads/band"],
+      [{ ...tables, reads: { band: "acme.fan/fan" } }, "/reads/band"],
+      [{ ...tables, reads: {} }, "/reads"],
+      [{ ...tables, source_recipe: "core.ppc_fan@^1" }, "/reads"],
+    ];
+    for (const [document, pointer] of refusals) {
+      const r = await call<Preview>("ana", "POST", "/v1/library/charts:preview", { document });
+      expect(r.data.plot, pointer).toBeNull();
+      expect(r.data.issues.map((i) => i.pointer), JSON.stringify(document.reads)).toContain(pointer);
+    }
+    // it saves, and is applied on a model version like every chart template
+    const made = await call<LibraryItem>("ana", "POST", "/v1/library", { document: { ...tables, metadata: { ...tables.metadata, name: "band-and-fit" } }, scope: "project" });
+    expect(made.status).toBe(201);
+    const used = await call<LibraryUseResult>("ana", "POST", `/v1/library/${made.data.id}:use`, { model_id: "mdl_01jaf3c1d2e3f4g5h6j7k8m9n0", model_version: 1 });
+    expect(Object.keys(used.data.plot?.datasets ?? {})).toEqual(["band", "fit"]);
+    expect(used.data.plot?.provenance.author).toBe(`${made.data.id}-r1`);
   });
 
   it("previews a chart template on the recipe's example and refuses unknown datasets and URLs", async () => {

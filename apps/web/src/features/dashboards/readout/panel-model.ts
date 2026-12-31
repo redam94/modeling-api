@@ -22,6 +22,7 @@ import type {
   PanelBlock,
   PrincipalKind,
   Readout,
+  ReadoutSnapshot,
   SectionKey,
   SubjectDef,
   TabKey,
@@ -142,6 +143,11 @@ export function splitBlocks(blocks: readonly PanelBlock[]): { tiles: KpiBlock[];
     else rest.push(b);
   }
   return { tiles, rest };
+}
+
+/** The number of cases the viewer sent for a prediction readout (`null` when the snapshot does not say). */
+export function sentCases(snapshot: Pick<ReadoutSnapshot, "inputs_echo">): number | null {
+  return snapshot.inputs_echo?.length || null;
 }
 
 /** Is a series block the subject line the media planner already draws (its default "fan")? */

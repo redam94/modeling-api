@@ -4,6 +4,7 @@
  */
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { GitCompare, Wallet } from "lucide-react";
+import { useState } from "react";
 
 import { errorMessage } from "@/api/client";
 import { useModel, useModelVersion } from "@/api/queries";
@@ -14,11 +15,12 @@ import { useCompareModels, useExploration } from "@/features/explore/api";
 import { ComparePicker, ComparisonResult } from "@/features/explore/compare";
 import { RunBanner } from "@/features/explore/explorer-shell";
 import { ValidationStatusBadge } from "@/features/explore/governance-panel";
-import { ModelExplorer } from "@/features/explore/model-explorer";
+import { ModelExplorer, type ModelTab } from "@/features/explore/model-explorer";
 import { SectionCard } from "@/features/explore/ui";
 import { useEffectivePersona } from "@/features/guided/persona";
 import { relativeTime } from "@/lib/format";
 import { toast } from "@/stores/toast";
+import { useAssistantContext } from "@/stores/assistant-context";
 
 const exploreRoute = getRouteApi("/models/$modelId/versions/$version/explore");
 
@@ -30,7 +32,12 @@ export function ModelExplorerPage() {
   const valid = Number.isInteger(v) && v > 0;
   const model = useModel(modelId);
   const mv = useModelVersion(modelId, valid ? v : undefined);
+  // v0.24: what the assistant may look at on this page (typed ids only)
+  useAssistantContext(valid ? { kind: "model", id: modelId, version: v } : null);
   const expert = useEffectivePersona() === "expert";
+  // A page the route's `section` list does not name yet ("plots") stays open in the page state;
+  // once the route lists it, the URL carries it like every other section.
+  const [unlisted, setUnlisted] = useState<ModelTab | null>(null);
   if (!valid) return <ErrorNotice error={new Error("The version must be a positive integer.")} />;
   if (mv.isError) return <ErrorNotice error={mv.error} title="The app could not load this model version" />;
   if (mv.isPending) return <LoadingRows rows={8} />;
@@ -50,7 +57,7 @@ export function ModelExplorerPage() {
             <Mono className="text-base text-muted-foreground">v{v}</Mono>
           </span>
         }
-        description={expert ? "The parameters, diagnostics, fit, residuals, contributions, forecasts and backtests of this version. The page also shows the governance evidence and the lineage." : "This page tells you, in plain words, what the model learned, if you can trust it and what it forecasts."}
+        description={expert ? "The parameters, diagnostics, fit, residuals, contributions, forecasts and backtests of this version, with the plots that the fit made. The page also shows the governance evidence and the lineage." : "This page tells you, in plain words, what the model learned, if you can trust it and what it forecasts. It also shows the plots of the model."}
         meta={
           <>
             <Mono>{d.ref}</Mono>
@@ -77,8 +84,11 @@ export function ModelExplorerPage() {
         mv={d}
         modelId={modelId}
         version={v}
-        tab={(search.section ?? "summary")}
-        onTab={(t) => void navigate({ search: (prev) => ({ ...prev, section: t }), replace: true })}
+        tab={search.section ?? unlisted ?? "summary"}
+        onTab={(t) => {
+          setUnlisted(t === "plots" ? t : null);
+          void navigate({ search: (prev) => ({ ...prev, section: t }), replace: true });
+        }}
         runId={search.run ?? null}
         onRun={(run) => void navigate({ search: (prev) => ({ ...prev, run }) })}
         expert={expert}

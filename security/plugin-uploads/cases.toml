@@ -30,11 +30,11 @@ top_level = ["mapi_sdk", "mapi_spec", "mapi_plots", "mapi_workflows", "numpy", "
              "xarray", "altair", "typing_extensions"]
 
 [base_image.dists]
-mapi-sdk = "0.16.0"
-mapi-spec = "0.16.0"
-mapi-plots = "0.16.0"
-mapi-workflows = "0.16.0"
-mapi-plugin-mmm = "0.16.0"
+mapi-sdk = "0.24.0"
+mapi-spec = "0.24.0"
+mapi-plots = "0.24.0"
+mapi-workflows = "0.24.0"
+mapi-plugin-mmm = "0.24.0"
 numpy = "2.1.3"
 pandas = "2.2.3"
 xarray = "2024.11.0"

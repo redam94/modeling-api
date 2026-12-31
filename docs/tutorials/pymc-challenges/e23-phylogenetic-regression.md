@@ -445,8 +445,8 @@ The recipe `sci_phylo_signal` does sections 3 to 7 of the notebook in one run. I
 one predictor (`focus`) and tests if its HDI excludes zero. Only if it does, the recipe does a
 predictive check of the winner. The report has the tables and the plot of the tree.
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and then the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Trait regression across species, with and without the tree** and click
    **Run on my data**.
 3. In **1. Your data**, select `primates301` in **Dataset**.

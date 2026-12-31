@@ -131,6 +131,14 @@ before you publish. Values that the client does not change come from the default
 
 For a forecast, **Let the client choose how far ahead** adds a **Periods ahead** input.
 
+The result shows the numbers of the case first. Below them, the client sees the panels of
+the **Overview**, drawn for the case: the KPI tiles, the charts and the tables. A chart over
+time shows the observed numbers and the case in one chart, so the client reads what
+happened and then the case. If the dashboard shows no observed numbers, the result says so.
+The result leaves out the panels that one case cannot give: the accuracy panels, your notes
+and the pictures of the model. A forecast scores one case at a time, and its result shows
+each period ahead.
+
 The server checks each value that a client sends. A value outside the range is refused and
 the page marks it at its field. The server never changes a value in silence. A tried case is
 private to the client. The client can **Keep this case**. Then it waits for your review on

@@ -195,6 +195,8 @@ def test_v016_table_is_last_unique_and_exported() -> None:
         + len(api.V018_ENDPOINTS)
         + len(api.V019_ENDPOINTS)
         + len(api.V020_ENDPOINTS)
+        + len(api.V023_ENDPOINTS)
+        + len(api.V024_SERVED_ENDPOINTS)
     )
     assert api.ENDPOINTS[-len(V016_ENDPOINTS) - v017 : -v017] == V016_ENDPOINTS
     keys = [(e.method, e.path) for e in api.ENDPOINTS]

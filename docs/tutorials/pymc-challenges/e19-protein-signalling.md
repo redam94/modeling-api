@@ -502,8 +502,8 @@ checks `sensitivity.prior` and `recovery.simulated`. Then it writes a report wit
 point of section 3 of the notebook: a mild LKJ prior on the correlations is a prior for a dense
 graph.
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and then the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Bayesian workflow audit** and click **Run on my data**.
 3. In **1. Your data**, select `sachs_cd3cd28` in **Dataset**.
 4. In **2. What the recipe needs to know**, type `sci.graphical_model@^1` in **Model**.

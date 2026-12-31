@@ -252,6 +252,13 @@ class Project(ResponseModel):
         description="Persona lock (M3): the web app shows only Guided mode to members below "
         "admin. The API still accepts every spec; the lock is a presentation policy.",
     )
+    assistant_data: Literal["off", "summaries", "details"] | None = Field(
+        None,
+        exclude_if=lambda v: v is None,
+        description="v0.24: what the assistant may send to the model provider about this "
+        "project, as a project admin set it (mapi_spec.assistant.AssistantData; never raw "
+        "rows). Left out while no admin has chosen: the server's default applies",
+    )
 
     model_config = dto_examples(
         {

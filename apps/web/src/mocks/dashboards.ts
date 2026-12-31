@@ -1483,8 +1483,45 @@ function predictionSnapshot(x: MockDashboard, spec: DashboardSpecV2, rows: Recor
       ? { ...b, tile: { ...b.tile, value: first.centre, low: band === "none" ? null : first.low, high: band === "none" ? null : first.high, caption: "For the case you set" } }
       : b,
   );
+  if (spec.preset === "forecast" && subjectKpi && isFiniteNum(rows[0]?.horizon)) {
+    const shown = base.panels?.find((b) => b.panel_id === subjectKpi.id);
+    const was = shown?.kind === "kpi" ? shown.tile.value : null;
+    snap.panels = forecastCasePanels(snap.panels, rows[0].horizon, was && first.centre != null ? first.centre / was : 1);
+  }
   snap.tiles = kpiBlocks(snap.panels);
   return snap;
+}
+
+/**
+ * The panels of a forecast case as the server resolves them from the case's own run: every
+ * line over time keeps its observed periods and the `periods` asked (not the baseline's whole
+ * horizon), and the values ahead move with the case (`factor`: the case against the baseline).
+ */
+function forecastCasePanels(panels: NonNullable<ReadoutSnapshot["panels"]>, periods: number, factor: number): NonNullable<ReadoutSnapshot["panels"]> {
+  const scale = (v: number | null | undefined) => times(v, factor);
+  let total = 0;
+  const out = panels.map((b) => {
+    if (b.kind === "series" && b.intent !== "accuracy_history") {
+      const series = (b.series ?? []).map((line) => {
+        const points = line.points ?? [];
+        const ahead = points.filter((p) => p.mean != null).slice(0, periods).map((p) => ({ ...p, mean: scale(p.mean), low: scale(p.low), high: scale(p.high) }));
+        if (b.panel_id === "fan") total = ahead.reduce((a, p) => a + (p.mean ?? 0), 0);
+        return { ...line, points: [...points.filter((p) => p.mean == null), ...ahead] };
+      });
+      return { ...b, series };
+    }
+    if (b.kind === "table" && b.panel_id === "next_periods") return { ...b, rows: (b.rows ?? []).slice(0, periods).map((r) => r.map((c) => (typeof c === "number" ? c * factor : c))) };
+    return b;
+  });
+  return out.map((b) => {
+    if (b.kind !== "kpi" || b.panel_id !== "horizon_total" || !total || !b.tile.value) return b;
+    const k = total / b.tile.value;
+    return { ...b, tile: { ...b.tile, value: total, low: times(b.tile.low, k), high: times(b.tile.high, k), caption: `The total over the next ${periods} periods` } };
+  });
+}
+
+function times(v: number | null | undefined, k: number): number | null {
+  return typeof v === "number" ? v * k : null;
 }
 
 /** Does the subject output have a range (not a point model)? */

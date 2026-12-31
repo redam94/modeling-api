@@ -10,6 +10,8 @@ import { LOG_LEVELS, type LogLevel } from "@/api/tracking";
 import type { DatasetVersion, Problem, Run, RunEventView, SpecRevision, UploadSession } from "@/api/types";
 import { env } from "@/env";
 
+import { createAssistantHandlers, createAssistantState } from "./assistant";
+import { recommend } from "./chooser";
 import { createChatHandlers, createChatState } from "./chat";
 import { collectionDataset, createCollectionHandlers, createCollectionState } from "./collections";
 import { createDashboardHandlers, createDashboardsState } from "./dashboards";
@@ -17,7 +19,7 @@ import { addDlMedia, createDlHandlers, DL_RUN_ID, dlRun, dlTracking } from "./dl
 import editorGen from "./editor.gen.json";
 import * as fx from "./fixtures";
 import { createExperimentHandlers, createExperimentsState, listRuns } from "./experiments";
-import { createExploreHandlers, createExploreState, explorerValidations } from "./explore";
+import { createExploreHandlers, createExploreState, explorerValidations, FIXTURE as EXPLORE_FIXTURE } from "./explore";
 import { createSciHandlers, createSciState, SCI_DATASETS } from "./explore-sci";
 import { createSciDemoHandlers } from "./explore-sci-demo";
 import { createGovernanceHandlers, createGovernanceState, notValidatedProblem } from "./governance";
@@ -29,6 +31,7 @@ import { createLibraryHandlers, createLibraryState, mockCatalog, seedSampleLibra
 import { createMediaHandlers, createMediaState } from "./media";
 import { createOnboardingHandlers, createOnboardingState, restoreSampleProjects } from "./onboarding";
 import { createPluginAuthHandlers, createPluginHandlers, createPluginsState, withUploadedEntries } from "./plugins";
+import { createReportHandlers, createReportsState } from "./reports";
 import { createShapeHandlers, SHAPE_RUNS } from "./score-shapes";
 import { createTenancyHandlers, createTenancyState } from "./tenancy";
 import { advanceTracking, createTrackingHandlers, createTrackingState } from "./tracking";
@@ -77,6 +80,10 @@ interface MockState {
   plugins: ReturnType<typeof createPluginsState>;
   /** v0.20: dashboard chat settings, budgets, kept conversations and read tokens (mocks/chat.ts). */
   chat: ReturnType<typeof createChatState>;
+  /** v0.23: report templates and report exports (mocks/reports.ts). */
+  reports: ReturnType<typeof createReportsState>;
+  /** v0.24: each person's assistant key (hint and status only) and the assistant's switches (mocks/assistant.ts). */
+  assistant: ReturnType<typeof createAssistantState>;
   runs: Map<string, Run>;
   revisions: SpecRevision[];
   artifacts: Map<string, { bytes: Uint8Array; type: string }>;
@@ -120,6 +127,8 @@ export function createState(): MockState {
     onboarding,
     plugins: createPluginsState(),
     chat: createChatState(),
+    reports: createReportsState(),
+    assistant: createAssistantState(),
     runs: new Map([...fx.runs, ...SHAPE_RUNS, dlRun].map((r) => [r.id, structuredClone(r)])),
     revisions: [fx.specRevision1, fx.specRevision].map((r) => structuredClone(r)),
     versions: [structuredClone(fx.datasetVersion)],
@@ -240,6 +249,27 @@ export function createHandlers(state: MockState = createState()): HttpHandler[] 
       session: sampleSession,
     }),
     ...createLibraryHandlers(state.library),
+    // v0.23: report templates (upload, check, sample) and report export, before the model routes.
+    ...createReportHandlers(state.reports, { plots: () => fx.plotItems, modelName: (id) => (id === fx.MODEL_ID ? fx.model.name : null) }),
+    // v0.24: a person's own assistant key, the assistant's availability and the narrative of a report.
+    ...createAssistantHandlers(state.assistant, {
+      killSwitches: () => state.tenancy.killSwitches,
+      projectData: (key) => state.tenancy.projects.get(key)?.assistant_data ?? null,
+      plots: () => fx.plotItems,
+      modelName: (id) => (id === fx.MODEL_ID ? fx.model.name : null),
+      // v0.24, the panel: what a turn may name, and the mock's own chooser for "Choose a model"
+      runState: (id) => state.runs.get(id)?.state ?? null,
+      recommend: (answers) => {
+        const starting = new Set(["model", "template", "workflow_template"]);
+        return recommend(EXPLORE_FIXTURE.chooser.questions, answers, EXPLORE_FIXTURE.abouts.filter((a) => starting.has(a.kind)), { limit: 3, includeAbout: true });
+      },
+      things: {
+        spec: { id: fx.SPEC_ID, name: fx.specDoc.name, revision: fx.specDoc.latest_revision, yaml: fx.specRevision.yaml },
+        model: { id: fx.MODEL_ID, name: fx.model.name, version: 1 },
+        dataset: { id: fx.dataset.id, name: fx.dataset.name, ref: fx.dataset.ref, version: fx.datasetVersion.version },
+        workflow: [...state.workflows.workflows.values()].map((w) => ({ id: w.id, name: w.name, revision: w.latest_revision }))[0] ?? null,
+      },
+    }),
     // v0.19: uploaded code (claim, upload, checks, review, yank, tenant settings).
     ...createPluginHandlers(state.plugins),
     // v0.10: score results by output shape (grid summary table, classifier, areal output).
@@ -276,9 +306,9 @@ export function createHandlers(state: MockState = createState()): HttpHandler[] 
     ...createIntegrationHandlers(state.integrations, { artifacts: state.artifacts }),
     ...createTrustHandlers(state.trust, { tenancy: state.tenancy, artifacts: state.artifacts }),
     http.get(`${API}/readyz`, () =>
-      HttpResponse.json({ status: "ok", version: "0.16.0-mock", contract_version: "0.2", api_version: "v1", checks: { postgres: { status: "ok", latency_ms: 1.2 }, object_store: { status: "ok", latency_ms: 2.1 } } }),
+      HttpResponse.json({ status: "ok", version: "0.24.0-mock", contract_version: "0.2", api_version: "v1", checks: { postgres: { status: "ok", latency_ms: 1.2 }, object_store: { status: "ok", latency_ms: 2.1 } } }),
     ),
-    http.get(`${API}/healthz`, () => HttpResponse.json({ status: "ok", version: "0.16.0-mock", contract_version: "0.2" })),
+    http.get(`${API}/healthz`, () => HttpResponse.json({ status: "ok", version: "0.24.0-mock", contract_version: "0.2" })),
     // The real catalog and ModelSpec schema (editor.gen.json), so the editor's hints are real
     // (v0.18: plus a team's plugin step with `mapi.mock.extensions=1`, mocks/library.ts;
     // v0.19: plus the uploads the caller may use in the tenant `X-Mapi-Project` names).

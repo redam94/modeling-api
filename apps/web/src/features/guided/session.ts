@@ -8,6 +8,10 @@
  * fit runs of the spec, the model version the latest fit produced and the endpoints serving it.
  * Only the answers of a session that has not uploaded its data yet live in the browser
  * (sessionStorage), because the file itself has to be chosen again anyway.
+ *
+ * v0.23: an analysis can also use a dataset that is already in the project. Nothing is uploaded
+ * then: the spec names that dataset (and the version the user picked), and the session finds it
+ * the same way.
  */
 import { parsePointer } from "@/lib/pointer";
 
@@ -108,6 +112,17 @@ export function datasetNameOf(doc: SpecDocument | null | undefined): string | nu
   if (typeof ref !== "string") return null;
   const m = /^dataset:\/\/[^/]+\/([^@/]+)(?:@.*)?$/.exec(ref);
   return m ? (m[1] ?? null) : null;
+}
+
+/**
+ * `dataset://<project>/<name>@v3` → `3`; `null` for `@latest`, no version or a content hash.
+ * An analysis drafted from an upload follows the newest version; one drafted on a stored
+ * dataset (v0.23) may name the version the user picked.
+ */
+export function datasetVersionOf(doc: SpecDocument | null | undefined): number | null {
+  const ref = valueAt(doc, "/data/dataset");
+  const m = typeof ref === "string" ? /@v?(\d+)$/.exec(ref) : null;
+  return m ? Number(m[1]) : null;
 }
 
 export function specName(doc: SpecDocument | null | undefined): string | null {
@@ -220,6 +235,30 @@ export function wideVarOf(template: Pick<GuidedTemplate, "questions">): { variab
   return q && q.as_var && q.wide_dim ? { variable: q.as_var, dim: q.wide_dim, question: q.id } : null;
 }
 
+/**
+ * The dataset's name for a dim or variable that the template (and the model) names: `data.bind`
+ * maps the template's names to the dataset's. An upload is ingested under the template's names,
+ * so both agree. An analysis on a stored dataset (v0.23) can bind `channel` to `media_channel`:
+ * read the dataset's schema, summary and coordinates by the name this returns.
+ */
+export function datasetNameFor(document: unknown, kind: "dims" | "vars", name: string): string {
+  const bound = valueAt(document, `/data/bind/${kind}`);
+  const v = isRecord(bound) ? bound[name] : undefined;
+  return typeof v === "string" && v ? v : name;
+}
+
+/**
+ * `wideVarOf` in the dataset's own names: the spend (or price) variable and its channel (or
+ * product) dim as the dataset of this analysis calls them. Every step after "Your data" reads
+ * the dataset with these: its schema, its summary and coordinates, and the variable and dim of
+ * a score request's interventions (the server maps a dataset name to the model's; a template
+ * name that the dataset uses for something else would name the wrong variable).
+ */
+export function datasetWideOf(template: Pick<GuidedTemplate, "questions">, document: unknown): { variable: string; dim: string; question: string } | null {
+  const wide = wideVarOf(template);
+  return wide ? { variable: datasetNameFor(document, "vars", wide.variable), dim: datasetNameFor(document, "dims", wide.dim), question: wide.question } : null;
+}
+
 // ----------------------------------------------------------------------------- names
 
 /** A name that fits `mapi_spec._types.SLUG_RE` (lower-case letters, digits, `-`, `_`). */
@@ -246,6 +285,8 @@ export interface LocalDraft {
   name: string;
   answers: Record<string, unknown>;
   savedAt: string;
+  /** v0.23: the stored dataset the answers are about (`dataset://…`), instead of an upload. */
+  stored?: string;
 }
 
 const KEY = (templateId: string) => `mapi.guided.draft.${templateId}`;
@@ -256,7 +297,9 @@ export function loadLocalDraft(templateId: string): LocalDraft | null {
     const raw = sessionStorage.getItem(KEY(templateId));
     if (!raw) return null;
     const v = JSON.parse(raw) as unknown;
-    return isRecord(v) && typeof v.name === "string" && isRecord(v.answers) ? { name: v.name, answers: v.answers, savedAt: typeof v.savedAt === "string" ? v.savedAt : "" } : null;
+    if (!isRecord(v) || typeof v.name !== "string" || !isRecord(v.answers)) return null;
+    const stored = typeof v.stored === "string" && v.stored.startsWith("dataset://") ? { stored: v.stored } : {};
+    return { name: v.name, answers: v.answers, savedAt: typeof v.savedAt === "string" ? v.savedAt : "", ...stored };
   } catch {
     return null;
   }

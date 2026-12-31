@@ -700,8 +700,8 @@ Bayesian workflow on any model with draws. It fits the model, gates on convergen
 governance checks `sensitivity.prior` and `recovery.simulated`. Then it writes a report with
 the plots.
 
-1. Set the header to **Guided** and open **Recipes**. In **Expert** mode, open **Workflows**
-   and then the **Templates** tab.
+1. Open **Workflows**. In **Guided** mode, stay on the **Recipes** tab. In **Expert** mode,
+   open the **Templates** tab.
 2. Find the card **Bayesian workflow audit** and click **Run on my data**.
 3. In **1. Your data**, select `ksba_wind_2021_2023` in **Dataset**.
 4. In **2. What the recipe needs to know**, type `sci.circular_regression@^1` in **Model**.

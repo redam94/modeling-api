@@ -254,6 +254,16 @@ test("the Model Explorer: parameters, diagnostics, forecasts, governance and lin
   await nav.getByRole("button", { name: /Residuals/ }).click();
   await expect(page.getByRole("table", { name: "Residual tests" })).toBeVisible();
 
+  // v0.22: the plots of the Plots tab and the diagnostics table, inside the Explorer
+  await nav.getByRole("button", { name: "Model plots" }).click();
+  await expect(page.getByRole("navigation", { name: "Plots of this version" })).toContainText("core.ppc_fan");
+  await plotsRendered(page);
+  await expect(page.getByLabel("Your charts")).toBeVisible();
+  await nav.getByRole("button", { name: /Diagnostics/ }).click();
+  await expect(page.getByRole("table", { name: "Diagnostics" })).toContainText("ESS_LOW");
+  await nav.getByRole("button", { name: /Fit vs actual/ }).click();
+  await expect(page.getByRole("navigation", { name: "Plots of the fit for this view" })).toContainText("core.ppc_fan");
+
   await nav.getByRole("button", { name: /Forecast/ }).click();
   await page.getByTestId("section-missing").getByRole("button", { name: "Compute it now" }).click();
   await expect(page.getByTestId("plain-summary").first()).toContainText("likely between", { timeout: 15_000 });

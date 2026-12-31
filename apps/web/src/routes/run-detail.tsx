@@ -51,6 +51,7 @@ import { runCostView } from "@/lib/cost";
 import { isPluginRunKind, isTerminal, STATE_META } from "@/lib/run-state";
 import { cn } from "@/lib/utils";
 import type { RunTab } from "@/router";
+import { useAssistantContext } from "@/stores/assistant-context";
 
 const route = getRouteApi("/runs/$runId");
 
@@ -203,6 +204,8 @@ export function RunDetailPage() {
   const { tab } = route.useSearch();
   const navigate = useNavigate({ from: "/runs/$runId" });
   const run = useRun(runId);
+  // v0.24: what the assistant may look at on this page (typed ids only)
+  useAssistantContext({ kind: "run", id: runId });
   // v0.21: the visit shows under Recent in the search, with what the search shows for a run.
   useRecordRecent(run.data ? { group: "runs", title: runName(run.data) || run.data.id, secondary: `${sentenceCase(run.data.kind)} · ${run.data.state} · ${run.data.id}`, href: `/runs/${run.data.id}` } : null);
   const stream = useRunEvents(run.data);

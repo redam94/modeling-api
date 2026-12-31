@@ -31,6 +31,43 @@ export interface BindingOptions {
 }
 
 type Kind = "enum" | "boolean" | "integer" | "number" | "string" | "list" | "object" | "json";
+type ItemType = "string" | "number" | "integer";
+
+interface TupleModel {
+  /** One type per declared position. */
+  types: ItemType[];
+  /** The type of values after the declared positions (`items`); text when the schema has no rule. */
+  rest: ItemType;
+  min: number | null;
+  max: number | null;
+}
+
+function itemTypeOf(node: Json | undefined): ItemType | null {
+  const t = obj(node)?.type;
+  return t === "string" || t === "number" || t === "integer" ? t : null;
+}
+
+/** The positions of a `prefixItems` array, when every position is text or a number. */
+function tupleOf(s: SchemaNode): TupleModel | null {
+  if (!Array.isArray(s.prefixItems) || !s.prefixItems.length) return null;
+  const types = s.prefixItems.map(itemTypeOf);
+  if (types.some((t) => t === null)) return null;
+  const count = (v: Json | undefined) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+  return { types: types as ItemType[], rest: itemTypeOf(s.items) ?? "string", min: count(s.minItems), max: count(s.maxItems) };
+}
+
+const NOUN: Record<ItemType, [string, string]> = { integer: ["whole number", "whole numbers"], number: ["number", "numbers"], string: ["value", "values"] };
+
+/** "3 whole numbers", "2 to 4 numbers", "at least 2 values": what a fixed-length field takes. */
+function tupleNeeds(t: TupleModel): string {
+  const same = t.types.every((x) => x === t.types[0]) && (t.max !== null && t.max <= t.types.length ? true : t.rest === t.types[0]);
+  const [one, many] = NOUN[same ? t.types[0]! : "string"];
+  if (t.min !== null && t.min === t.max) return `${t.min} ${t.min === 1 ? one : many}`;
+  if (t.min !== null && t.max !== null) return `${t.min} to ${t.max} ${many}`;
+  if (t.min !== null) return `at least ${t.min} ${t.min === 1 ? one : many}`;
+  if (t.max !== null) return `at most ${t.max} ${t.max === 1 ? one : many}`;
+  return many;
+}
 
 interface FieldModel {
   key: string;
@@ -38,6 +75,8 @@ interface FieldModel {
   description: string | null;
   kind: Kind;
   itemType: "string" | "number" | "integer" | null;
+  /** A fixed-length array (`prefixItems`, a tuple): the type of each position and the count. */
+  tuple: TupleModel | null;
   options: Json[];
   required: boolean;
   default: Json | undefined;
@@ -73,13 +112,18 @@ export function fieldsOf(schema: SchemaNode, nested = false): FieldModel[] {
     const type = typeof s.type === "string" ? s.type : null;
     let kind: Kind = "json";
     let itemType: FieldModel["itemType"] = null;
+    let tuple: TupleModel | null = null;
     if (Array.isArray(s.enum) && s.enum.every((e) => typeof e !== "object" || e === null)) kind = "enum";
     else if (type === "boolean") kind = "boolean";
     else if (type === "integer") kind = "integer";
     else if (type === "number") kind = "number";
     else if (type === "string") kind = "string";
     else if (nested && (type === "object" || type === null) && obj(s.properties) && Object.keys(obj(s.properties)!).length) kind = "object";
-    else if (type === "array") {
+    else if (type === "array" && tupleOf(s)) {
+      // A tuple: each position keeps its declared type (it used to fall to a list of text).
+      kind = "list";
+      tuple = tupleOf(s);
+    } else if (type === "array" && !Array.isArray(s.prefixItems)) {
       const it = obj(s.items);
       const t = it && typeof it.type === "string" ? it.type : null;
       if (t === "string" || t === "number" || t === "integer") {
@@ -97,6 +141,7 @@ export function fieldsOf(schema: SchemaNode, nested = false): FieldModel[] {
       description: typeof s.description === "string" ? s.description : null,
       kind,
       itemType,
+      tuple,
       options: Array.isArray(s.enum) ? s.enum : [],
       required: required.has(key),
       default: s.default,
@@ -120,11 +165,28 @@ function display(v: Json | undefined): string {
   return typeof v === "string" ? v : JSON.stringify(v);
 }
 
-function parseList(text: string, itemType: FieldModel["itemType"]): { ok: true; value: Json[] } | { ok: false; error: string } {
+function parseList(text: string, itemType: FieldModel["itemType"], tuple: TupleModel | null = null): { ok: true; value: Json[] } | { ok: false; error: string } {
   const parts = text
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  if (tuple) {
+    // Each position has its own type, and the count is part of the rule.
+    const error = `Type ${tupleNeeds(tuple)} with a comma between each ${tuple.types.every((t) => t !== "string") ? "number" : "value"}.`;
+    if ((tuple.min !== null && parts.length < tuple.min) || (tuple.max !== null && parts.length > tuple.max)) return { ok: false, error };
+    const value: Json[] = [];
+    for (const [i, part] of parts.entries()) {
+      const t = tuple.types[i] ?? tuple.rest;
+      if (t === "string") {
+        value.push(part);
+        continue;
+      }
+      const n = Number(part);
+      if (!Number.isFinite(n) || (t === "integer" && !Number.isInteger(n))) return { ok: false, error };
+      value.push(n);
+    }
+    return { ok: true, value };
+  }
   if (itemType === "string" || itemType === null) return { ok: true, value: parts };
   const nums = parts.map(Number);
   if (nums.some((n) => !Number.isFinite(n))) return { ok: false, error: "Type numbers with a comma between each number." };
@@ -196,7 +258,7 @@ function SchemaField({
     setLocalError(null);
   }, [value, field.kind]);
 
-  const hintParts = [field.description, field.default !== undefined ? `Default: ${display(field.default)}` : null, field.minimum !== null || field.maximum !== null ? `Range: ${field.minimum ?? "…"} to ${field.maximum ?? "…"}` : null].filter(Boolean);
+  const hintParts = [field.description, field.tuple ? `Needs ${tupleNeeds(field.tuple)}` : null, field.default !== undefined ? `Default: ${display(field.default)}` : null, field.minimum !== null || field.maximum !== null ? `Range: ${field.minimum ?? "…"} to ${field.maximum ?? "…"}` : null].filter(Boolean);
   const hint = hintParts.join(" · ") || undefined;
   const label = `${field.label}${field.required ? " (necessary)" : ""}`;
 
@@ -308,7 +370,7 @@ function SchemaField({
     control = (
       <Input
         id={id}
-        placeholder={Array.isArray(field.default) ? field.default.map(String).join(", ") : "a, b, c"}
+        placeholder={Array.isArray(field.default) ? field.default.map(String).join(", ") : field.tuple ? field.tuple.types.map((t) => (t === "string" ? "a" : "0")).join(", ") : "a, b, c"}
         value={text}
         disabled={disabled}
         onChange={(e) => {
@@ -318,7 +380,7 @@ function SchemaField({
             emit(undefined);
             return;
           }
-          const parsed = parseList(e.target.value, field.itemType);
+          const parsed = parseList(e.target.value, field.itemType, field.tuple);
           if (parsed.ok) {
             setLocalError(null);
             emit(parsed.value);

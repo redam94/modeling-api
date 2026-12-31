@@ -1,4 +1,4 @@
-import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, Outlet, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { ChevronDown, LogIn, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Sun } from "lucide-react";
 import { lazy, Suspense, useEffect, useId, type ReactNode } from "react";
 
@@ -29,6 +29,7 @@ import { useUi, type Persona, type ThemePreference } from "@/stores/ui";
 import { useAuth } from "@/stores/auth";
 import { useScope } from "@/stores/scope";
 
+import { AssistantLauncher } from "./assistant-launcher";
 import { CommandPalette, ShortcutsDialog } from "./command-palette";
 import {
   ADMIN_NAV,
@@ -53,6 +54,48 @@ import { UserMenu } from "./user-menu";
  * the welcome dialog on a first visit and ticks the checklist from onboarding events.
  */
 const TourHost = lazy(() => import("@/features/onboarding/tour-host"));
+
+/**
+ * v0.23 (S5): the finish notice, a lazy signed-in chunk (`run-watcher-*`). It says when a run
+ * that the user started in this browser finishes, on whatever page the user is on. The shell
+ * holds this registration only; share links and the client portal do not use the shell.
+ */
+const RunWatcher = lazy(() => import("@/features/notifications/run-watcher"));
+
+/** How many shells are mounted for a router now (a remount overlaps for a moment). */
+const shellsOf = new WeakMap<object, number>();
+const QUIET = Symbol("the router's own transition");
+
+/**
+ * A page that is still loading when the shell leaves finishes later. The router then asks its
+ * `Transitioner` (gone with the shell) for a React transition: a state update on a tree that is
+ * not there. In a test that can be after jsdom's `window` is gone, and react-dom reads
+ * `window.event` for every update: the intermittent `ReferenceError: window is not defined`
+ * after teardown (v0.23 L23, L25).
+ *
+ * So from the moment no shell is mounted, a load that finishes commits to the router's own
+ * stores and asks React for nothing (what the router does when it has no React tree). While a
+ * shell is mounted the router's transition is its own, unchanged.
+ */
+function useQuietRouterWithoutShell(): void {
+  const router = useRouter();
+  useEffect(() => {
+    shellsOf.set(router, (shellsOf.get(router) ?? 0) + 1);
+    return () => {
+      shellsOf.set(router, (shellsOf.get(router) ?? 1) - 1);
+      type Transition = typeof router.startTransition & { [QUIET]?: typeof router.startTransition };
+      const current: Transition = router.startTransition;
+      const withReact = current[QUIET] ?? current;
+      const quiet: Transition = async (fn, expected) => {
+        if ((shellsOf.get(router) ?? 0) > 0) return withReact(fn, expected);
+        fn();
+        return false;
+      };
+      quiet[QUIET] = withReact;
+      router.startTransition = quiet;
+    };
+  }, [router]);
+}
 
 /** The `data-tour` anchors of the nav items the tours point at (v0.18 I-8). */
 const NAV_ANCHOR: Readonly<Record<string, string>> = {
@@ -316,6 +359,7 @@ function SignedOutBanner() {
 
 export function AppShell({ children }: { children?: ReactNode }) {
   useApplyTheme();
+  useQuietRouterWithoutShell();
   const ws = useWorkspace();
   const active = useScope((s) => s.active);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -428,6 +472,8 @@ export function AppShell({ children }: { children?: ReactNode }) {
               <div className="hidden sm:block">
                 <PersonaToggle />
               </div>
+              {/* v0.24: the assistant, for a signed-in member with a project (never a client or a share link: they have no shell) */}
+              {ws.mode === "session" && ws.current && ws.current.role !== "client" ? <AssistantLauncher conversationKey={`${ws.user.id}:${ws.current.key}`} /> : null}
               <ThemeMenu />
               <UserMenu />
             </div>
@@ -446,6 +492,11 @@ export function AppShell({ children }: { children?: ReactNode }) {
       {ws.mode === "session" ? (
         <Suspense fallback={null}>
           <TourHost />
+        </Suspense>
+      ) : null}
+      {ws.mode === "session" && ws.current ? (
+        <Suspense fallback={null}>
+          <RunWatcher />
         </Suspense>
       ) : null}
     </div>

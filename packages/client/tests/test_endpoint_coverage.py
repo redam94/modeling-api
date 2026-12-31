@@ -19,6 +19,7 @@ from mapi_client import _calls_v014 as v14
 from mapi_client import _calls_v015 as v15
 from mapi_client import _calls_v016 as v16
 from mapi_client import _calls_v017 as v17
+from mapi_client import _calls_v023 as v23
 from mapi_client._http import Call
 from mapi_spec.api import (
     ALL_ENDPOINTS,
@@ -73,6 +74,9 @@ from mapi_spec.api import (
     ProjectUpdate,
     QuotaPolicyUpsert,
     RefitRequestDecision,
+    ReportExportRequest,
+    ReportTemplateCreate,
+    ReportTemplateUploadRequest,
     RouteScope,
     RunCreate,
     RunRetry,
@@ -136,6 +140,8 @@ _EXP = "exp_01jaf3f1g2h3j4k5m6n7p8q9r0"
 _DSH = "dsh_01jaf3h1j2k3m4n5p6q7r8s9t0"
 _MPS = "mps_" + "a" * 16 + "." + "b" * 43
 _DSA = "dsa_01jaf3h1j2k3m4n5p6q7r8s9t0"
+_RTP = "rtp_01jbz3q2x8m9v7k5h4g3f2e1d1"
+_RPT = "rpt_01jbz3q2x8m9v7k5h4g3f2e1d1"
 
 NOT_FOR_PROGRAMS = frozenset(
     {
@@ -146,6 +152,13 @@ NOT_FOR_PROGRAMS = frozenset(
         "auth_session",
         # Pub/Sub push with a Google-signed service-account token
         "ingest_event",
+        # v0.24: a person's own model API key. Web session only: an API token answers 403
+        "get_assistant_key",
+        "put_assistant_key",
+        "delete_assistant_key",
+        "get_assistant",  # v0.24: the assistant in a project (web only)
+        "post_assistant_turn",
+        "create_report_narrative",  # v0.24: the plan of a report's narrative (web only)
     }
     # v0.18: library, catalog diagnostics/refresh, recipe previews, onboarding and samples are
     # web-only in 0.18 (client builders later)
@@ -343,6 +356,7 @@ BUILDERS: dict[str, Callable[[], Call[Any]]] = {
     "explore_model_version": lambda: m35.explore_model_version(
         "mdl_1", 3, _ex(ModelExploreRequest), None
     ),
+    "list_model_explorations": lambda: m35.list_model_explorations("mdl_1", 3, None),
     "compare_model_versions": lambda: m35.compare_model_versions(_ex(ModelCompareRequest), None),
     "optimize_model_version": lambda: m35.optimize_model_version(
         "mdl_1", 3, _ex(OptimizeRequest), wait=30, idempotency_key="k"
@@ -520,6 +534,20 @@ BUILDERS: dict[str, Callable[[], Call[Any]]] = {
     ),
     "download_shared_predictions": lambda: v17.download_shared_predictions(_MPS, 3),
     "get_shared_asset": lambda: v17.get_shared_asset(_MPS, _DSA),
+    # v0.23: report templates and report export
+    "create_report_template_upload": lambda: v23.create_report_template_upload(
+        _ex(ReportTemplateUploadRequest)
+    ),
+    "create_report_template": lambda: v23.create_report_template(_ex(ReportTemplateCreate)),
+    "list_report_templates": v23.list_report_templates,
+    "get_report_template": lambda: v23.get_report_template(_RTP),
+    "delete_report_template": lambda: v23.delete_report_template(_RTP),
+    "preview_report_template": lambda: v23.preview_report_template(_RTP),
+    "create_model_report": lambda: v23.create_model_report(
+        "m", 1, _ex(ReportExportRequest), wait=5, idempotency_key="k"
+    ),
+    "get_report": lambda: v23.get_report(_RPT),
+    "download_report": lambda: v23.download_report(_RPT),
 }
 
 CLIENT_ENDPOINTS = ALL_ENDPOINTS

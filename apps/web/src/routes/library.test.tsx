@@ -250,9 +250,11 @@ describe("Make your own: chart template builder", () => {
     const user = userEvent.setup();
     renderPage("/library?tab=charts&new=chart&source=core.ppc_fan");
     const preview = await screen.findByTestId("chart-preview", undefined, { timeout: 4000 });
-    // the first starting point is picked once the example is known, and drawn
+    // the first starting point is picked once the example is known, and drawn: since v0.22
+    // it is the chart as the platform draws it, and the v0.18 ones follow it
     await waitFor(() => expect(within(preview).getByText("Up to date")).toBeInTheDocument(), { timeout: 6000 });
-    expect(screen.getByRole("button", { name: /Line with a band/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /As the platform draws it/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Line with a band/ })).toHaveAttribute("aria-pressed", "false");
     const before = posts("/v1/library/charts:preview").length;
     expect(before).toBeGreaterThan(0);
     // typing a title is many changes, but one preview request
@@ -286,8 +288,8 @@ describe("Make your own: chart template builder", () => {
     const user = userEvent.setup();
     renderPage("/library?tab=charts&new=chart&source=core.ppc_fan");
     await screen.findByRole("button", { name: /Line with a band/ }, { timeout: 6000 });
-    await user.click(screen.getByText("Advanced: Vega-Lite"));
-    const json = screen.getByLabelText("Vega-Lite spec as JSON");
+    await user.click(screen.getByText("Advanced: edit the spec"));
+    const json = screen.getByLabelText("Chart spec as JSON");
     await user.clear(json);
     await user.click(json);
     await user.paste(JSON.stringify({ data: { name: "secrets" }, mark: "line" }));

@@ -263,6 +263,17 @@ export function useSavedPlots() {
   });
 }
 
+/** `GET /v1/plots/{plot_id}`: one saved plot with its sanitized spec (the list leaves the spec out). */
+export function useSavedPlot(plotId: string, enabled = true) {
+  const s = useProjectScope();
+  return useQuery({
+    enabled: enabled && Boolean(plotId),
+    queryKey: [...ik.savedPlots(s.key), plotId] as const,
+    staleTime: 10 * 60_000,
+    queryFn: ({ signal }) => unwrap(api.GET("/v1/plots/{plot_id}", { params: { path: { plot_id: plotId } }, headers: s.headers, signal })),
+  });
+}
+
 export function useCreateSavedPlot() {
   const qc = useQueryClient();
   const s = useProjectScope();

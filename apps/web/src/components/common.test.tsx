@@ -4,11 +4,15 @@
  */
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "@/api/client";
+import type { Issue, Problem } from "@/api/types";
 
 import { EmptyArt } from "./brand/empty-art";
-import { EmptyState, PageHeader } from "./common";
+import { EmptyState, ErrorNotice, IssueList, PageHeader, ProblemNotice } from "./common";
 
 /** Render inside a router: breadcrumb links are router links. */
 async function renderAt(ui: ReactNode, url = "/") {
@@ -135,5 +139,168 @@ describe("EmptyState", () => {
     render(<EmptyState title="Nothing here" primaryAction={<button type="button">Add</button>} />);
     expect(screen.getByRole("button", { name: "Add" })).toBeInTheDocument();
     expect(document.querySelector("[data-slot=empty-state]")).toBeNull();
+  });
+});
+
+describe("ProblemNotice (v0.23: plain words first, the server's text behind Details)", () => {
+  const invalid: Problem = {
+    type: "urn:mapi:error:SETTINGS_INVALID",
+    title: "Settings do not match their schema",
+    status: 422,
+    code: "SETTINGS_INVALID",
+    detail: "model.settings failed 2 checks",
+    errors: [
+      { code: "SETTINGS_INVALID", severity: "error", pointer: "/model/settings/order/0", message: "'1' is not of type 'integer'" },
+      { code: "BINDING_INVALID", severity: "error", pointer: "/model/bindings/y", message: "The column sales is not in the dataset", suggested_action: "Select a column of the dataset." },
+    ],
+  };
+  const details = () => screen.getByText("Details").closest("details")!;
+
+  it("says what happened and what to do next in plain words", () => {
+    render(<ProblemNotice problem={invalid} />);
+    const alert = screen.getByRole("alert");
+    const plain = within(alert).getByTestId("problem-plain");
+    expect(within(plain).getByText("Some settings are not valid")).toBeInTheDocument();
+    expect(within(plain).getByText("One or more settings do not fit what the model or the step accepts.")).toBeInTheDocument();
+    expect(within(plain).getByText("Correct the items in the list below, then try again.")).toBeInTheDocument();
+    // the plain part has no code, no pointer and nothing of the server's own text
+    expect(plain.textContent).not.toContain("SETTINGS_INVALID");
+    expect(plain.textContent).not.toContain("/model/settings");
+    expect(plain.textContent).not.toContain("failed 2 checks");
+    expect(plain.textContent).not.toContain("do not match their schema");
+  });
+
+  it("gives one plain sentence for each issue, with the field's name and the server's suggestion", () => {
+    render(<ProblemNotice problem={invalid} />);
+    const items = within(screen.getByRole("list", { name: "What to correct" })).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Order, item 1");
+    expect(items[0]).toHaveTextContent("in model, settings");
+    expect(items[0]).toHaveTextContent("Type a whole number here.");
+    expect(items[0]!.textContent).not.toContain("is not of type");
+    expect(items[0]!.textContent).not.toContain("/model/settings/order/0");
+    expect(items[1]).toHaveTextContent("Y");
+    expect(items[1]).toHaveTextContent("The column sales is not in the dataset");
+    expect(items[1]).toHaveTextContent("Select a column of the dataset.");
+    expect(items[1]!.textContent).not.toContain("BINDING_INVALID");
+  });
+
+  it("keeps the code, the server's title and detail, and each issue's code, pointer and own text behind a closed Details", async () => {
+    render(<ProblemNotice problem={invalid} />);
+    const d = details();
+    expect(d.open).toBe(false);
+    expect(screen.getByRole("alert")).toContainElement(d);
+    const summary = within(d).getByText("Details");
+    expect(summary.tagName).toBe("SUMMARY"); // a native disclosure: focus with Tab, open with Enter or Space
+    expect(within(d).getByText("Settings do not match their schema")).toBeInTheDocument();
+    expect(within(d).getByText("model.settings failed 2 checks")).toBeInTheDocument();
+    expect(within(d).getAllByText("SETTINGS_INVALID").length).toBe(2); // the problem and its first issue
+    expect(within(d).getByText("BINDING_INVALID")).toBeInTheDocument();
+    expect(within(d).getByText("/model/settings/order/0")).toBeInTheDocument();
+    expect(within(d).getByText("/model/bindings/y")).toBeInTheDocument();
+    // the validator's own words are kept where the plain sentence replaced them
+    expect(within(d).getByText("'1' is not of type 'integer'")).toBeInTheDocument();
+    // a message that was plain already is shown once, in the plain list
+    expect(screen.getAllByText("The column sales is not in the dataset")).toHaveLength(1);
+    await userEvent.click(summary);
+    expect(d.open).toBe(true);
+  });
+
+  it("uses the page's own title as the headline and still says what to do", () => {
+    const missing: Problem = { type: "urn:mapi:error:NOT_FOUND", title: "Not found", status: 404, code: "NOT_FOUND", detail: "no such run" };
+    render(<ProblemNotice problem={missing} title="The app could not load this run" />);
+    const plain = screen.getByTestId("problem-plain");
+    expect(within(plain).getByText("The app could not load this run")).toBeInTheDocument();
+    expect(within(plain).getByText("It does not exist, it was deleted, or it is in a different project.")).toBeInTheDocument();
+    expect(within(plain).queryByText("The app cannot find this")).toBeNull();
+    expect(within(details()).getByText("Not found")).toBeInTheDocument();
+    expect(within(details()).getByText("no such run")).toBeInTheDocument();
+    expect(within(details()).getByText("NOT_FOUND")).toBeInTheDocument();
+  });
+
+  it("offers a second try only when one can help and the page can do it", async () => {
+    const onRetry = vi.fn();
+    const infra: Problem = { type: "urn:mapi:error:INFRA_ERROR", title: "Infrastructure error", status: 503, code: "INFRA_ERROR" };
+    const { unmount } = render(<ProblemNotice problem={infra} onRetry={onRetry} />);
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+    unmount();
+    render(<ProblemNotice problem={infra} />);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    unmount();
+    render(<ProblemNotice problem={invalid} onRetry={onRetry} />);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("does not fail on a pointer that is not a JSON pointer, and shows an issue without a field as a sentence", () => {
+    const odd: Problem = { type: "urn:mapi:error:SCHEMA_INVALID", title: "The document does not match its schema", status: 422, code: "SCHEMA_INVALID", errors: [{ code: "SCHEMA_INVALID", pointer: "not a pointer", message: "Field required" }, { code: "SCHEMA_INVALID", message: "The document is empty" }] };
+    render(<ProblemNotice problem={odd} />);
+    const items = within(screen.getByRole("list", { name: "What to correct" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual(["Fill this in.", "The document is empty"]);
+    expect(within(details()).getByText("not a pointer")).toBeInTheDocument();
+  });
+
+  it("keeps the advice notice for sign-in, permission, rate and quota problems", () => {
+    const ended: Problem = { type: "urn:mapi:error:UNAUTHENTICATED", title: "Authentication required", status: 401, code: "UNAUTHENTICATED" };
+    render(<ProblemNotice problem={ended} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveAttribute("data-advice", "unauthenticated");
+    expect(alert).toHaveTextContent("Your session has ended. Sign in to continue. The data on this page does not change.");
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByTestId("problem-plain")).toBeNull();
+  });
+});
+
+describe("ErrorNotice (v0.23)", () => {
+  it("shows an API problem in plain words, as an alert", () => {
+    const p: Problem = { type: "urn:mapi:error:TIMEOUT", title: "Run timed out", status: 504, code: "TIMEOUT", detail: "the fit ran for 3600 s" };
+    render(<ErrorNotice error={new ApiError(504, p)} />);
+    const alert = screen.getByRole("alert");
+    expect(within(alert).getByText("The run took too long")).toBeInTheDocument();
+    expect(within(screen.getByTestId("problem-plain")).queryByText("the fit ran for 3600 s")).toBeNull();
+    expect(alert).toHaveTextContent("the fit ran for 3600 s"); // behind Details
+  });
+
+  it("stays as it was for an error that is not from the API", () => {
+    render(<ErrorNotice error={new Error("boom")} title="The app could not save" />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("The app could not save");
+    expect(alert).toHaveTextContent("boom");
+    expect(screen.queryByText("Details")).toBeNull();
+  });
+});
+
+describe("IssueList (v0.23)", () => {
+  const issues: Issue[] = [
+    { code: "LEAKAGE_RISK", severity: "warning", pointer: "/pipeline/2", message: "A stateful step runs before the split", suggested_action: "Move the step after the split." },
+    { code: "SCHEMA_INVALID", severity: "error", pointer: "/model/name", message: "Field required" },
+  ];
+
+  it("shows each issue as a plain sentence with the name of its field, and the codes and pointers behind one Details", () => {
+    render(<IssueList issues={issues} />);
+    const items = within(screen.getByRole("list", { name: "What to correct" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual(["Warning: Pipeline, item 3A stateful step runs before the splitMove the step after the split.", "Name in modelFill this in."]);
+    const d = screen.getByText("Details").closest("details")!;
+    expect(d.open).toBe(false);
+    expect(within(d).getByText("LEAKAGE_RISK")).toBeInTheDocument();
+    expect(within(d).getByText("/pipeline/2")).toBeInTheDocument();
+    expect(within(d).getByText("/model/name")).toBeInTheDocument();
+    expect(within(d).getByText("Field required")).toBeInTheDocument();
+    // outside Details there is no code and no pointer
+    expect(items.some((li) => /LEAKAGE_RISK|SCHEMA_INVALID|\/pipeline|\/model/.test(li.textContent ?? ""))).toBe(false);
+  });
+
+  it("still goes to the place of an issue when the page gives a handler", async () => {
+    const seen: string[] = [];
+    render(<IssueList issues={issues} onSelect={(i) => seen.push(i.pointer ?? "")} />);
+    await userEvent.click(screen.getByRole("button", { name: /A stateful step runs before the split/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Fill this in/ }));
+    expect(seen).toEqual(["/pipeline/2", "/model/name"]);
+  });
+
+  it("shows nothing for an empty list", () => {
+    render(<IssueList issues={[]} />);
+    expect(screen.queryByText("Details")).toBeNull();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
   });
 });

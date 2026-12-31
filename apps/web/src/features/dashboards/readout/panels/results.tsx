@@ -14,9 +14,10 @@ import { Button } from "@/components/ui/button";
 
 import { dashboardErrorMessage, problemOf, useDownloadPredictions } from "../../client";
 import type { AccuracyDetail, AccuracyPoint, BatchSummary, ClientDashboard, DashboardClient, PredictionResult, Readout } from "../../types";
-import { asClientV2, plainNumber, unitText } from "../panel-model";
-import { accuracyDetailLines, accuracyMeasures, bandNote, batchLines, classWords, HISTORY_METRIC_LABEL, historyMetric, predictionLines, predictionsFileName } from "./results-model";
+import { asClientV2, plainNumber, sentCases, unitText } from "../panel-model";
+import { accuracyDetailLines, accuracyMeasures, bandNote, batchLines, classWords, HISTORY_METRIC_LABEL, historyMetric, predictionCases, predictionLines, predictionsFileName } from "./results-model";
 import { Section } from "../parts";
+import { periodOf } from "../readout-model";
 
 /** Save a downloaded Blob as a file (a same-origin Blob URL; the type stays CSV text). */
 function saveBlob(blob: Blob, filename: string): void {
@@ -42,39 +43,57 @@ function inputText(v: string | number | boolean | null | undefined): string {
   return v;
 }
 
-/** The predictions of tried cases: one card per case, the values it used and what the model gives. */
-export function PredictionView({ dashboard, result, labels }: { dashboard: ClientDashboard; result: PredictionResult; labels?: Record<string, string> }) {
-  const rows = result.rows ?? [];
+/**
+ * The tiles of a case sit in cards of any width (a column of History, the full width of Try a
+ * case): the columns follow the room the grid has, never the screen, so a tile is never
+ * narrower than its words (13rem). Phones keep one tile a row.
+ */
+const CASE_TILES = "sm:grid-cols-[repeat(auto-fill,minmax(min(13rem,100%),1fr))] xl:grid-cols-[repeat(auto-fill,minmax(min(13rem,100%),1fr))]";
+
+/**
+ * The predictions of tried cases: one card per case, what the model gives and the values the
+ * case used. `sent`: the number of cases the viewer sent (a forecast lists its periods as rows
+ * of one case).
+ */
+export function PredictionView({ dashboard, result, labels, sent }: { dashboard: ClientDashboard; result: PredictionResult; labels?: Record<string, string>; sent?: number | null | undefined }) {
+  const cases = predictionCases(result, sent, dashboard.scenario_form);
   const note = bandNote(result.band);
+  const period = periodOf(dashboard);
   return (
-    <div className="grid gap-4" data-readout="prediction">
-      {rows.map((row, i) => (
-        <div key={i} className="grid gap-3 rounded-lg border p-4" data-case={i + 1}>
-          <h3 className="text-sm font-semibold text-foreground">{rows.length > 1 ? `Case ${i + 1}` : "Your case"}</h3>
-          <StatGrid role="list" aria-label={rows.length > 1 ? `Predictions of case ${i + 1}` : "Predictions"}>
-            {predictionLines(result, i, dashboard).map((l) => (
-              <div role="listitem" key={l.output} className="min-w-0">
-                <StatTile
-                  label={outputLabel(dashboard, l.output)}
-                  value={l.label ? l.label : l.centre}
-                  caption={[l.label && l.probability ? `Probability ${l.probability}.` : null, l.range ? `${l.range}.` : null].filter(Boolean).join(" ")}
-                  className="h-full"
-                />
-              </div>
-            ))}
-          </StatGrid>
-          {Object.keys(row.inputs ?? {}).length ? (
-            <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-6 gap-y-1 text-xs">
-              {Object.entries(row.inputs ?? {}).map(([k, v]) => (
-                <div key={k} className="contents">
-                  <dt className="text-hint">{labels?.[k] ?? k}</dt>
-                  <dd className="text-foreground tabular">{inputText(v)}</dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-        </div>
-      ))}
+    <div className="grid min-w-0 gap-4" data-readout="prediction">
+      {cases.map((c, i) => {
+        // "Passengers, month 2" for the periods of a forecast; the output's label alone for one row
+        const named = (label: string, k: number) => (c.rows.length === 1 ? label : c.periods ? `${label}, ${period === "case" ? "period" : period} ${k + 1}` : `${label} ${k + 1}`);
+        return (
+          <div key={i} className="grid min-w-0 gap-3 rounded-lg border p-4" data-case={i + 1}>
+            <h3 className="text-sm font-semibold text-foreground">{cases.length > 1 ? `Case ${i + 1}` : "Your case"}</h3>
+            <StatGrid role="list" aria-label={cases.length > 1 ? `Predictions of case ${i + 1}` : "Predictions"} className={CASE_TILES}>
+              {c.rows.flatMap((row, k) =>
+                predictionLines(result, row, dashboard).map((l) => (
+                  <div role="listitem" key={`${row}-${l.output}`} className="min-w-0">
+                    <StatTile
+                      label={named(outputLabel(dashboard, l.output), k)}
+                      value={l.label ? l.label : l.centre}
+                      caption={[l.label && l.probability ? `Probability ${l.probability}.` : null, l.range ? `${l.range}.` : null].filter(Boolean).join(" ")}
+                      className="h-full"
+                    />
+                  </div>
+                )),
+              )}
+            </StatGrid>
+            {Object.keys(c.inputs).length ? (
+              <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-6 gap-y-1 text-xs">
+                {Object.entries(c.inputs).map(([k, v]) => (
+                  <div key={k} className="contents">
+                    <dt className="text-hint">{labels?.[k] ?? k}</dt>
+                    <dd className="text-foreground tabular">{inputText(v)}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+          </div>
+        );
+      })}
       {note ? <p className="text-xs text-hint">{note}</p> : null}
       {result.approximate ? <p className="text-xs text-hint">Some values are approximate: the model gives one value per case without a range.</p> : null}
     </div>
@@ -200,7 +219,7 @@ export function ReadoutResults({ client, dashboard, readout }: { client: Dashboa
   if (!snap) return null;
   return (
     <>
-      {snap.prediction ? <PredictionView dashboard={dashboard} result={snap.prediction} labels={inputLabels(dashboard)} /> : null}
+      {snap.prediction ? <PredictionView dashboard={dashboard} result={snap.prediction} labels={inputLabels(dashboard)} sent={sentCases(snap)} /> : null}
       {snap.batch ? <BatchView client={client} dashboard={dashboard} readout={readout} summary={snap.batch} /> : null}
       {snap.accuracy_detail ? <AccuracyDetailView dashboard={dashboard} detail={snap.accuracy_detail} /> : null}
     </>

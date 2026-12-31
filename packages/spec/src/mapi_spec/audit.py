@@ -254,6 +254,33 @@ class AuditAction(StrEnum):
     ``expires_at``; never the secret)."""
     DASHBOARD_READ_TOKEN_REVOKE = "dashboard.read_token_revoke"
     """A read token was revoked by its owner or an editor (details: token id, owner id)."""
+    # --- v0.23 (additive; details carry ids, formats, sizes and refusal codes, never file
+    # names from inside a file or its contents)
+    REPORT_TEMPLATE_UPLOAD = "report_template.upload"
+    """An editor uploaded a report template and its check started (details ``{"format": f,
+    "size_bytes": n, "sha256": digest, "run_id": id}``)."""
+    REPORT_TEMPLATE_REFUSE = "report_template.refuse"
+    """The check refused an uploaded template, or could not run (``actor_kind="service"``;
+    details ``{"codes": [...], "state": "refused" | "failed"}``)."""
+    REPORT_TEMPLATE_DELETE = "report_template.delete"
+    """An editor deleted an uploaded template and its stored files (details ``{"format": f,
+    "state": s}``)."""
+    REPORT_EXPORT = "report.export"
+    """A member exported the report of a model version (details ``{"format": f, "template":
+    name or id, "model_version_id": id, "reused": bool, "images": n}``)."""
+    REPORT_DOWNLOAD = "report.download"
+    """An exported report was downloaded (details ``{"format": f, "bytes": n}``)."""
+    # --- v0.24 (additive). The details hold the key's status only: never the key, its hint
+    # or the provider's text. Assistant turns are not audited (usage rows and rate counters)
+    ASSISTANT_KEY_SET = "assistant.key_set"
+    """A person stored or replaced their own model API key (details ``{"status": "ok" |
+    "unchecked"}``)."""
+    ASSISTANT_KEY_DELETE = "assistant.key_delete"
+    """A person deleted their own model API key, or it went with their membership (details
+    ``{"status": s}``, the status it had)."""
+    ASSISTANT_KEY_REFUSED = "assistant.key_refused"
+    """The model provider refused a key at entry; nothing was stored (details ``{"status":
+    "invalid"}``)."""
 
 
 class AuditEvent(ResponseModel):

@@ -138,6 +138,12 @@ Refer to [Sharing plots](../guides/sharing-plots.md).
 |---|---|---|
 | `MAPI_RENDER_TIMEOUT_S` | `300` | The wall-clock limit of a `POST /v1/plots:render` run. The sandbox stops the run after this time |
 | `MAPI_INSPECT_TIMEOUT_S` | `300` | The wall-clock limit of an upload inspect run (`POST /v1/datasets/{dataset_id}/uploads/{upload_id}/inspect`). The run reads only the metadata of the file |
+| `MAPI_TEMPLATE_CHECK_TIMEOUT_S` | `120` | The wall-clock limit of the run that checks an uploaded report template (v0.23). The sandbox stops the run after this time |
+| `MAPI_REPORT_TIMEOUT_S` | `600` | The wall-clock limit of a report export run (`POST /v1/models/{model_id}/versions/{version}/reports`) |
+| `MAPI_REPORT_TEMPLATE_MAX_BYTES` | `20971520` | The largest report template file that a user can upload (20 MiB) |
+| `MAPI_REPORT_TEMPLATES_PER_PROJECT` | `20` | The report templates that one project can keep. Refused and failed uploads do not count |
+| `MAPI_REPORT_EXPORTS_PER_USER_PER_DAY` | `30` | The new report exports that one person can start in each 24 hours. An export that is answered from an earlier identical one does not count |
+| `MAPI_REPORT_EXPORT_TTL_DAYS` | `30` | The days that the platform keeps an exported report file. After that, export the report again |
 | `MAPI_RENDER_PLOTLY_ENABLED` | `false` | Accept Plotly plots for static rendering. This needs kaleido and a Chrome or Chromium in the runner image. The base images do not include them. While this setting is off, the server refuses Plotly renders with `MODE_NOT_SUPPORTED` |
 | `MAPI_EMBED_RATE_PER_MINUTE` | `300` | The public views in each minute for one embed link. More views get `429 RATE_LIMITED` |
 | `MAPI_EMBED_IP_RATE_PER_MINUTE` | `120` | The public embed requests in each minute from one client address, valid or not valid. This makes token guesses slower |
@@ -216,6 +222,17 @@ Refer to [Client dashboards](../guides/client-dashboards.md) and
 | `MAPI_MCP_RATE_PER_MINUTE` | `120` | The MCP requests of one read token or share link in each minute |
 | `MAPI_DASHBOARD_READ_TOKEN_MAX_DAYS` | `90` | The longest life of a dashboard read token |
 | `MAPI_DASHBOARD_READ_TOKENS_PER_USER` | `5` | The active read tokens of one person on one dashboard. More get `409 READ_TOKEN_LIMIT` |
+| `MAPI_ASSISTANT_PROVIDER` | `gemini` | The model of the assistant (v0.24): `gemini`, `off` or `fake`. The assistant is on by default. It costs the platform nothing: a person with no key of their own gets the template path of each task. With `gemini`, each person enters their own Gemini API key in their settings; the server stores it sealed and uses it only for that person. The assistant never uses `MAPI_GEMINI_API_KEY`, and the dashboard chat never uses a person's key. `fake` is a fixed local model that makes no network call, for development and tests. The server does not start with `fake` in the `multi-tenant` profile, with `cloudrun-jobs`, with the `gcs` object store or on Cloud Run. The assistant sends its requests to `MAPI_GEMINI_ENDPOINT`, and a tenant can use it only when its data residency is in `MAPI_CHAT_ALLOWED_RESIDENCIES` |
+| `MAPI_ASSISTANT_MODEL` | `gemini-4-neon` | The pinned model of the assistant. It is a different setting from `MAPI_CHAT_MODEL`. Gemini 4 Neon works only with a paid-tier Gemini API key: a free-tier key does not work |
+| `MAPI_ASSISTANT_THINKING_LEVEL` | `medium` | The thinking level that the assistant sends to the model: `low`, `medium`, `high` or `xhigh`. Gemini 4 models do not accept `minimal`, and you cannot turn their thinking off |
+| `MAPI_ASSISTANT_REQUEST_TIMEOUT_S` | `60.0` | The time limit of one model call of the assistant. It cannot be more than `MAPI_ASSISTANT_TURN_DEADLINE_S` |
+| `MAPI_ASSISTANT_TURN_DEADLINE_S` | `150.0` | The time limit of one turn of the assistant, with all its model and tool calls |
+| `MAPI_ASSISTANT_MAX_OUTPUT_TOKENS` | `4096` | The most answer tokens of one model call of the assistant |
+| `MAPI_ASSISTANT_MAX_TOOL_CALLS` | `12` | The most tool calls in one turn of the assistant (at most 12) |
+| `MAPI_ASSISTANT_TOKENS_PER_DAY` | `200000` | The model tokens that one person can use in one tenant in each day (UTC) |
+| `MAPI_ASSISTANT_TURNS_PER_MINUTE` | `10` | The turns that one person can start in one tenant in each minute |
+| `MAPI_ASSISTANT_KEY_SETS_PER_MINUTE` | `5` | The API keys that one person can send for a check in each minute, in all tenants together. More get `429 RATE_LIMITED` |
+| `MAPI_ASSISTANT_DATA_DEFAULT` | unset | What the assistant can send to the model provider about a project when no project admin made a choice: `off` (only catalog text and the person's own words), `summaries` (also names, the data schema, metrics, the scorecard, problems and chart captions) or `details` (also column profiles, the end of a run log and spec text). The assistant never sends raw rows. Unset: `off` in the `multi-tenant` profile and `summaries` in the other profiles |
 
 **Object storage**
 
@@ -561,6 +578,12 @@ variables that Terraform sets on the Cloud Run services (the deployment contract
 | `MAPI_E2E_SIGNUP_ACCOUNT` | The address that the M3 trust-lifecycle suite (`tests/e2e/test_m3_trust_stack.py`) uses to sign up. It must be a development-IdP account, so that it can sign in (default `viewer@dev.local`) |
 | `MAPI_E2E_GUIDED_ACCOUNT` | The address that the M3 journey (`tests/e2e/test_m3_guided_stack.py`) uses to sign up. It is a development-IdP account (default `viewer@dev.local`) |
 | `MAPI_E2E_KEEP` | `1` keeps the project that the M3.5 journeys make (`tests/e2e/test_m35_stack.py`, `apps/web/e2e/m35-live.e2e.spec.ts`). It also keeps the project of the forecasts-with-actuals journey (`tests/e2e/test_forecast_actuals_stack.py`). Thus you can look at the project in the app ([M3.5 verification](m35-verification.md)) |
+| `MAPI_V023_OUT` | The directory where the v0.23 live journeys (`apps/web/e2e/v023-live.e2e.spec.ts`) put the reports that they download, their screenshots and their evidence file. The default is a new directory in the temporary directory of the system |
+| `MAPI_V023_SEED` | The path of a JSON file with the seed of an earlier run of the v0.23 live journeys. With it, the journeys use the project and the models of that run again and do not fit them again |
+| `MAPI_V023_ALLOW_DEFAULT_STACK` | `1` lets the v0.23 and the v0.24 live journeys run against a stack on port 8000. Without it they refuse that port, because that is where your own development stack runs |
+| `MAPI_V024_OUT` | The directory where the v0.24 live journeys of the assistant (`apps/web/e2e/v024-live.e2e.spec.ts`) put the reports that they download, their screenshots and their evidence file. The default is a new directory in the temporary directory of the system |
+| `MAPI_V024_SEED` | The path of a JSON file with the seed of an earlier run of the v0.24 live journeys. With it, the journeys use the project and the models of that run again and do not fit them again |
+| `MAPI_V024_REAL_KEY_ENV` | Opt-in: the name of an environment variable that holds a Gemini API key. This variable holds the name, never the key. With it, one more test of the v0.24 live journeys runs one turn of each task of the assistant with that key, on a stack that you started with `MAPI_ASSISTANT_PROVIDER=gemini`. The test stores the key through the API, records status codes and counts only, and removes the key at its end. Without it the test is skipped |
 | `MAPI_E2E_WEBHOOK_TLS_DIR` | The location where the webhook receiver of the M3 journey finds `cert.pem` and `key.pem` (default `$MAPI_DATA_DIR/dev/webhook-tls`) |
 | `MAPI_BUDGET_REPORT` | `1` makes `vite build` print each bundle budget of the web app: the chunk, the bytes that it adds and its budget |
 | `MAPI_UPDATE_SNAPSHOTS` | `1` makes the contract snapshot of `mapi_spec` and the Guided catalog fixture of the server tests again (`make snapshots`) |
@@ -571,7 +594,7 @@ variables that Terraform sets on the Cloud Run services (the deployment contract
 | `MAPI_PROBES_API_URL` | The API of the docker stack that the probes-as-upload suite (`tests/security/test_probes_as_upload.py`, `-m docker`) pushes the probe plugin to (default `http://127.0.0.1:18000`) |
 | `MAPI_PROBES_GCS_ENDPOINT` | The GCS shim of that stack (default `http://127.0.0.1:14443`) |
 | `MAPI_PROBES_GCS_ROOT` | The root folder of that GCS shim on disk. The suite uses it to swap a stored object (default `.local-v019b/gcs`) |
-| `MAPI_PROBES_IMAGE` | The image that the probes-as-upload suite runs as its baseline (default `mapi/base-bayes:0.16.0`) |
+| `MAPI_PROBES_IMAGE` | The image that the probes-as-upload suite runs as its baseline (default `mapi/base-bayes:0.24.0`) |
 | `MAPI_PROBES_REVIEWER` | The second tenant admin that approves the probe plugin. It must be a development-IdP account that the uploader did not add (default `reviewer@dev.local`) |
 | `MAPI_PROBES_PLUGINS_BUCKET` | The bucket of uploaded plugins in that stack (default `mapi-local-plugins`) |
 | `MAPI_PROBES_RUNS_BUCKET` | The bucket of runs in that stack (default `mapi-local-runs`) |

@@ -98,7 +98,9 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 REDACTED: Final = "[redacted]"
-_SECRET_COLUMN: Final = re.compile(r"(secret|hmac|nonce|password|token_hash|^key$|_key$)")
+_SECRET_COLUMN: Final = re.compile(r"(secret|hmac|nonce|password|token_hash|^key$|_key$|_sealed$)")
+"""Columns whose value is never exported. ``_sealed``: a sealed secret (v0.24: a person's own
+model API key, ``assistant_keys.key_sealed``; its hint, status and dates are exported)."""
 _SPLIT_TABLES: Final = {"audit_events": "audit", "cost_ledger": "usage"}
 """Tables exported under their own part instead of ``metadata``."""
 ROW_FILTERS: Final[dict[str, str]] = {

@@ -2,8 +2,10 @@
  * The items of one kind in Make your own: cards with the kind's glyph, the title and summary
  * (untrusted text, rendered as text), who made it and when, its scope, and the actions (open,
  * start from it for workflow templates, archive, share with the whole tenant for tenant admins).
+ * Below the list, a link to the report templates page (v0.23), the other thing a team makes.
  */
-import { Archive, ArchiveRestore, ArrowRight, Pencil, Play, Share2 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { Archive, ArchiveRestore, ArrowRight, FileDown, Pencil, Play, Share2 } from "lucide-react";
 
 import { can } from "@/api/access";
 import { ErrorNotice, LoadingRows, Spinner } from "@/components/common";
@@ -128,6 +130,14 @@ export function LibraryList({
       ) : (
         empty
       )}
+      {/* v0.23: report templates are made by the team too; they have a page of their own. */}
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-dashed border-border-strong pt-4 text-sm text-muted-foreground">
+        <FileDown aria-hidden className="size-4 shrink-0" />
+        Give the reports you export your team's look.
+        <Link to="/library/report-templates" className="font-semibold text-foreground underline underline-offset-4">
+          Manage report templates
+        </Link>
+      </p>
     </div>
   );
 }

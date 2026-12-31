@@ -96,3 +96,11 @@ def test_decisions_and_documents_are_never_resent_blindly() -> None:
 def test_dataset_about_can_clear_the_description() -> None:
     call = m35.update_dataset_about("ds_1", DatasetAboutUpdate(description_user=None))
     assert call.json == {"description_user": None}
+
+
+def test_the_saved_explorations_of_a_model_version_are_a_plain_get() -> None:
+    """v0.23: what was explored for a version before; a read, so it is safe to send again."""
+    call = m35.list_model_explorations("mdl/1", 3, None)
+    assert (call.method, call.path) == ("GET", "/v1/models/mdl%2F1/versions/3/explorations")
+    assert call.json is None and not call.params and call.scoped
+    assert m35.list_model_explorations("mdl_1", 3, 5).params == {"limit": 5}

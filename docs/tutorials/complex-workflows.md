@@ -751,8 +751,8 @@ then shows the inputs and outputs of the saved workflow as its ports.
 
 ## The six recipes
 
-The gallery has six science recipes that use these patterns. In Guided mode, click **Recipes** in
-the sidebar, then **Run on my data**. In Expert mode, open the **Templates** tab of
+The gallery has six science recipes that use these patterns. In Guided mode, click **Workflows** in
+the sidebar, then **Run on my data** on the **Recipes** tab. In Expert mode, open the **Templates** tab of
 **Workflows** and click **Use this template** to edit a copy.
 
 This is the monitor of a `sci_spatial_ladder` run on the dataset of the

@@ -46,6 +46,8 @@ const page = {
   library: () => import("@/routes/library"),
   // v0.19: uploaded code (upload, versions, review; its chunk is `plugins-*`).
   plugins: () => import("@/routes/plugins"),
+  // v0.23: report templates (list, upload, check result; its chunk is `report-templates-*`).
+  reportTemplates: () => import("@/routes/report-templates"),
 };
 
 export interface RouterContext {
@@ -242,7 +244,7 @@ const catalogRoute = createRoute({
 // M3.5: the explorers, model comparison, budget optimisation and Help me choose.
 // v0.10: + the eight sections for scientific data (a hand copy of `features/explore/views.ts DATA_SECTIONS`).
 export const DATA_EXPLORER_TABS = ["overview", "distributions", "timeseries", "missingness", "outliers", "correlation", "ccf", "acf_pacf", "stationarity", "stl", "vif", "groups", "quality", "structure", "images", "gallery", "profiles", "map", "network", "tree", "circular", "points"] as const;
-export const MODEL_EXPLORER_TABS = ["summary", "params", "diagnostics", "fit", "residuals", "decomposition", "response_curves", "irf", "fevd", "fields", "forecast", "backtest", "governance", "lineage"] as const;
+export const MODEL_EXPLORER_TABS = ["summary", "plots", "params", "diagnostics", "fit", "residuals", "decomposition", "response_curves", "irf", "fevd", "fields", "forecast", "backtest", "governance", "lineage"] as const;
 
 const exploreDataRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -555,6 +557,9 @@ const libraryRoute = createRoute({
   }),
 });
 
+// v0.23: the report templates of the project, a page of Make your own.
+const reportTemplatesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/report-templates", component: lazyRouteComponent(page.reportTemplates, "ReportTemplatesPage") });
+
 const dashboardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/dashboards/$dashboardId",
@@ -637,6 +642,7 @@ export const routeTree = rootRoute.addChildren([
   dashboardsRoute,
   dashboardRoute,
   libraryRoute,
+  reportTemplatesRoute,
   pluginNewRoute,
   pluginRoute,
   pluginVersionRoute,

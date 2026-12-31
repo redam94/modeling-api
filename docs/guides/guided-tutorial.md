@@ -91,6 +91,19 @@ is answered*.
 Then click **Upload and continue**. The app makes the dataset and uploads the file to
 storage. It starts the sandboxed check of the data and saves the analysis.
 
+**If the data is already in the project** (v0.23), you do not have to upload it again. Below
+the name, select **Use a dataset in this project**. Then select the dataset. The page asks the
+same questions, and it answers them from the dataset. You select from the dimensions and the
+variables of the dataset, not from the columns of a file. The spend of all the channels is one
+variable, thus that question has one answer. Click **Use this dataset and continue**. The app
+saves the analysis and uploads nothing.
+
+If the dataset does not have what the analysis needs, the page tells you which question the
+dataset cannot answer. An example is a dataset without a market column for a marketing mix by
+market. Select a different dataset, or select **Upload a file**.
+[Use a dataset that is already stored](guided-data.md#use-a-dataset-that-is-already-stored)
+gives the details.
+
 ## 3. What you believe
 
 You can already know something about your channels, from earlier studies, industry
@@ -251,7 +264,7 @@ The panels show one above the other.
 | Step | Calls |
 |---|---|
 | Templates | `GET /v1/guided/templates` |
-| Your data | `POST /v1/guided/detect-roles`, `POST /v1/guided/drafts`, then `POST /v1/datasets`, the upload, `POST /v1/datasets/{id}/versions` and `POST /v1/specs` |
+| Your data | `POST /v1/guided/detect-roles`, `POST /v1/guided/drafts`, then `POST /v1/datasets`, the upload, `POST /v1/datasets/{id}/versions` and `POST /v1/specs`. For a dataset that is already in the project: `detect-roles` and `drafts` with the dataset, then `POST /v1/specs` |
 | What you believe | `POST /v1/guided/prior-translations` (preview), `POST /v1/specs/{id}/revisions` |
 | Fit | `POST /v1/runs`, `GET /v1/runs/{id}/events` (live progress), `POST /v1/runs/{id}:cancel` |
 | Results | `GET /v1/models/{id}/versions/{v}` (scorecard, metrics), its plots and `ui/grids/response_curves.json` |

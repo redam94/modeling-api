@@ -8,10 +8,16 @@ are no expressions; this module is the only code that runs.
 
 Canonical inputs (long layout)::
 
-    dims  obs: integer, extend
+    dims  obs: integer, extend      (``row_kind: time``: obs keeps the dates of one series)
     vars  y(obs): target            <covariates>(obs): float
           each group g, either      g(obs): a label per row (str or numbers)
                         or          g_idx(obs): int index into the dim g
+
+**Rows.** ``obs`` is a row number by default. A dataset that is one time series (a single
+time dim and no group) keeps its dates on ``obs``: the compiler then sets ``row_kind: time``
+(v1.1), which only changes the kind of ``obs`` in the schema the model declares. A covariate
+is any float variable over ``obs``: a column, or one that the compiler makes (time, the row
+order, the outcome of the period before).
 
 The model::
 
@@ -194,6 +200,11 @@ class DeclarativeGLMSettings(ModelSettings):
         "(default half_normal(1))",
     )
     noise: Prior = Field(_HALF_NORMAL, description="Prior of the noise scale")
+    row_kind: Literal["integer", "time"] = Field(
+        "integer",
+        description="What the rows are: numbered rows (integer), or the periods of one time "
+        "series (time)",
+    )
 
     @model_validator(mode="after")
     def _check(self) -> DeclarativeGLMSettings:
@@ -250,10 +261,13 @@ class DeclarativeGLMSettings(ModelSettings):
 
 
 _TEMPLATE: dict[str, Any] = {
-    "params": {"covariates": {"type": "string_list", "default": []}},
+    "params": {
+        "covariates": {"type": "string_list", "default": []},
+        "row_kind": {"type": "string", "enum": ["integer", "time"], "default": "integer"},
+    },
     "template": {
         "layout": "long",
-        "dims": {OBS_DIM: {"kind": "integer", "policy": "extend"}},
+        "dims": {OBS_DIM: {"kind": "{row_kind}", "policy": "extend"}},
         "vars": {
             TARGET: {"dims": [OBS_DIM], "dtype": "float64", "role": "target"},
             "{*covariates as v}": {"dims": [OBS_DIM], "dtype": "float64", "role": "covariate"},
@@ -274,12 +288,14 @@ _ABOUT: Final = About(
         "Groups such as stores or regions share most of their behaviour",
     ],
     avoid_when=[
-        "The result depends on past values of itself (use a forecast model)",
+        "You must forecast more than one period ahead from past values of the result (use a "
+        "forecast model)",
         "The effects change shape, for example they saturate (use a model with curves)",
     ],
     data_needs=[
-        "One row for each observation, or a table over time and one group",
-        "A numeric result column and numeric driver columns",
+        "One row for each observation, one time series, or a table over time and one group",
+        "A numeric result column. A driver is a numeric column, time, the row order or the "
+        "result of the period before",
     ],
     assumptions=[
         "Effects add up on the scale of the model (after the link of the family)",
@@ -317,7 +333,7 @@ class DeclarativeGLM(PyMCModel[DeclarativeGLMSettings]):
     intercepts, varying slopes and two-way interactions (D3)."""
 
     id = "tabular.declarative_glm"
-    version = "1.0.0"
+    version = "1.1.0"
     Settings = DeclarativeGLMSettings
     description = (
         "A Bayesian GLM built from closed choices: a family, one prior and sign per term, up "

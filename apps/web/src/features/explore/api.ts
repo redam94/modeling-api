@@ -1,9 +1,12 @@
 /**
  * Explorer data (M3.5): the views an ingest or a fit wrote (`…/artifacts/ui/explore/…`),
  * explore runs (`POST …/explore`, `POST /v1/models:compare`, `GET /v1/explorations/{run_id}`)
- * and the signed view links they hand out, merged into one list of sections.
+ * and the signed view links they hand out, merged into one list of sections. v0.23: the
+ * explore runs a model version already has (`GET …/versions/{version}/explorations`) are part
+ * of that list, so what was computed before shows without a new run.
  */
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef } from "react";
 import type { JsonObject, PlotDatasets } from "@mapi/plot-sandbox/protocol";
 
 import { ApiError, api, newIdempotencyKey, unwrap, unwrapWithStatus } from "@/api/client";
@@ -63,6 +66,7 @@ export const exploreKeys = {
   view: (p: string, t: ExplorerTarget, origin: string, section: string) => ["p", p, "explore", targetKey(t), origin, section] as const,
   plots: (p: string, t: ExplorerTarget, origin: string, section: string) => ["p", p, "explore", targetKey(t), origin, section, "plots"] as const,
   exploration: (p: string, runId: string) => ["p", p, "explorations", runId] as const,
+  saved: (p: string, t: ExplorerTarget) => ["p", p, "explore", targetKey(t), "saved"] as const,
 };
 
 function artifactLink(t: ExplorerTarget, name: string): Promise<ArtifactLink> {
@@ -121,6 +125,46 @@ export function useExploration(runId: string | null | undefined) {
 async function explorationLinks(qc: QueryClient, s: ProjectScope, runId: string): Promise<ArtifactLink[]> {
   const ex = await qc.fetchQuery({ ...explorationQuery(s, runId), staleTime: 60_000 });
   return ex.views ?? [];
+}
+
+/**
+ * v0.23: the finished explore runs of a model version, newest first, each with its index (no
+ * view links: `GET /v1/explorations/{run_id}` gives those when a section opens). `[]` for a
+ * dataset. A list that does not load is an error of the query, never an empty list: the
+ * Explorer then shows the views of the fit and says that the saved results did not load.
+ *
+ * `current` is the run in the URL: when it finishes while the page is open, the list is read
+ * again, so the result stays on the page after the run leaves the URL.
+ */
+export function useSavedExplorations(t: ExplorerTarget | null, current?: Exploration | null) {
+  const s = useProjectScope();
+  const qc = useQueryClient();
+  const modelId = t?.kind === "model" ? t.id : null;
+  const version = t?.kind === "model" ? t.version : 0;
+  const model = useMemo((): ExplorerTarget | null => (modelId ? { kind: "model", id: modelId, version } : null), [modelId, version]);
+  const going = useRef<string | null>(null);
+  const runId = current?.run.id ?? null;
+  const done = current?.done ?? false;
+  useEffect(() => {
+    if (!runId || !model) return;
+    if (!done) going.current = runId;
+    else if (going.current === runId) {
+      going.current = null;
+      void qc.invalidateQueries({ queryKey: exploreKeys.saved(s.key, model) });
+    }
+  }, [runId, done, qc, s.key, model]);
+  return useQuery({
+    queryKey: model ? exploreKeys.saved(s.key, model) : ["p", s.key, "explore", "none", "saved"],
+    enabled: model !== null,
+    staleTime: 60_000,
+    // A run can finish while the page is closed: each visit reads the list again.
+    refetchOnMount: "always",
+    queryFn: async ({ signal }): Promise<Exploration[]> => {
+      if (!model) return [];
+      const page = await unwrap(api.GET("/v1/models/{model_id}/versions/{version}/explorations", { params: { path: { model_id: model.id, version: model.version } }, headers: s.headers, signal }));
+      return page.items;
+    },
+  });
 }
 
 export interface StartResult {
@@ -188,6 +232,8 @@ export interface SectionState<T extends ExplorerSection = ExplorerSection> {
   reason?: SkipReason | null;
   /** Where the view lives: written by the ingest/fit, or by an explore run. */
   origin: "base" | "run";
+  /** v0.23: the explore run the view lives in (`origin: "run"`); each section has its own. */
+  runId?: string | undefined;
   hasPlots: boolean;
   /** The view's object name (M4: under `ui/explore/nodes/<slug>/` for a node of a tree). */
   view?: string | undefined;
@@ -198,19 +244,37 @@ export interface SectionState<T extends ExplorerSection = ExplorerSection> {
 const VIEW_NAME_RE = /^ui\/explore\/[A-Za-z0-9_.~\-/]{1,240}\.json$/;
 const safeView = (v: unknown): string | undefined => (typeof v === "string" && VIEW_NAME_RE.test(v) && !v.includes("..") ? v : undefined);
 
+type SectionRef = NonNullable<NonNullable<Exploration["index"]>["sections"]>[number];
+const isGood = (ref: { status?: string | null | undefined }) => (ref.status ?? "ok") === "ok";
+
 /**
- * One state per section, in `order`: an explore run's result wins over the base index
- * (same section asked again, perhaps with other options); sections neither computed are
- * `missing` (they need an explore run).
+ * One state per section, in `order`. The newest good result wins: the run in the URL (`run`,
+ * the same section asked again, perhaps with other options), then the saved runs of the
+ * target newest first (`saved`, v0.23), then the base index of the ingest or fit. A skipped or
+ * failed result never hides a good one, whichever is newer; with no good result, the newest
+ * answer says why. Sections that nothing computed are `missing` (they need an explore run).
  */
-export function mergeSections<T extends ExplorerSection>(order: readonly T[], base: ExplorerIndexView | null | undefined, run: Exploration | null | undefined): SectionState<T>[] {
-  const fromRun = new Map((run?.done ? (run.index?.sections ?? []) : []).map((s) => [s.section, s]));
+export function mergeSections<T extends ExplorerSection>(
+  order: readonly T[],
+  base: ExplorerIndexView | null | undefined,
+  run: Exploration | null | undefined,
+  saved?: readonly Exploration[] | null,
+): SectionState<T>[] {
+  // The run in the URL first; it may also be in the saved list.
+  const urlRun = run?.run?.id;
+  const runs = [run, ...(saved ?? []).filter((e) => !urlRun || e.run?.id !== urlRun)].flatMap((e) =>
+    e?.done ? [{ id: e.run?.id, sections: new Map((e.index?.sections ?? []).map((s) => [s.section, s])) }] : [],
+  );
   const fromBase = new Map((base?.sections ?? []).map((s) => [s.section, s]));
   return order.map((section): SectionState<T> => {
-    const r = fromRun.get(section);
+    const results = runs.flatMap((r) => {
+      const ref: SectionRef | undefined = r.sections.get(section);
+      return ref ? [{ ref, runId: r.id }] : [];
+    });
     const b = fromBase.get(section);
-    // A skipped or failed run result does not hide a good view from the ingest or fit.
-    const ref = r && (r.status ?? "ok") === "ok" ? r : b && (b.status ?? "ok") === "ok" ? b : (r ?? b);
+    // A skipped or failed run result does not hide a good view from an earlier run, the ingest or the fit.
+    const hit = results.find((r) => isGood(r.ref)) ?? (b && isGood(b) ? null : (results[0] ?? null));
+    const ref = hit?.ref ?? b;
     if (!ref) return { section, status: "missing", message: null, origin: "base", hasPlots: false };
     const status = ref.status ?? "ok";
     const plots = safeView((ref as Record<string, unknown>).plots);
@@ -219,7 +283,8 @@ export function mergeSections<T extends ExplorerSection>(order: readonly T[], ba
       status,
       message: ref.message_plain ?? null,
       reason: status === "skipped" ? skipReason(ref) : null,
-      origin: ref === r ? "run" : "base",
+      origin: hit ? "run" : "base",
+      ...(hit ? { runId: hit.runId } : {}),
       hasPlots: typeof (ref as Record<string, unknown>).plots === "string",
       view: safeView(ref.view),
       plots,
@@ -241,17 +306,22 @@ async function resolveLink(qc: QueryClient, s: ProjectScope, t: ExplorerTarget, 
   return artifactLink(t, name);
 }
 
-/** A section's view (fetched through its signed link, checked against its format). */
+/**
+ * A section's view (fetched through its signed link, checked against its format). The view of
+ * an explore run is read from the run of the section's own state (v0.23: sections can come
+ * from different runs); `runId`, the run in the URL, is the fallback for a state without one.
+ */
 export function useSectionView<K extends ExplorerSection>(t: ExplorerTarget, state: SectionState | undefined, runId: string | null, section: K) {
   const s = useProjectScope();
   const qc = useQueryClient();
   const origin = state?.origin ?? "base";
+  const from = state?.runId ?? runId;
   return useQuery({
-    queryKey: exploreKeys.view(s.key, t, origin === "run" ? `run:${runId ?? ""}` : "base", section),
+    queryKey: exploreKeys.view(s.key, t, origin === "run" ? `run:${from ?? ""}` : "base", section),
     enabled: state?.status === "ok",
     staleTime: 10 * 60_000,
     queryFn: async ({ signal }): Promise<SectionViews[K]> => {
-      const link = await resolveLink(qc, s, t, origin, runId, state?.view ?? viewName(section));
+      const link = await resolveLink(qc, s, t, origin, from, state?.view ?? viewName(section));
       return parseView(section, await fetchArtifactJson(link, { signal }));
     },
   });
@@ -299,13 +369,14 @@ export function useSectionPlots(t: ExplorerTarget, state: SectionState | undefin
   const s = useProjectScope();
   const qc = useQueryClient();
   const origin = state?.origin ?? "base";
+  const from = state?.runId ?? runId;
   const section = state?.section ?? "overview";
   return useQuery({
-    queryKey: exploreKeys.plots(s.key, t, origin === "run" ? `run:${runId ?? ""}` : "base", section),
+    queryKey: exploreKeys.plots(s.key, t, origin === "run" ? `run:${from ?? ""}` : "base", section),
     enabled: enabled && state?.status === "ok" && state.hasPlots,
     staleTime: 10 * 60_000,
     queryFn: async ({ signal }): Promise<RecipePlot[]> => {
-      const link = await resolveLink(qc, s, t, origin, runId, state?.plots ?? plotsName(section));
+      const link = await resolveLink(qc, s, t, origin, from, state?.plots ?? plotsName(section));
       return recipePlots(await fetchArtifactJson(link, { signal }));
     },
   });

@@ -224,7 +224,7 @@ mapi webhooks update ID [--enable|--disable] [-e EVENT...] [--url URL] [--descri
 mapi webhooks replay ID DELIVERY_ID | rm ID
 mapi plots render (--saved ID | --model M --version V --plot P | --spec FILE) [-f png|svg|pdf] [-o OUT]
 mapi plots embed PLOT_ID [--expires-in-days N] [--allow-origin URL] | embeds PLOT_ID | revoke PLOT_ID EMBED_ID
-mapi guided templates [ID] | detect ID (--csv FILE | --dataset REF) | draft ID --name N --dataset D ...
+mapi guided templates [ID] | detect ID (--csv FILE | --dataset REF [--stored]) | draft ID --name N (--dataset D | --stored-dataset REF) ...
 mapi priors preview --beliefs FILE (--spec ID --revision N | --document FILE) [--lift-tests FILE]
 mapi signup --email E --name N [--accept-terms] | verify-email TOKEN
 mapi tenant status | export [-o FILE] | delete [--confirm TENANT] [--cancel]
@@ -237,6 +237,7 @@ mapi tenant status | export [-o FILE] | delete [--confirm TENANT] [--cancel]
 | `webhooks update` | `--enable` turns on a webhook that is paused or that the server disabled. It also sets the failure count to zero. `-e` replaces the event list |
 | `plots embed` | Prints the embed URL one time. The URL contains the token. `revoke` asks you first |
 | `guided detect`, `guided draft --csv` | Profile the CSV file locally and send only summaries of the columns |
+| `guided detect --dataset REF --stored`, `guided draft --stored-dataset REF` (v0.23) | Use a dataset version that is already stored, as it is. `--stored` gives the answers as the dims and variables of the dataset. `--stored-dataset` replaces `--dataset`: the draft has no ingest mapping, and `--csv`, `--format` and `--mapping-out` are not permitted. `--detect` then reads the stored dataset |
 | `signup`, `verify-email` | Public calls. The CLI sends no credentials |
 | `tenant delete` | Shows the data that the server purges and the data that it keeps. Then it asks you to type the tenant id (`--confirm TENANT` in scripts) |
 

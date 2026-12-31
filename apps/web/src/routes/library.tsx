@@ -23,7 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/overla
 import { useWorkspace } from "@/features/auth/workspace";
 import type { Saved } from "@/features/library/actions";
 import { useLibraryItem, useLibraryItems, useLibraryRevision } from "@/features/library/api";
-import { ChartBuilder } from "@/features/library/chart-builder";
+import { LazyChartBuilder as ChartBuilder } from "@/features/library/chart-builder-lazy";
 import { newChartTemplate, newModelRecipe, newPrepPreset, newPresetRecipe } from "@/features/library/doc";
 import { LibraryList } from "@/features/library/library-list";
 import { ModelBuilder } from "@/features/library/model-builder";

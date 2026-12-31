@@ -68,6 +68,7 @@ __all__ = [
     "dataset_schema",
     "parse_body",
     "per_minute",
+    "read_examples",
     "ref_key",
     "refusal",
     "source_example",
@@ -222,7 +223,40 @@ def _check_prep(
     return [*issues, *notes], compiled
 
 
-def _check_chart(doc: ChartTemplateDoc, catalog: Catalog, example: PlotSpec | None) -> list[Issue]:
+_NO_EXAMPLE: Final = (
+    "The recipe has no example data. The template is checked when you apply it to a model."
+)
+
+
+def _check_tables_chart(
+    doc: ChartTemplateDoc, catalog: Catalog, examples: Mapping[str, PlotSpec]
+) -> list[Issue]:
+    """A chart template that reads tables (v0.22): every recipe it reads is in the catalog,
+    then the template is checked on their examples (when each has one)."""
+    issues: list[Issue] = []
+    for alias, table in doc.tables().items():
+        pointer = "/reads" + json_pointer(alias)
+        if catalog.resolve_plot(table.recipe) is None:
+            issues.append(
+                _issue(
+                    pointer,
+                    f"The plot recipe {str(table.recipe)!r} is not in the current catalog.",
+                    code=ErrorCode.EXTENSION_UNAVAILABLE,
+                )
+            )
+        elif table.recipe.id not in examples:
+            issues.append(_issue(pointer, _NO_EXAMPLE, severity=Severity.WARNING))
+    return issues or check_chart_template(doc, examples)
+
+
+def _check_chart(
+    doc: ChartTemplateDoc,
+    catalog: Catalog,
+    example: PlotSpec | None,
+    examples: Mapping[str, PlotSpec] | None = None,
+) -> list[Issue]:
+    if doc.source_recipe is None:
+        return _check_tables_chart(doc, catalog, examples or {})
     if catalog.resolve_plot(doc.source_recipe) is None:
         return [
             _issue(
@@ -235,8 +269,7 @@ def _check_chart(doc: ChartTemplateDoc, catalog: Catalog, example: PlotSpec | No
         return [
             _issue(
                 "/source_recipe",
-                "The recipe has no example data. The template is checked when you apply it "
-                "to a model.",
+                _NO_EXAMPLE,
                 severity=Severity.WARNING,
             )
         ]
@@ -251,17 +284,19 @@ def check_with(
     example: PlotSpec | None = None,
     refs: RefMap | None = None,
     schema: DataSchema | None = None,
+    examples: Mapping[str, PlotSpec] | None = None,
 ) -> tuple[list[Issue], dict[str, JsonValue] | None]:
     """Check ``doc`` against a catalog (pure). ``nodes`` are the merged node contracts,
-    ``example`` the chart template's source example, ``refs`` the model recipe's referenced
-    items and ``schema`` the raw schema of a dataset (adds the data checks)."""
+    ``example`` the chart template's source example (``examples``, by recipe id, for a
+    template that reads tables), ``refs`` the model recipe's referenced items and ``schema``
+    the raw schema of a dataset (adds the data checks)."""
     if isinstance(doc, ModelRecipeDoc):
         compiled = compile_model_recipe(doc, catalog, schema=schema)
         return [*compiled.issues, *_ref_issues(doc, refs)], compiled.spec_fragment()
     if isinstance(doc, PrepPresetDoc):
         return _check_prep(doc, catalog, schema)
     if isinstance(doc, ChartTemplateDoc):
-        return _check_chart(doc, catalog, example), None
+        return _check_chart(doc, catalog, example, examples), None
     assert isinstance(doc, WorkflowTemplateDoc)
     return workflow_template_issues(doc, nodes=nodes, catalog=catalog), None
 
@@ -273,11 +308,30 @@ async def source_example(
     ctx: ServerContext, session: AsyncSession, catalog: Catalog, doc: ChartTemplateDoc
 ) -> PlotSpec | None:
     """The catalog example of a chart template's source recipe (``None``: no such recipe in
-    the catalog, or no example)."""
-    entry = catalog.resolve_plot(doc.source_recipe)
+    the catalog, no example, or a template that reads tables: see :func:`read_examples`)."""
+    entry = None if doc.source_recipe is None else catalog.resolve_plot(doc.source_recipe)
     if entry is None:
         return None
     return await ctx.catalogs.example(session, f"{entry.id}@{entry.version}")
+
+
+async def read_examples(
+    ctx: ServerContext, session: AsyncSession, catalog: Catalog, doc: ChartTemplateDoc
+) -> dict[str, PlotSpec]:
+    """The catalog examples of the recipes whose tables a chart template reads, by recipe id
+    (a recipe the catalog lacks, or one with no example, is left out; empty for a template
+    with a source recipe)."""
+    out: dict[str, PlotSpec] = {}
+    for ref in doc.recipes() if doc.source_recipe is None else ():
+        entry = catalog.resolve_plot(ref)
+        example = (
+            None
+            if entry is None
+            else await ctx.catalogs.example(session, f"{entry.id}@{entry.version}")
+        )
+        if example is not None:
+            out[ref.id] = example
+    return out
 
 
 async def dataset_schema(
@@ -309,11 +363,9 @@ async def check_document(
     from mapi_server.services.library.store import read_refs
 
     snap = snapshot if snapshot is not None else await ctx.catalogs.require(session)
-    example = (
-        await source_example(ctx, session, snap.catalog, doc)
-        if isinstance(doc, ChartTemplateDoc)
-        else None
-    )
+    chart = doc if isinstance(doc, ChartTemplateDoc) else None
+    example = None if chart is None else await source_example(ctx, session, snap.catalog, chart)
+    examples = None if chart is None else await read_examples(ctx, session, snap.catalog, chart)
     refs = await read_refs(session, scope, doc) if isinstance(doc, ModelRecipeDoc) else None
     issues, compiled = check_with(
         doc,
@@ -322,6 +374,7 @@ async def check_document(
         example=example,
         refs=refs,
         schema=schema,
+        examples=examples,
     )
     return Checked(issues=issues, compiled=compiled, catalog_digest=snap.digest)
 

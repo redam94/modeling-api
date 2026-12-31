@@ -37,6 +37,8 @@ __all__ = [
     "GLOBAL_TABLES",
     "TENANT_TABLES",
     "ApiToken",
+    "AssistantKey",
+    "AssistantUsage",
     "AuditEvent",
     "Base",
     "Catalog",
@@ -196,6 +198,12 @@ TENANT_TABLES: tuple[str, ...] = (
     "dashboard_chat_settings",
     "dashboard_chat_transcripts",
     "dashboard_chat_usage",
+    # v0.23 report templates and report exports (0025_reports)
+    "report_templates",
+    "report_exports",
+    # v0.24 the assistant: each person's own model API key, and usage counts (0026_assistant)
+    "assistant_keys",
+    "assistant_usage",
 )
 """Tables with row-level security on ``tenant_id = current_setting('app.tenant_id')``
 (``tenants`` itself is isolated on ``id``). New tenant tables must be added here and get
@@ -249,6 +257,12 @@ PROJECT_KINDS: tuple[str, ...] = ("standard", "sample", "sample_retired")
 ``sample`` while installed and ``sample_retired`` once a tenant admin retires it."""
 
 
+ASSISTANT_DATA_LEVELS: tuple[str, ...] = ("off", "summaries", "details")
+"""``mapi_spec.assistant.AssistantData``: ``projects.assistant_data`` (0026)."""
+ASSISTANT_KEY_STATUSES: tuple[str, ...] = ("ok", "invalid", "unchecked")
+"""``mapi_spec.assistant.AssistantKeyStatus`` of a stored key (``none`` is the absent row)."""
+
+
 class _Scoped:
     """``tenant_id`` + ``project_id`` on every row (RLS keys in M2)."""
 
@@ -295,10 +309,17 @@ class Project(Base):
     guided_locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # v0.18 (0021): a tenant's sample project is ``sample`` until a tenant admin retires it
     kind: Mapped[str] = mapped_column(String(16), default="standard", server_default="standard")
+    # v0.24 (0026): what the assistant may send to the model provider about this project;
+    # NULL is the deployment's default (``Settings.assistant_data_default``)
+    assistant_data: Mapped[str | None] = mapped_column(String(16))
 
     __table_args__ = (
         CheckConstraint("project_id = id", name="project_id_is_id"),
         CheckConstraint(f"kind in ({_in(PROJECT_KINDS)})", name="kind"),
+        CheckConstraint(
+            f"assistant_data IS NULL OR assistant_data in ({_in(ASSISTANT_DATA_LEVELS)})",
+            name="assistant_data",
+        ),
     )
 
 
@@ -2780,4 +2801,157 @@ class DashboardChatUsage(_Scoped, Base):
         CheckConstraint("est_micros >= 0", name="est_micros"),
         CheckConstraint(f"outcome in ({_in(CHAT_USAGE_OUTCOMES)})", name="outcome"),
         Index("ix_dashboard_chat_usage_dashboard", "tenant_id", "dashboard_id", "at"),
+    )
+
+
+# ================================================================== v0.23 report export
+
+REPORT_FORMATS: tuple[str, ...] = ("pptx", "pdf")
+REPORT_TEMPLATE_STATES: tuple[str, ...] = ("uploading", "checking", "ready", "refused", "failed")
+"""``mapi_spec.reports.ReportTemplateState`` (a test compares them)."""
+REPORT_EXPORT_STATES: tuple[str, ...] = ("running", "ready", "failed", "expired")
+"""``mapi_spec.reports.ReportExportState``."""
+REPORT_TEMPLATE_KINDS: tuple[str, ...] = ("builtin", "uploaded")
+
+
+class ReportTemplate(_Scoped, Base):
+    """A report template that a project member uploaded (v0.23). The upload lands in the
+    quarantine bucket (``bucket``/``object_name``); the control plane never opens it. A
+    ``template_check`` run (``check_run_id``) decides: ``inspection`` is its result, and for
+    a ``ready`` template ``template_object`` is the checked copy in the data bucket (the
+    only copy an export reads) and ``sample_object`` the sample report."""
+
+    __tablename__ = "report_templates"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    format: Mapped[str] = mapped_column(String(4))
+    state: Mapped[str] = mapped_column(String(10))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str | None] = mapped_column(String(71))
+    pdf: Mapped[dict[str, Any]] = mapped_column()  # PdfOptions JSON
+    bucket: Mapped[str] = mapped_column(String(63))
+    object_name: Mapped[str] = mapped_column(String(1024))
+    upload: Mapped[dict[str, Any]] = mapped_column()  # SignedPut JSON
+    upload_expires_at: Mapped[datetime] = mapped_column()
+    check_run_id: Mapped[str | None] = mapped_column(String(64))
+    inspection: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    template_object: Mapped[str | None] = mapped_column(String(1024))
+    template_generation: Mapped[int | None] = mapped_column(BigInteger)
+    template_sha256: Mapped[str | None] = mapped_column(String(71))
+    sample_object: Mapped[str | None] = mapped_column(String(1024))
+    sample_generation: Mapped[int | None] = mapped_column(BigInteger)
+    created_by: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(server_default=_now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=_now())
+
+    __table_args__ = (
+        _scope_fk(),
+        CheckConstraint(f"format in ({_in(REPORT_FORMATS)})", name="format"),
+        CheckConstraint(f"state in ({_in(REPORT_TEMPLATE_STATES)})", name="state"),
+        CheckConstraint("size_bytes > 0", name="size_bytes"),
+        CheckConstraint("(state = 'ready') = (template_object IS NOT NULL)", name="ready_has_copy"),
+        Index("ix_report_templates_project", "tenant_id", "project_id", "created_at"),
+    )
+
+
+class ReportExport(_Scoped, Base):
+    """One export of the report of a model version (v0.23). ``request_hash`` is
+    ``mapi_spec.reports.report_request_hash``: an identical request of the same project
+    returns the stored ``ready`` export. The file is copied out of the run's scratch into
+    the data bucket (``object_name``) when the ``report`` run (``run_id``) is finalized;
+    ``expires_at`` (30 days) is what the housekeeping loop reads."""
+
+    __tablename__ = "report_exports"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    model_id: Mapped[str] = mapped_column(String(64))
+    model_name: Mapped[str] = mapped_column(String(128))
+    model_version_id: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer)
+    format: Mapped[str] = mapped_column(String(4))
+    template_kind: Mapped[str] = mapped_column(String(8))
+    template_ref: Mapped[str] = mapped_column(String(64))
+    request_hash: Mapped[str] = mapped_column(String(71))
+    state: Mapped[str] = mapped_column(String(8))
+    run_id: Mapped[str] = mapped_column(String(64))
+    filename: Mapped[str] = mapped_column(String(160))
+    pages: Mapped[int | None] = mapped_column(Integer)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    charts: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'"))
+    charts_left_out: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    problem: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    object_name: Mapped[str | None] = mapped_column(String(1024))
+    object_generation: Mapped[int | None] = mapped_column(BigInteger)
+    created_by: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(server_default=_now())
+    expires_at: Mapped[datetime] = mapped_column()
+
+    __table_args__ = (
+        _scope_fk(),
+        CheckConstraint(f"format in ({_in(REPORT_FORMATS)})", name="format"),
+        CheckConstraint(f"state in ({_in(REPORT_EXPORT_STATES)})", name="state"),
+        CheckConstraint(f"template_kind in ({_in(REPORT_TEMPLATE_KINDS)})", name="template_kind"),
+        CheckConstraint("(state = 'ready') = (object_name IS NOT NULL)", name="ready_has_file"),
+        CheckConstraint("jsonb_typeof(charts) = 'array'", name="charts_array"),
+        Index("ix_report_exports_hash", "tenant_id", "project_id", "request_hash"),
+        Index("ix_report_exports_user", "tenant_id", "created_by", "created_at"),
+        Index("ix_report_exports_expiry", "expires_at"),
+    )
+
+
+# ====================================================================== the assistant (v0.24)
+
+
+class AssistantKey(Base):
+    """One person's own model API key in one tenant (v0.24, 0026). ``key_sealed`` is the key
+    under AES-GCM with ``"<tenant_id>:<user_id>"`` as associated data
+    (:mod:`mapi_server.services.assistant.keys` is the only reader); ``key_hint`` is its last
+    four characters, the only part kept in the clear. Row-level security isolates tenants,
+    not people: the accessor takes the person from the authenticated request."""
+
+    __tablename__ = "assistant_keys"
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key_sealed: Mapped[str] = mapped_column(String(1024))
+    key_hint: Mapped[str] = mapped_column(String(4))
+    status: Mapped[str] = mapped_column(String(16))
+    checked_at: Mapped[datetime | None] = mapped_column()
+    last_used_at: Mapped[datetime | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(server_default=_now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=_now())
+
+    __table_args__ = (
+        CheckConstraint(f"status in ({_in(ASSISTANT_KEY_STATUSES)})", name="status"),
+        CheckConstraint("char_length(key_hint) = 4", name="key_hint"),
+    )
+
+
+class AssistantUsage(Base):
+    """What one person used of the assistant in one tenant on one UTC day (v0.24, 0026):
+    counts only, never prompt or answer text."""
+
+    __tablename__ = "assistant_usage"
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    turns: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    tool_calls: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    fallbacks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(server_default=_now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "turns >= 0 AND tool_calls >= 0 AND input_tokens >= 0 AND output_tokens >= 0 "
+            "AND fallbacks >= 0",
+            name="counts",
+        ),
     )

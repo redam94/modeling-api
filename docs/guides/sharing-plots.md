@@ -83,7 +83,10 @@ after a short time. Download the file. Do not keep the URL.
     vl-convert renders Vega-Lite plots. Plotly plots need kaleido and a Chrome or Chromium in
     the runner image. The images of the platform do not include them. Thus Plotly renders answer
     `422 MODE_NOT_SUPPORTED`, unless the operator enables them (`MAPI_RENDER_PLOTLY_ENABLED`).
-    You can export a Plotly plot from the plot viewer.
+
+    In the app you still get the file. When the server refuses, the **PNG** and **SVG** buttons
+    of the saved plot draw it on the card and export it in your browser. Only **PDF** is turned
+    off. A plot saved from a model also has an **Open on the model's Plots tab** link.
 
 ### Rendering never fetches anything
 

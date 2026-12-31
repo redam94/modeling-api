@@ -51,18 +51,28 @@ persons open revocable share links with an expiry and an optional passcode. Clie
 spend, upload new numbers and ask for a refit, and each dashboard keeps a history of
 readouts.
 
-v0.21 (not released yet) gives the web app and the documentation one look, with
-monochrome controls and colour for data, in light and dark. The web app has a search that
-finds pages, your items by name and pages of the documentation.
+v0.24.0 brings together the milestones v0.17 to v0.24:
+
+- **Client dashboards for any model type** (v0.17).
+- **Make it yours** (v0.18): extension kits, a no-code library, a tour and a sample project.
+- **Upload your own code** (v0.19): sandboxed Python upload with a second admin's review.
+- **Ask about your dashboard** (v0.20): a dashboard explainer chat and an MCP server.
+- **One look, and a search that finds your work** (v0.21): one monochrome look for the web app
+  and the documentation, in light and dark, and a global search.
+- **Charts you can change, more drivers, and an Explorer for each model** (v0.22).
+- **Reports, saved results and plain words** (v0.23): PowerPoint and PDF reports on built-in
+  or uploaded templates.
+- **An assistant across the app, and reports with a narrative** (v0.24): an assistant on each
+  person's own Gemini key, with a path that needs no key for each task.
 
 The built-in catalog has 51 models: marketing mix (mmm-framework), statsmodels and Bayesian time
 series, causal models, tabular and classification models (scikit-learn, xgboost, LightGBM,
 CatBoost, hierarchical GLMs), customer choice, science models and neural networks. The
 documentation (`make docs-serve`) starts at `docs/index.md`. See
-`docs/whats-new-0.21.md` for the newest changes, and the other `docs/whats-new-*.md` pages
-for the details of v0.10 to v0.20.
+[CHANGELOG.md](CHANGELOG.md) for v0.22 to v0.24, and the `docs/whats-new-*.md` pages for the
+details of v0.10 to v0.21.
 
-> Status: under active development. The latest release is v0.16.0 (Client dashboards and a new look). See [CHANGELOG.md](CHANGELOG.md).
+> Status: under active development. The latest release is v0.24.0 (An assistant, reports, and dashboards for any model). See [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 

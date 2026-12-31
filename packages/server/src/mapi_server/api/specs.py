@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from collections.abc import Sequence
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Path, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -20,8 +21,9 @@ from mapi_spec.api import (
 from mapi_spec.errors import Issue, json_pointer
 from mapi_spec.executor import RunKind
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from mapi_server.api.common import (
     DEFAULT_LIMIT,
@@ -159,10 +161,47 @@ async def list_specs(
     rows = list((await session.execute(stmt.order_by(m.Spec.id.desc()).limit(limit + 1))).scalars())
     more = len(rows) > limit
     rows = rows[:limit]
+    latest = await _latest_revisions(ctx, session, rows)
     return Page[SpecDoc](
-        items=[_spec_dto(s, None) for s in rows],
+        items=[_spec_dto(s, latest.get(s.id)) for s in rows],
         next_cursor=encode_cursor(rows[-1].id) if more and rows else None,
     )
+
+
+LIST_LATEST_MAX_CHARS: Final = 32 * 1024
+"""The list fills ``latest`` only for a spec whose text has at most this many characters. A
+Guided analysis is a few thousand; a spec can be 256 KiB, and a page holds up to 200 specs.
+A larger spec lists with ``latest: null`` (as every spec did before v0.24), and
+``GET /v1/specs/{id}`` gives its revision."""
+
+
+async def _latest_revisions(
+    ctx: Ctx, session: Session, specs: Sequence[m.Spec]
+) -> dict[str, m.SpecRevision]:
+    """The latest revision of each of ``specs``, by spec id, in **one** query for the page
+    (never one per spec). ``resolved`` is not read: it is large and not part of the answer.
+
+    v0.24: a list item carries ``latest`` as ``GET /v1/specs/{id}`` does. The Guided home
+    lists the saved analyses from it (``latest.document`` holds the label that names the
+    template) and the Build page shows the verdict of each spec (``latest.valid``,
+    ``latest.issues``). The cost is the text and the document of one revision for each spec
+    of the page whose text is small (:data:`LIST_LATEST_MAX_CHARS`); the database does not
+    send a larger revision at all, so a page cannot grow with the size of large specs."""
+    if not specs:
+        return {}
+    stmt = (
+        select(m.SpecRevision)
+        .where(
+            m.SpecRevision.tenant_id == ctx.scope.tenant_id,
+            m.SpecRevision.project_id == ctx.scope.project_id,
+            tuple_(m.SpecRevision.spec_id, m.SpecRevision.revision).in_(
+                [(s.id, s.latest_revision) for s in specs]
+            ),
+            func.char_length(m.SpecRevision.yaml) <= LIST_LATEST_MAX_CHARS,
+        )
+        .options(defer(m.SpecRevision.resolved))
+    )
+    return {rev.spec_id: rev for rev in (await session.execute(stmt)).scalars()}
 
 
 async def _spec(ctx: Ctx, session: Session, spec_id: str, *, lock: bool = False) -> m.Spec:

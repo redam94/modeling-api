@@ -7,7 +7,9 @@ leased; when the global spend in the current window reaches ``global_spend_cap_m
 no new compute is accepted for anyone except ``internal`` tenants. Both denials use the
 ``QUOTA_EXCEEDED`` problem code at the ``global`` scope. v0.20: when ``chat_enabled`` is off,
 no dashboard chat turn reaches a model (``CHAT_DISABLED``, reason ``killswitch``); MCP spends
-no model tokens and is not affected.
+no model tokens and is not affected. v0.24: when ``assistant_enabled`` is off, no assistant
+task reaches a model, whoever's key it would use: every task takes its deterministic path
+(reason ``off``). The two switches are independent.
 """
 
 from __future__ import annotations
@@ -62,6 +64,11 @@ class KillSwitches(ResponseModel):
     spend_cap_currency: str = Field("USD", pattern=r"^[A-Z]{3}$")
     spend_cap_period: Literal["day", "month"] = "day"
     chat_enabled: bool = Field(True, description="Off: no dashboard chat turn reaches a model")
+    assistant_enabled: bool = Field(
+        True,
+        description="v0.24. Off: no assistant task reaches a model (each task takes its "
+        "deterministic path)",
+    )
     reason: str | None = Field(None, max_length=500)
     updated_at: AwareDatetime | None = None
     updated_by: Id | None = None
@@ -90,6 +97,9 @@ class KillSwitchUpdate(RequestModel):
     chat_enabled: bool | None = Field(
         None, description="v0.20: turn dashboard chat off (or on again) for every tenant"
     )
+    assistant_enabled: bool | None = Field(
+        None, description="v0.24: turn the assistant off (or on again) for every tenant"
+    )
     global_spend_cap_micros: int | None = Field(None, ge=0)
     clear_spend_cap: bool = Field(False, description="Remove the spend cap")
     spend_cap_period: Literal["day", "month"] | None = None
@@ -112,6 +122,7 @@ class KillSwitchUpdate(RequestModel):
         },
         {"global_spend_cap_micros": 500_000_000, "reason": "daily cap for the beta"},
         {"chat_enabled": False, "reason": "model provider incident"},
+        {"assistant_enabled": False, "reason": "model provider incident"},
     )
 
     @model_validator(mode="after")
@@ -129,6 +140,8 @@ class KillSwitchUpdate(RequestModel):
             data["untrusted_execution_enabled"] = self.untrusted_execution_enabled
         if self.chat_enabled is not None:
             data["chat_enabled"] = self.chat_enabled
+        if self.assistant_enabled is not None:
+            data["assistant_enabled"] = self.assistant_enabled
         if self.global_spend_cap_micros is not None:
             data["global_spend_cap_micros"] = self.global_spend_cap_micros
         if self.clear_spend_cap:

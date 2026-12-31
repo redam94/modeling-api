@@ -15,7 +15,9 @@ actuals tracking and batch scoring; and the v0.18 contracts: id namespaces, JSON
 safety, catalog diagnostics, plugin workflow nodes and templates, and recipe previews; and the
 v0.19 contracts: uploaded plugins (namespaces, version states, inspect and describe results,
 overlay pins) and untrusted-text safety; and the v0.20 contracts: dashboard chat, chat
-settings and transcripts, dashboard read tokens and tool-result caps).
+settings and transcripts, dashboard read tokens and tool-result caps; and the v0.24
+contracts: the assistant (keys, availability, turns, results and proposals), its tools and
+the narrative of a report).
 
 This package never imports numpy, xarray or pandas: the control plane depends on it and
 must stay JSON-only. Public names are re-exported here; see the submodules for details.
@@ -38,6 +40,29 @@ from mapi_spec.about import (
 from mapi_spec.abouts import builtin_about, builtin_abouts
 from mapi_spec.actuals import ForecastConditioning
 from mapi_spec.admin import ExecutorHealth, KillSwitches, kill_switch_decision
+from mapi_spec.assistant import (
+    ASSISTANT_DATA_LEVELS,
+    AssistantAvailability,
+    AssistantData,
+    AssistantFallback,
+    AssistantKeySet,
+    AssistantKeyView,
+    AssistantTurnRequest,
+    AssistantTurnResponse,
+    ChooserPlan,
+    Explanation,
+    Proposal,
+    ReportNarrativePlan,
+    ReportNarrativeRequest,
+    SetupPlan,
+    assistant_data_allows,
+)
+from mapi_spec.assistant_tools import (
+    ASSISTANT_TOOLS,
+    AssistantToolDecl,
+    assistant_function_declarations,
+    assistant_tools_for,
+)
 from mapi_spec.audit import AuditAction, AuditEvent, AuditOutcome
 from mapi_spec.calibration import (
     BusinessPriors,
@@ -298,6 +323,19 @@ from mapi_spec.refs import (
     WorkflowRef,
     resolve_version,
 )
+from mapi_spec.reports import (
+    BUILTIN_TEMPLATES,
+    TEMPLATE_REFUSALS,
+    ReportExport,
+    ReportExportRequest,
+    ReportJob,
+    ReportNarrative,
+    ReportResult,
+    ReportTemplate,
+    TemplateCheckJob,
+    TemplateInspection,
+    TemplateLimits,
+)
 from mapi_spec.resources import CPU_CLASSES, RESOURCE_CLASSES, ResourceClass
 from mapi_spec.run import (
     MetricBatchPayload,
@@ -463,14 +501,17 @@ from mapi_spec.xrjson import XrJsonDataset
 try:
     __version__ = _metadata.version("mapi-spec")
 except _metadata.PackageNotFoundError:  # pragma: no cover - source checkout without install
-    __version__ = "0.16.0"
+    __version__ = "0.24.0"
 
 __all__ = [
     "API_VERSION",
+    "ASSISTANT_DATA_LEVELS",
+    "ASSISTANT_TOOLS",
     "BASE_INFO_INPUT",
     "BASE_MANIFEST_INPUT",
     "BUILTIN_DISTRIBUTIONS",
     "BUILTIN_NAMESPACES",
+    "BUILTIN_TEMPLATES",
     "CHAT_MAX_TOOL_CALLS",
     "COLLECTION_FORMAT",
     "COLLECTION_INFO",
@@ -512,6 +553,7 @@ __all__ = [
     "RESOURCE_CLASSES",
     "SBC",
     "SCORECARD_CHECKS",
+    "TEMPLATE_REFUSALS",
     "UPLOAD_NAMESPACE_RE",
     "WEIGHTS_ATTR",
     "WEIGHTS_DIM",
@@ -525,6 +567,14 @@ __all__ = [
     "AnyDocument",
     "ApiToken",
     "AssemblySource",
+    "AssistantAvailability",
+    "AssistantData",
+    "AssistantFallback",
+    "AssistantKeySet",
+    "AssistantKeyView",
+    "AssistantToolDecl",
+    "AssistantTurnRequest",
+    "AssistantTurnResponse",
     "AuditAction",
     "AuditEvent",
     "AuditOutcome",
@@ -546,6 +596,7 @@ __all__ = [
     "ChatTurn",
     "CheckResult",
     "ChooserAnswer",
+    "ChooserPlan",
     "ChooserResult",
     "ClassCount",
     "ClientDashboard",
@@ -585,6 +636,7 @@ __all__ = [
     "ErrorCode",
     "EvaluationPolicy",
     "ExecutorHealth",
+    "Explanation",
     "ExplorerIndex",
     "Expression",
     "FitConfig",
@@ -666,6 +718,7 @@ __all__ = [
     "ProjectRole",
     "PromotionGateDecision",
     "PropagationResult",
+    "Proposal",
     "QuotaDecision",
     "QuotaLimits",
     "QuotaPolicy",
@@ -674,6 +727,14 @@ __all__ = [
     "ReadToken",
     "Readout",
     "ReadoutSnapshot",
+    "ReportExport",
+    "ReportExportRequest",
+    "ReportJob",
+    "ReportNarrative",
+    "ReportNarrativePlan",
+    "ReportNarrativeRequest",
+    "ReportResult",
+    "ReportTemplate",
     "Representation",
     "ResolvedSpec",
     "ResourceClass",
@@ -693,6 +754,7 @@ __all__ = [
     "ScoreRequest",
     "Scorecard",
     "ScorecardItem",
+    "SetupPlan",
     "Severity",
     "SideTable",
     "Snippet",
@@ -712,6 +774,9 @@ __all__ = [
     "TagItem",
     "TagsPayload",
     "TemplateCatalogEntry",
+    "TemplateCheckJob",
+    "TemplateInspection",
+    "TemplateLimits",
     "Tenant",
     "TenantDeletion",
     "TenantStatus",
@@ -746,6 +811,9 @@ __all__ = [
     "all_templates",
     "apply_effect",
     "apply_prior_translation",
+    "assistant_data_allows",
+    "assistant_function_declarations",
+    "assistant_tools_for",
     "authorize_promotion",
     "build_draft",
     "builtin_about",

@@ -5,7 +5,7 @@
  */
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Archive, GitBranchPlus, Play, Plus } from "lucide-react";
+import { Archive, GitBranchPlus, Play, Plus, Wand2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { can } from "@/api/access";
@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/overlays";
 import { Badge, Field, Input } from "@/components/ui/primitives";
 import { useWorkspace } from "@/features/auth/workspace";
-import { useEffectivePersona } from "@/features/guided/persona";
+import { useEffectivePersona, useGuidedLock } from "@/features/guided/persona";
 import { useCreateWorkflow, useCreateWorkflowRevision, useNodeCatalog, useUpdateWorkflow, useWorkflow, useWorkflowRevision, useWorkflowRuns, useWorkflows } from "@/features/workflows/api";
 import { AutomationPanel } from "@/features/workflows/automation";
 import { emptyWorkflow } from "@/features/workflows/doc";
@@ -41,6 +41,9 @@ const detailRoute = getRouteApi("/workflows/$workflowId");
 const runRoute = getRouteApi("/workflow-runs/$runId");
 
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+/** What a workflow is for, in plain words (the page header in Guided mode and the empty list). */
+const WHAT_A_WORKFLOW_IS = "A workflow does the same steps on your data each time. For example, it checks the data, fits a model and writes a report.";
 
 // ----------------------------------------------------------------------------- list
 
@@ -71,7 +74,12 @@ export function WorkflowsPage() {
   const tab = search.tab ?? (guided && !q ? "templates" : "workflows");
   const setQuery = (next: string) => void navigate({ search: (s) => ({ ...s, q: next || undefined }), replace: true });
   const workflows = useWorkflows();
-  const mayCreate = can(ws.grants, "create", "workflow");
+  // Making a workflow is for each person whose role allows it, in Guided mode too. The Guided
+  // lock is the one exception: a project admin set it, and it keeps the builder away.
+  const lock = useGuidedLock();
+  // In Guided mode the way to make a workflow waits for the lock's answer: a locked user must
+  // never see it, not even while the project is loading.
+  const mayMake = can(ws.grants, "create", "workflow") && !lock.locked && !(guided && lock.pending);
   const items = workflows.data?.items;
   const more = Boolean(workflows.data?.next_cursor);
   const rows = q && items ? items.filter((w) => matchesQuery(q, [w.name], [w.description, w.template])) : (items ?? []);
@@ -81,16 +89,25 @@ export function WorkflowsPage() {
         title="Workflows"
         description={
           guided
-            ? "Ready-made recipes do a check of your data, fit a model and explain each decision. Select one and run it on your data."
+            ? mayMake
+              ? `${WHAT_A_WORKFLOW_IS} Run a ready-made recipe on your data, or make your own workflow.`
+              : "Ready-made recipes do a check of your data, fit a model and explain each decision. Select one and run it on your data."
             : "A workflow puts tests, data processing, train/test plans, models, governance checks and reports in one versioned graph. The graph runs the same way each time."
         }
         actions={
-          !guided && mayCreate ? (
-            <Button asChild>
-              <Link to="/workflows/new">
-                <Plus /> New workflow
-              </Link>
-            </Button>
+          mayMake ? (
+            <>
+              <Button asChild>
+                <Link to="/workflows/new">
+                  <Plus /> New workflow
+                </Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to="/workflows" search={{ tab: "templates" }}>
+                  <Wand2 /> Start from a template
+                </Link>
+              </Button>
+            </>
           ) : null
         }
       />
@@ -100,7 +117,7 @@ export function WorkflowsPage() {
           <TabsTrigger value="workflows">{guided ? "Your workflows" : "Workflows"}</TabsTrigger>
         </TabsList>
         <TabsContent value="templates">
-          <TemplateGallery guided={guided} />
+          <TemplateGallery guided={guided} locked={lock.locked} />
         </TabsContent>
         <TabsContent value="workflows" className="space-y-3">
           {/* Outside the query view: a link with ?q= shows its text while the list loads and when the project has no workflow. */}
@@ -119,13 +136,33 @@ export function WorkflowsPage() {
                 <EmptyState
                   illustration={<EmptyArt kind="workflows" />}
                   title="No workflows yet"
+                  primaryAction={
+                    mayMake ? (
+                      <Button asChild>
+                        <Link to="/workflows/new">
+                          <Plus /> New workflow
+                        </Link>
+                      </Button>
+                    ) : null
+                  }
                   action={
-                    <Button variant="outline" onClick={() => void navigate({ search: (s) => ({ ...s, tab: "templates" as const }) })}>
-                      Browse the templates
-                    </Button>
+                    mayMake ? (
+                      <Button variant="outline" asChild>
+                        <Link to="/workflows" search={{ tab: "templates" }}>
+                          <Wand2 /> Start from a template
+                        </Link>
+                      </Button>
+                    ) : (
+                      <Button variant="outline" onClick={() => void navigate({ search: (s) => ({ ...s, tab: "templates" as const }) })}>
+                        {guided ? "Browse the recipes" : "Browse the templates"}
+                      </Button>
+                    )
                   }
                 >
-                  Start from a template. The readiness-to-ARIMAX recipe is a good first template.
+                  {WHAT_A_WORKFLOW_IS}{" "}
+                  {mayMake
+                    ? "Start from a template and change it, or start with a blank workflow and add the steps yourself. The readiness-to-ARIMAX template is a good first one."
+                    : "Run a ready-made recipe on your data to get the first one."}
                 </EmptyState>
               );
             }}

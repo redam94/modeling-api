@@ -1,4 +1,5 @@
-# A chart template that restyles core.fit_vs_actual (docs/extend/chart-templates.md).
+# A chart template that starts from core.fit_vs_actual and draws its data another way
+# (docs/extend/chart-templates.md). A template can also read a model's tables: `reads`.
 # `make docs-test` applies it to the recipe's catalog example and sanitizes the result.
 apiVersion: mapi/v1
 kind: ChartTemplate

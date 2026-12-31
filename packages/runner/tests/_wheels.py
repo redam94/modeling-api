@@ -55,11 +55,11 @@ def index(**over: object) -> InstalledIndex:
     """A synthetic base image: what the requirement and shadowing checks resolve against."""
     base: dict[str, object] = {
         "dists": {
-            "mapi-sdk": "0.16.0",
-            "mapi-spec": "0.16.0",
-            "mapi-plots": "0.16.0",
-            "mapi-workflows": "0.16.0",
-            "mapi-plugin-mmm": "0.16.0",
+            "mapi-sdk": "0.24.0",
+            "mapi-spec": "0.24.0",
+            "mapi-plots": "0.24.0",
+            "mapi-workflows": "0.24.0",
+            "mapi-plugin-mmm": "0.24.0",
             "numpy": "2.1.3",
             "pandas": "2.2.3",
             "altair": "5.4.1",

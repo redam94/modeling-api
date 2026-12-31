@@ -15,10 +15,10 @@ import { trustTierOf, useWorkspace } from "@/features/auth/workspace";
 import { personaOf, useUi, type Persona } from "@/stores/ui";
 
 /**
- * The project's details (persona lock), from the tenant's project list. Kept out of the Guided
- * API module: the shell runs this on every page.
+ * The project's details (persona lock; v0.24: the assistant's data level), from the tenant's
+ * project list. Kept out of the Guided API module: the shell runs this on every page.
  */
-function useProjectInfo(tenantId: string | null | undefined, projectId: string | null | undefined, enabled: boolean) {
+export function useProjectInfo(tenantId: string | null | undefined, projectId: string | null | undefined, enabled: boolean) {
   return useQuery({
     queryKey: qk.tenantProjects(tenantId ?? ""),
     queryFn: ({ signal }) =>
@@ -34,6 +34,8 @@ export interface GuidedLock {
   projectLocked: boolean;
   /** …and the lock applies to this user (below project admin). */
   locked: boolean;
+  /** The project has not answered yet, so `locked` is not known (v0.23). */
+  pending: boolean;
 }
 
 export function useGuidedLock(): GuidedLock {
@@ -41,7 +43,8 @@ export function useGuidedLock(): GuidedLock {
   const current = ws.current;
   const info = useProjectInfo(current?.tenant.id, current?.project.project_id, ws.mode === "session");
   const projectLocked = Boolean(info.data?.guided_locked);
-  return { projectLocked, locked: projectLocked && !atLeast(current?.role, "admin") };
+  const asked = ws.mode === "session" && Boolean(current?.tenant.id && current?.project.project_id);
+  return { projectLocked, locked: projectLocked && !atLeast(current?.role, "admin"), pending: asked && info.isPending };
 }
 
 /**

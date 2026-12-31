@@ -1,6 +1,6 @@
 [project]
 name = "mapi-runner"
-version = "0.16.0"
+version = "0.24.0"
 description = "Sandboxed run harness (supervisor + worker) for modeling-api"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -28,6 +28,9 @@ dependencies = [
   "h5netcdf>=1.4",
   # v0.14: image_folder ingest decodes PNG/JPEG/TIFF in the sandboxed worker (HPND/MIT-CMU licence).
   "pillow>=11.0",
+  "python-pptx>=1.0.2",
+  "reportlab>=5.1.0",
+  "pypdf>=7.1.1",
 ]
 
 [dependency-groups]
