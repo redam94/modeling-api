@@ -80,7 +80,7 @@ def test_help_and_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--version"]) == 0
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "MAPI_DASHBOARD_TOKEN" in captured.err and "mapi-mcp 0.16.0" in captured.err
+    assert "MAPI_DASHBOARD_TOKEN" in captured.err and "mapi-mcp 0.24.0" in captured.err
 
 
 # ============================================================================ config refusals

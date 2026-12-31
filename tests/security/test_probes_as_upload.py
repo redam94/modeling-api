@@ -48,7 +48,7 @@ Environment (defaults are the isolated v0.19 ports)::
     MAPI_PROBES_API_URL=http://127.0.0.1:18000
     MAPI_PROBES_GCS_ROOT=$PWD/.local-v019b/gcs     # the shim root (for the swap)
     MAPI_PROBES_GCS_ENDPOINT=http://127.0.0.1:14443
-    MAPI_PROBES_IMAGE=mapi/base-bayes:0.16.0       # the suite's baseline image
+    MAPI_PROBES_IMAGE=mapi/base-bayes:0.24.0       # the suite's baseline image
 
     .venv/bin/pytest tests/security/test_probes_as_upload.py -m docker -q
 
@@ -85,7 +85,7 @@ SUITE_SRC: Final = ROOT / "security" / "src"
 API_URL: Final = os.environ.get("MAPI_PROBES_API_URL", "http://127.0.0.1:18000").rstrip("/")
 GCS_ROOT: Final = Path(os.environ.get("MAPI_PROBES_GCS_ROOT", str(ROOT / ".local-v019b" / "gcs")))
 GCS_ENDPOINT: Final = os.environ.get("MAPI_PROBES_GCS_ENDPOINT", "http://127.0.0.1:14443")
-IMAGE: Final = os.environ.get("MAPI_PROBES_IMAGE", "mapi/base-bayes:0.16.0")
+IMAGE: Final = os.environ.get("MAPI_PROBES_IMAGE", "mapi/base-bayes:0.24.0")
 PROJECT: Final = "default/default"
 UPLOADER: Final = "admin@dev.local"
 REVIEWER: Final = os.environ.get("MAPI_PROBES_REVIEWER", "reviewer@dev.local")

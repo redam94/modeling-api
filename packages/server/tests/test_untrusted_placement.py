@@ -69,7 +69,7 @@ def test_local_process_runs_uploaded_code_only_with_the_dev_allowance(tmp_path: 
 
 def test_docker_and_cloud_run_may_run_uploaded_code() -> None:
     docker = DockerExecutor(
-        image="mapi/base-bayes:0.16.0", bootstrap_url_template="http://shim/b/{nonce}"
+        image="mapi/base-bayes:0.24.0", bootstrap_url_template="http://shim/b/{nonce}"
     )
     assert docker.caps().runs_untrusted_code and not docker.caps().untrusted_dev_only
     inv = JobInventory(project="mapi-test", region="europe-west1", env="prod")

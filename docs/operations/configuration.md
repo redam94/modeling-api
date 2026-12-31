@@ -594,7 +594,7 @@ variables that Terraform sets on the Cloud Run services (the deployment contract
 | `MAPI_PROBES_API_URL` | The API of the docker stack that the probes-as-upload suite (`tests/security/test_probes_as_upload.py`, `-m docker`) pushes the probe plugin to (default `http://127.0.0.1:18000`) |
 | `MAPI_PROBES_GCS_ENDPOINT` | The GCS shim of that stack (default `http://127.0.0.1:14443`) |
 | `MAPI_PROBES_GCS_ROOT` | The root folder of that GCS shim on disk. The suite uses it to swap a stored object (default `.local-v019b/gcs`) |
-| `MAPI_PROBES_IMAGE` | The image that the probes-as-upload suite runs as its baseline (default `mapi/base-bayes:0.16.0`) |
+| `MAPI_PROBES_IMAGE` | The image that the probes-as-upload suite runs as its baseline (default `mapi/base-bayes:0.24.0`) |
 | `MAPI_PROBES_REVIEWER` | The second tenant admin that approves the probe plugin. It must be a development-IdP account that the uploader did not add (default `reviewer@dev.local`) |
 | `MAPI_PROBES_PLUGINS_BUCKET` | The bucket of uploaded plugins in that stack (default `mapi-local-plugins`) |
 | `MAPI_PROBES_RUNS_BUCKET` | The bucket of runs in that stack (default `mapi-local-runs`) |

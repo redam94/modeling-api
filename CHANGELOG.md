@@ -5,6 +5,13 @@ milestone releases are tagged on `main`.
 
 ## [Unreleased]
 
+## [0.24.0] — An assistant, reports, and dashboards for any model — 2026-12-31
+
+This release brings together the milestones v0.17 to v0.24, which were built on `develop` after
+v0.16.0. Each section below is one milestone. An upgrade from v0.16.0 applies the migrations
+`0020_any_model_dashboards` to `0026_assistant` in order. Where a section has a "To do when you
+upgrade" list, follow it as well.
+
 ### An assistant across the app, and reports with a narrative (v0.24)
 
 A Gemini model can explain results, help you choose a model, set up an analysis and write

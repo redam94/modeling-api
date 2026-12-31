@@ -108,7 +108,7 @@ def test_the_well_formed_wheel_passes_with_facts_and_sbom(tmp_path: Path) -> Non
     assert insp.members == len(expected)
     assert insp.uncompressed_bytes == sum(s for _, s in expected.values())
     reqs = {r.name: r for r in sbom.requires}
-    assert reqs["mapi-sdk"].locked_version == "0.16.0" and reqs["mapi-sdk"].specifier == ">=0.16"
+    assert reqs["mapi-sdk"].locked_version == "0.24.0" and reqs["mapi-sdk"].specifier == ">=0.16"
     assert reqs["pytest"].marker == "extra == 'test'" and reqs["pytest"].locked_version is None
     # the document round-trips as the control plane reads it, and fits its cap
     raw = insp.model_dump_json().encode()
@@ -517,7 +517,7 @@ def test_requirements_that_resolve(tmp_path: Path) -> None:
     assert insp.sbom is not None
     facts = {r.name: r for r in insp.sbom.requires}
     assert facts["typing-extensions"].locked_version == "4.12.2"
-    assert facts["mapi-workflows[runtime]"].locked_version == "0.16.0"
+    assert facts["mapi-workflows[runtime]"].locked_version == "0.24.0"
     assert facts["scikit-image"].locked_version is None
 
 

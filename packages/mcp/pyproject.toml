@@ -1,6 +1,6 @@
 [project]
 name = "mapi-mcp"
-version = "0.16.0"
+version = "0.24.0"
 description = "MCP stdio bridge to the modeling-api dashboard tools (read-only)"
 readme = "README.md"
 requires-python = ">=3.12"

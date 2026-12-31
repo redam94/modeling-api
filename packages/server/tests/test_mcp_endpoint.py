@@ -196,7 +196,7 @@ async def test_initialize_negotiates_the_protocol_version(kit: dict[str, Any]) -
         expected = asked if asked in MCP_PROTOCOL_VERSIONS else MCP_LATEST
         assert result["protocolVersion"] == expected
         assert result["capabilities"] == {"tools": {"listChanged": False}}
-        assert result["serverInfo"] == {"name": MCP_SERVER_NAME, "version": "0.16.0"}
+        assert result["serverInfo"] == {"name": MCP_SERVER_NAME, "version": "0.24.0"}
         assert result["instructions"] == MCP_INSTRUCTIONS
     # the initialized notification and other notifications: 202, no body
     for method in ("notifications/initialized", "notifications/cancelled"):

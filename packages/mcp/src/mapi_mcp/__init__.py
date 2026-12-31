@@ -24,7 +24,7 @@ from mapi_mcp.credentials import (
     redact,
 )
 
-__version__ = "0.16.0"
+__version__ = "0.24.0"
 
 __all__ = [
     "Bridge",

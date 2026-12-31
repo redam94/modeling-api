@@ -129,7 +129,7 @@ async def test_initialize_echoes_each_supported_version(version: str) -> None:
     assert result["protocolVersion"] == version
     assert result["capabilities"] == {"tools": {"listChanged": False}}
     assert result["serverInfo"]["name"] == "mapi-dashboards"
-    assert result["serverInfo"]["version"] == "0.16.0"
+    assert result["serverInfo"]["version"] == "0.24.0"
     assert result["instructions"] == MCP_INSTRUCTIONS
 
 

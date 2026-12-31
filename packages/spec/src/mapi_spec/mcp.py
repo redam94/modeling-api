@@ -94,7 +94,7 @@ def _server_version() -> str:
     try:
         return _metadata.version("mapi-spec")
     except _metadata.PackageNotFoundError:  # pragma: no cover - source checkout without install
-        return "0.16.0"
+        return "0.24.0"
 
 
 MCP_SERVER_VERSION: Final[str] = _server_version()
